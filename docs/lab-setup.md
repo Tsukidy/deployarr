@@ -143,7 +143,9 @@ The check takes about a minute. It starts a packet capture and the [PXE prototyp
 - The PXE prototype answers each VM on port 4011.
 - Each UEFI VM refuses the unsigned program with `Access Denied`, so Secure Boot is on.
 
-The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the logs, `cpu-flags.txt` with the host's `flags` lines, and `versions.txt` with the version of each component. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the logs, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+
+`network.txt` shows whether the uplink was on, the value of `net.ipv4.ip_forward`, and the DHCP options of the running dnsmasq. With the uplink off, a line that starts with `The host forwards no IPv4` follows, and then the rules of `ip deployarr_lab_isolate`, as in [step 4](#4-start-the-lab-network). If that table is missing, one line says so in their place and names the full path of `network.sh`. With the uplink on, the uplink's rules follow, with their counters and the name of the host's interface to its default route. The file also holds the IPv4 and link-local IPv6 addresses of `br-lab`, the MAC addresses of the tap devices and of `veth-lab-dhcp`, and the process ID of dnsmasq. If `status` fails, the check prints a warning, keeps what `status` printed, and goes on. The result does not change.
 
 ## 6. Get the Windows files
 
@@ -311,7 +313,7 @@ With the variable, `up` builds the lab network as in [step 4](#4-start-the-lab-n
 3. It turns on `net.ipv4.ip_forward`. The kernel then sets `net.ipv4.conf.all.accept_redirects` to `0`.
 4. It starts dnsmasq again with DHCP option 6, unless dnsmasq already runs with it. The option names the DNS servers in `UPLINK_DNS` in `tools/lab/lab.conf`, which are `1.1.1.1` and `9.9.9.9`. The router option stays `10.41.0.1`.
 
-The output shows `dnsmasq options: option:router,10.41.0.1 option:dns-server,1.1.1.1,9.9.9.9`. It ends with a line that starts with `The uplink is on`, and then the table's rules with their counters. `sudo tools/lab/network.sh status` shows the same lines.
+The output shows `dnsmasq options: option:router,10.41.0.1 option:dns-server,1.1.1.1,9.9.9.9`. It ends with a line that starts with `The uplink is on`, and then the table's rules with their counters. `sudo tools/lab/network.sh status` shows the same lines. So does the `network.txt` of a check that runs with the uplink on, as [step 5](#5-check-the-lab) says.
 
 With the uplink on:
 
