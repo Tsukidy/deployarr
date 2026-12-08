@@ -22,9 +22,11 @@ gh api -X GET search/issues -f q='repo:Tsukidy/deployarr is:issue <words>'
 When the `mcp__github__*` tools fail to load or connect, a cloud session and its agents use REST `gh api` for every operation, writes included. GraphQL and the `gh issue` and `gh pr` commands stay refused. Write each comment or JSON body to a file in the session scratchpad first. These commands cover the operations below:
 
 ```sh
+# Create an issue. The JSON sets title, body, and labels.
+gh api -X POST repos/Tsukidy/deployarr/issues --input issue.json
 # Read an issue and its comments
 gh api repos/Tsukidy/deployarr/issues/N
-gh api repos/Tsukidy/deployarr/issues/N/comments
+gh api "repos/Tsukidy/deployarr/issues/N/comments?per_page=100"
 # Comment on an issue or a pull request
 gh api -X POST repos/Tsukidy/deployarr/issues/N/comments -F body=@comment.md
 # Edit the body, labels, or state. Labels replace the whole set, so send the full list.

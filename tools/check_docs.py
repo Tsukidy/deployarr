@@ -60,7 +60,8 @@ SKIP_DIRS = {".git", "target", "node_modules"}
 # fits beside the sentence that #283 changes. For the domain docs page, the
 # owner raised it to 14,600, so that its line in the Agent skills list fits.
 # For #359 the owner raised it to 14,750, so that the line in Branches and
-# pull requests that links the reviews and agents page fits.
+# pull requests that links the reviews and agents page fits. For #523 the
+# owner raised it to 14,900, so that the REST fallback rule in CLAUDE.md fits.
 AGENT_FILES_BUDGET = 14900
 REQUIRED_AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
 IMPORT_HOPS = 4
