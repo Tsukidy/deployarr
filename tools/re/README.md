@@ -8,11 +8,13 @@ This page is for every agent that downloads, unpacks, or decompiles a research s
 | --- | --- | --- |
 | MDT 8450 installer (6.3.8450.1000) | `https://download.microsoft.com/download/0/7/b/07b3b260-f008-4b1c-8eaa-74bcc5c7d646/MicrosoftDeploymentToolkit_x64.msi` | `e73823db601b06e9c222ae816bbddd491ecb823a1f8cce0f73eec9de51c1690e` |
 | MDT 8456 hotfix KB4564442 (`Microsoft.BDD.Utility.dll` only) | `https://download.microsoft.com/download/3/0/6/306AC1B2-59BE-43B8-8C65-E141EF287A5E/KB4564442/MDT_KB4564442.exe` | `cd0bc2ec616ba5f8ddd626d02747b19c90efa1ba159303f2ff41ae693ec10b3f` |
-| MDT 8450 and 8456 scripts and templates | `Source/MDT.8450` and `Source/MDT.8456` in [keithga/DeployShared](https://github.com/keithga/DeployShared) | none |
+| MDT 8450 and 8456 scripts and templates | `Source/MDT.8450` and `Source/MDT.8456` in [keithga/DeployShared](https://github.com/keithga/DeployShared) | none, pinned to git commit `460f6f9f60e7ac43bedeb20e6ff17e1dbdd30310` |
 | ConfigMgr 2509 installer (`ConfigMgr_2509.exe`) | `https://go.microsoft.com/fwlink/?linkid=2350307&clcid=0x409&culture=en-us&country=us` | `4cb0380e2b1c43f1e0b2da266beddd1b975dd72537f8d8113c702eadf1e6e313` |
 | WinPE add-on for ADK 10.1.26100.9457 (`adkwinpesetup.exe`) | `https://go.microsoft.com/fwlink/?linkid=2289981` | `d4de67acc83de253ccc941dd0590808d83726bdd8ea768a374a7beaff7949d6a` |
 
 The MDT 8456 installer is gone. Its download link returned HTTP 404 on 2026-11-11. The DeployShared copy of the 8450 scripts matches the 8450 installer's scripts file for file.
+
+DeployShared has no file hash. The value in its row is a git commit ID, not a SHA-256. The MDT script and template citations come from that commit. On 2026-12-08, `git log --all -- Source/MDT.8450` and `git log --all -- Source/MDT.8456` each listed only that commit, dated 2019-01-28. [MDT 8456 sources](../../docs/research/mdt-8456.md#sources) gives the commands that check it out.
 
 ## Steps
 
