@@ -118,6 +118,7 @@ Check:
 - On both VMs, the built-in Administrator account is off after each run. For `CustomerOobe`, the lab reads its state before the customer's OOBE and again after it.
 - Each `CustomerOobe` run records the image state that audit mode shows, and whether the System Preparation Tool window was open when the agent ran `sysprep`. It also records whether the customer's OOBE shows the license terms page.
 - No run leaves an answer file in any place that [Answer files](architecture.md#answer-files) lists.
+- The server refuses images outside [Supported Windows releases](architecture.md#supported-windows-releases). It refuses the ADK's `winpe.wim` imported as an OS image. It imports the editions of a Windows 10 ISO and refuses that ISO's `boot.wim` as a WinPE base. Each refusal names the architecture, version with build, and installation type that the server found.
 - The BIOS VM's task sequence turns off the UEFI and TPM readiness checks. A VM below a readiness minimum stops before its disk changes, and its log names the failed check and the value found.
 - The UEFI VM and the BIOS VM report the VM flag as true and the hypervisor vendor as `KVMKVMKVM`. The lab records which VM signals each VM set. See [Chassis and VM facts](architecture.md#chassis-and-vm-facts).
 - The real PC reports the VM flag as false and an empty hypervisor vendor. The lab records its chassis type and form factor flags.
