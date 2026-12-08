@@ -707,18 +707,19 @@ fn like(text: &str, pattern: &str) -> bool {
 ///
 /// - U+0020 at the start of the part, and right after each `*` or `*.`, is
 ///   skipped. Every other space compares as itself.
-/// - `?` takes one unit. So a character above U+FFFF takes two `?`.
-/// - A `*` that ends the part, or a `*.*` that ends it, matches the rest of
-///   the text, whatever it holds.
-/// - Any other `*.` matches the rest of the part against the text after any
-///   `.` in the text from here on.
-/// - Any other `*` matches the rest of the part against the text from any unit
-///   on, but not against the end of the text. So a part whose rest after a `*`
-///   is only spaces, such as `a* `, never matches.
-/// - Every other unit matches by [`eq_ignore_case`].
 /// - Once the text is used up, the rest of the part matches only when it is
 ///   empty, `*`, `?`, `*.*`, `*.?`, `?.*`, or `?.?`. So `ab` matches `ab?`,
 ///   and `a` does not match `a**`.
+/// - While text remains, `?` takes one unit. So a character above U+FFFF
+///   takes two `?`.
+/// - While text remains, a `*` that ends the part, or a `*.*` that ends it,
+///   matches the rest of the text, whatever it holds.
+/// - While text remains, any other `*.` matches the rest of the part against
+///   the text after any `.` in the text from here on.
+/// - While text remains, any other `*` matches the rest of the part against
+///   the text from any unit on, but not against the end of the text. So a part
+///   whose rest after a `*` is only spaces, such as `a* `, never matches.
+/// - Every other unit matches by [`eq_ignore_case`].
 ///
 /// `PathMatchSpecW`'s matcher calls itself again for each place where a `*`
 /// can stop, so its time can grow exponentially with the number of `*`. This
