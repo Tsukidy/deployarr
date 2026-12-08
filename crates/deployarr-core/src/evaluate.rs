@@ -11,6 +11,7 @@
 
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
@@ -664,58 +665,133 @@ fn cmp_ignore_ascii_case(left: &str, right: &str) -> Ordering {
     left.cmp(right)
 }
 
-/// Whether two characters match in `Like`. MDT's `Like` calls
+/// Whether a pattern unit and a text unit match in `Like`. MDT's `Like` calls
 /// `PathMatchSpecW` (`TsCore!0x1801aa078`), which matches two UTF-16 units when
 /// they have the same upper case form. `Like` follows the case map of base
-/// WinPE's `l_intl.nls`, as `docs/architecture.md#conditions` says. A
-/// character above U+FFFF matches only itself.
-fn eq_ignore_case(left: char, right: char) -> bool {
-    if left == right {
-        return true;
-    }
-    match (u16::try_from(left), u16::try_from(right)) {
-        (Ok(left), Ok(right)) => upper_case::upper(left) == upper_case::upper(right),
-        _ => false,
-    }
+/// WinPE's `l_intl.nls`, as `docs/architecture.md#conditions` says. The map
+/// changes no surrogate unit, so a character above U+FFFF matches only itself.
+fn eq_ignore_case(left: u16, right: u16) -> bool {
+    left == right || upper_case::upper(left) == upper_case::upper(right)
 }
 
-/// Whether `text` matches `pattern` without regard to case, by
-/// [`eq_ignore_case`]. `*` matches any run of characters, the empty run
-/// included, and `?` matches one character. Every other character matches
-/// itself. An empty pattern matches any text, because `PathMatchSpecW` in base
-/// WinPE 10.0.26100.1 returns TRUE for an empty pattern before it reads the
-/// text, as `docs/architecture.md#conditions` says.
+/// The UTF-16 units that `like` treats apart from letters.
+const SPACE: u16 = 0x20;
+const DOT: u16 = 0x2e;
+const STAR: u16 = 0x2a;
+const QUESTION: u16 = 0x3f;
+
+/// Whether `text` matches `pattern` by the wildcard rules of `PathMatchSpecW`
+/// in base WinPE 10.0.26100.1, as `docs/architecture.md#conditions` says.
+///
+/// - An empty pattern matches any text, because `PathMatchSpecW` returns TRUE
+///   for an empty pattern before it reads the text.
+/// - Otherwise each `;` cuts the pattern into parts, and the pattern matches
+///   when any part matches. No part holds a `;`, so a `;` in the text matches
+///   only `?` or `*`. An empty part matches only empty text.
+///
+/// [`matches_part`] matches one part.
 fn like(text: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return true;
     }
-    let text: Vec<char> = text.chars().collect();
-    let pattern: Vec<char> = pattern.chars().collect();
-    let (mut t, mut p) = (0, 0);
-    // The latest `*`, and the length of the run of text it now stands for.
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, t));
-                p += 1;
-            }
-            Some(&c) if c == '?' || eq_ignore_case(c, text[t]) => {
-                p += 1;
-                t += 1;
-            }
-            _ => match star {
-                // Let the `*` take one more character, and try again.
-                Some((star_p, star_t)) => {
-                    star = Some((star_p, star_t + 1));
-                    p = star_p + 1;
-                    t = star_t + 1;
+    let text: Vec<u16> = text.encode_utf16().collect();
+    pattern.split(';').any(|part| {
+        let part: Vec<u16> = part.encode_utf16().collect();
+        matches_part(&text, &part)
+    })
+}
+
+/// Whether `text` matches one `part` of a `Like` pattern. Both are UTF-16, and
+/// each step takes one unit, as `PathMatchSpecW`'s matcher
+/// (`KernelBase!0x18001b890`) does.
+///
+/// - U+0020 at the start of the part, and right after each `*` or `*.`, is
+///   skipped. Every other space compares as itself.
+/// - Once the text is used up, the rest of the part matches only when it is
+///   empty, `*`, `?`, `*.*`, `*.?`, `?.*`, or `?.?`. So `ab` matches `ab?`,
+///   and `a` does not match `a**`.
+/// - While text remains, `?` takes one unit. So a character above U+FFFF
+///   takes two `?`.
+/// - While text remains, a `*` that ends the part, or a `*.*` that ends it,
+///   matches the rest of the text, whatever it holds.
+/// - While text remains, any other `*.` matches the rest of the part against
+///   the text after any `.` in the text from here on.
+/// - While text remains, any other `*` matches the rest of the part against
+///   the text from any unit on, but not against the end of the text. So a part
+///   whose rest after a `*` is only spaces, such as `a* `, never matches.
+/// - Every other unit matches by [`eq_ignore_case`].
+///
+/// `PathMatchSpecW`'s matcher calls itself again for each place where a `*`
+/// can stop, so its time can grow exponentially with the number of `*`. This
+/// function gives the same results from a table over the positions in the text
+/// and in the part. It fills the table one part position at a time, from the
+/// end of the part back, so its time grows with the product of the two lengths,
+/// and it keeps only a few rows.
+fn matches_part(text: &[u16], part: &[u16]) -> bool {
+    let len = text.len();
+    // Row `p` of `step` holds, for each text position `t`, whether the text
+    // from `t` matches the part from `p` with no space skipped. Row `p` of
+    // `start` holds the same after the spaces at `p` are skipped, as at the
+    // start of the part and right after a `*` or `*.`.
+    let end_of_part: Vec<bool> = (0..=len).map(|t| t == len).collect();
+    // `step` and `start` for the part position after this one, and `start`
+    // for the one after that.
+    let mut step_next = end_of_part.clone();
+    let mut start_next = end_of_part.clone();
+    let mut start_after_next = end_of_part.clone();
+    // `step` for the lowest part position seen so far that holds no space.
+    let mut step_no_space = end_of_part;
+    for p in (0..part.len()).rev() {
+        let mut row = vec![false; len + 1];
+        row[len] = rest_matches_end_of_text(&part[p..]);
+        let text_units = text.iter().enumerate().rev();
+        match part[p..] {
+            [QUESTION, ..] => {
+                for (t, _) in text_units {
+                    row[t] = step_next[t + 1];
                 }
-                None => return false,
-            },
+            }
+            [STAR] | [STAR, DOT, STAR] => row[..len].fill(true),
+            [STAR, DOT, ..] => {
+                let mut found = false;
+                for (t, &unit) in text_units {
+                    found |= unit == DOT && start_after_next[t + 1];
+                    row[t] = found;
+                }
+            }
+            [STAR, ..] => {
+                let mut found = false;
+                for (t, _) in text_units {
+                    found |= start_next[t];
+                    row[t] = found;
+                }
+            }
+            [unit, ..] => {
+                for (t, &text_unit) in text_units {
+                    row[t] = eq_ignore_case(unit, text_unit) && step_next[t + 1];
+                }
+            }
+            [] => unreachable!("`p` is a position in the part"),
         }
+        let start = if part[p] == SPACE {
+            step_no_space.clone()
+        } else {
+            step_no_space.clone_from(&row);
+            row.clone()
+        };
+        start_after_next = core::mem::replace(&mut start_next, start);
+        step_next = row;
     }
-    pattern[p..].iter().all(|&c| c == '*')
+    start_next[0]
+}
+
+/// Whether the rest of a `Like` part matches once the text is used up. Only
+/// an empty rest, `*`, `?`, `*.*`, `*.?`, `?.*`, or `?.?` does.
+fn rest_matches_end_of_text(rest: &[u16]) -> bool {
+    matches!(
+        rest,
+        [] | [STAR | QUESTION] | [STAR | QUESTION, DOT, STAR | QUESTION]
+    )
 }
 
 /// A whole number written as an optional `-` and one or more ASCII digits.
@@ -818,6 +894,20 @@ mod tests {
         assert!(like("a", ""));
         assert!(like("abc", "***"));
         assert!(!like("ab", "a?c"));
+    }
+
+    /// `PathMatchSpecW`'s matcher calls itself again at each `*`, which takes
+    /// exponential time on a pattern like this one. `like` takes polynomial
+    /// time, so this test finishes at once.
+    #[test]
+    fn like_takes_polynomial_time_over_many_stars() {
+        let text = "a".repeat(1000);
+        let pattern = format!("{}b", "*a".repeat(30));
+        assert!(!like(&text, &pattern));
+        assert!(like(&format!("{text}b"), &pattern));
+        let pattern = format!("{}?", "*.".repeat(30));
+        assert!(!like(&"a".repeat(1000), &pattern));
+        assert!(like(&".".repeat(1000), &pattern));
     }
 
     #[test]

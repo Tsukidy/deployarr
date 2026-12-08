@@ -461,7 +461,10 @@ fn mdt_var_compares_other_text_without_regard_to_case() {
 }
 
 /// "Like uses `PathMatchSpecW` wildcards" (`TsCore!0x1801a96c0`). `*`
-/// matches any run of characters and `?` matches one, without regard to case.
+/// matches any run of UTF-16 units and `?` matches one, without regard to
+/// case. Once the text is used up, a `?` can match no unit, so empty text
+/// matches `?`
+/// (`docs/research/winpe-10.1.26100.9457.md#pathmatchspecw-wildcard-rules`).
 #[test]
 fn mdt_var_like_matches_star_and_question_mark() {
     let cases = [
@@ -473,7 +476,7 @@ fn mdt_var_like_matches_star_and_question_mark() {
         ("Latitude 7440", "Latitude 74?", false),
         ("OptiPlex", "*", true),
         ("", "*", true),
-        ("", "?", false),
+        ("", "?", true),
         ("a.b", "a?b", true),
         ("abc", "a[b]c", false),
         // Integers are text to `like`.
@@ -488,6 +491,138 @@ fn mdt_var_like_matches_star_and_question_mark() {
             "{value:?} like {pattern:?}"
         );
     }
+}
+
+/// Checks each `(value, pattern, expected)` case with a `Var` `Like` test on
+/// the variable `Model`.
+fn assert_var_like(cases: &[(&str, &str, bool)]) {
+    for &(value, pattern, expected) in cases {
+        let vars = vars_of(&[("Model", value)]);
+        let json = var("Model", json!({ "like": pattern }));
+        assert_eq!(
+            check(json, &vars, &Machine::new()),
+            expected,
+            "{value:?} like {pattern:?}"
+        );
+    }
+}
+
+/// MDT's Variable evaluator matches `Like` with `PathMatchSpecW`
+/// (`TsCore!0x1801aa078`). In base WinPE 10.0.26100.1, `PathMatchSpecW` cuts
+/// the pattern at each `;` and matches when any part matches
+/// (`KernelBase!0x1800d4e86` to `KernelBase!0x1800d4ebe`). The cut has no
+/// escape, so a `;` in the text matches only `?` or `*`. An empty part matches
+/// only empty text
+/// (`docs/research/winpe-10.1.26100.9457.md#the-cut-at-each-semicolon`).
+#[test]
+fn mdt_var_like_cuts_the_pattern_at_each_semicolon() {
+    assert_var_like(&[
+        ("b", "a;b", true),
+        ("a", "a;b", true),
+        ("c", "a;b", false),
+        ("a;b", "a;b", false),
+        ("a;b", "a?b", true),
+        ("a;b", "a*", true),
+        ("abc", ";", false),
+        ("", ";", true),
+        ("a", "a;", true),
+        ("b", "a;", false),
+        ("Latitude 7440", "OptiPlex*;Latitude*", true),
+    ]);
+}
+
+/// In base WinPE 10.0.26100.1, `PathMatchSpecW`'s matcher skips every U+0020
+/// at the start of each part, and right after each `*` or `*.`
+/// (`KernelBase!0x18001b8b5` to `KernelBase!0x18001b8c0`,
+/// `KernelBase!0x18001baa9` to `KernelBase!0x18001bab3`,
+/// `KernelBase!0x18001bae8` to `KernelBase!0x18001baf2`). It compares any
+/// other space, and any other unit such as a tab, like any other unit. A
+/// pattern whose rest after a `*` is only spaces never matches
+/// (`docs/research/winpe-10.1.26100.9457.md#spaces-at-the-start-of-a-pattern`).
+#[test]
+fn mdt_var_like_skips_spaces_at_the_start_of_a_part_and_after_a_star() {
+    assert_var_like(&[
+        ("ab", "a* b", true),
+        ("ab", " ab", true),
+        ("ab", "  ab", true),
+        (" ab", " ab", false),
+        ("b", "a; b", true),
+        ("a.b", "*. b", true),
+        ("a ", "a* ", false),
+        ("a", "a* ", false),
+        ("a  ", "a* ", false),
+        ("a b", "a b", true),
+        ("ab", "a b", false),
+        ("ab", "\tab", false),
+    ]);
+}
+
+/// In base WinPE 10.0.26100.1, `PathMatchSpecW`'s `?` takes one UTF-16 unit
+/// (`KernelBase!0x18001b930` to `KernelBase!0x18001b933`,
+/// `KernelBase!0x18001ba08` to `KernelBase!0x18001ba10`). A character above
+/// U+FFFF is two units, so it takes two `?`
+/// (`docs/research/winpe-10.1.26100.9457.md#a-question-mark-takes-one-utf-16-unit`).
+#[test]
+fn mdt_var_like_question_mark_takes_one_utf_16_unit() {
+    assert_var_like(&[
+        ("A\u{10400}", "a?", false),
+        ("A\u{10400}", "a??", true),
+        ("\u{10400}", "?", false),
+        ("\u{10400}", "??", true),
+        ("\u{10400}b", "??b", true),
+    ]);
+}
+
+/// In base WinPE 10.0.26100.1, once the text is used up, `PathMatchSpecW`'s
+/// matcher matches the rest of the pattern only when it is empty, `*`, `?`,
+/// `*.*`, `*.?`, `?.*`, or `?.?` (`KernelBase!0x18001b8cf` to
+/// `KernelBase!0x18001b90c`). So a `?` can match no unit there, and `**` and
+/// `??` fail
+/// (`docs/research/winpe-10.1.26100.9457.md#the-end-of-the-text`).
+#[test]
+fn mdt_var_like_matches_only_some_endings_once_the_text_is_used_up() {
+    assert_var_like(&[
+        ("ab", "ab?", true),
+        ("ab", "ab*", true),
+        ("", "?", true),
+        ("", "*", true),
+        ("", "?.?", true),
+        ("", "?.*", true),
+        ("", "*.?", true),
+        ("", "*.*", true),
+        ("a.", "*.?", true),
+        ("ab", "ab??", false),
+        ("a", "a**", false),
+        ("", "**", false),
+        ("", "??", false),
+        ("", "*.", false),
+        ("", "?.", false),
+        ("", "?a", false),
+    ]);
+}
+
+/// In base WinPE 10.0.26100.1, a `*.*` that ends the pattern makes
+/// `PathMatchSpecW`'s matcher return TRUE whatever the rest of the text holds
+/// (`KernelBase!0x18001ba95` to `KernelBase!0x18001ba99`,
+/// `KernelBase!0x18001bac6` to `KernelBase!0x18001bacb`,
+/// `KernelBase!0x18001bb00` to `KernelBase!0x18001bb05`). Any other `*.` walks
+/// the text, and after each `.` it matches the text after that `.` against the
+/// pattern after the `*.` (`KernelBase!0x18001bad0` to
+/// `KernelBase!0x18001bafb`)
+/// (`docs/research/winpe-10.1.26100.9457.md#a-star-before-the-end-of-the-text`).
+#[test]
+fn mdt_var_like_star_dot_star_at_the_end_matches_any_text() {
+    assert_var_like(&[
+        ("ab", "*.*", true),
+        ("a.b", "*.*", true),
+        ("", "*.*", true),
+        ("ab", "a*.*", true),
+        ("a.b.c", "*.c", true),
+        ("a.b.c", "*.b", false),
+        ("ab", "*.b", false),
+        ("a.", "*.", true),
+        ("a.b", "*.", false),
+    ]);
 }
 
 /// MDT's Variable evaluator matches `Like` with `PathMatchSpecW`
