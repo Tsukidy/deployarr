@@ -26,6 +26,7 @@ These notes cover cloud sessions on the `env` environment. `AGENTS.md` above cov
 - The MCP tools cannot delete comments, create labels or milestones, or change repository settings.
 - Open a pull request with `create_pull_request` and `draft: true`. Mark it ready for review with `update_pull_request` and `draft: false`, and convert it back to a draft with `draft: true`.
 - A push that deletes a branch is refused with HTTP 403, and auto mode blocks force-pushes.
+- Unsubscribe from a pull request once it is merged or closed.
 - The owner allows [one branch per ticket](docs/agents/issue-tracker.md#branches-in-a-cloud-session). Do not ask.
 
 ## Research tools
