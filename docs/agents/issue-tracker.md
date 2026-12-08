@@ -6,7 +6,7 @@ File issues only into `Tsukidy/deployarr`.
 
 ## Tools
 
-Cloud sessions use the GitHub MCP tools, because policy there allows the `gh` command only for search. A local session can use `gh`. Each operation below lists both.
+Cloud sessions use the GitHub MCP tools first. A local session can use `gh`. Each operation below lists both.
 
 In a cloud session, a `gh` command that uses GraphQL returns HTTP 403. This includes `gh search issues` and `gh issue list`. Search through the REST API with `gh api` instead, as in this command:
 
@@ -16,6 +16,28 @@ gh api -X GET search/issues -f q='repo:Tsukidy/deployarr is:issue <words>'
 
 - The query must include `is:issue` or `is:pull-request`. Without either, the endpoint returns HTTP 422.
 - Keep `-X GET`. With `-f` fields and no `-X`, `gh api` sends a POST. The session refuses that POST with HTTP 403.
+
+### REST fallback
+
+When the `mcp__github__*` tools fail to load or connect, a cloud session and its agents use REST `gh api` for every operation, writes included. GraphQL and the `gh issue` and `gh pr` commands stay refused. Write each comment or JSON body to a file in the session scratchpad first. These commands cover the operations below:
+
+```sh
+# Create an issue. The JSON sets title, body, and labels.
+gh api -X POST repos/Tsukidy/deployarr/issues --input issue.json
+# Read an issue and its comments
+gh api repos/Tsukidy/deployarr/issues/N
+gh api "repos/Tsukidy/deployarr/issues/N/comments?per_page=100"
+# Comment on an issue or a pull request
+gh api -X POST repos/Tsukidy/deployarr/issues/N/comments -F body=@comment.md
+# Edit the body, labels, or state. Labels replace the whole set, so send the full list.
+gh api -X PATCH repos/Tsukidy/deployarr/issues/N --input edit.json
+# Attach a sub-issue. Pass the issue id, not its number.
+gh api -X POST repos/Tsukidy/deployarr/issues/EPIC/sub_issues -F sub_issue_id=ID
+# Open a draft pull request. The JSON sets title, head, base, body, and "draft": true.
+gh api -X POST repos/Tsukidy/deployarr/pulls --input pr.json
+# Mark a draft pull request ready for review
+gh api -X POST repos/Tsukidy/deployarr/pulls/N/ccr/ready_for_review
+```
 
 ## Operations
 

@@ -38,7 +38,7 @@ A subagent or a workflow agent returns the work it finds outside its task to the
 When a cloud session gives work on issues or pull requests to a subagent or a workflow agent, it says in that agent's prompt to:
 
 - load the `mcp__github__*` tools it needs with ToolSearch, and use them for issues and pull requests;
-- use `gh` only for REST search, as [Tools](issue-tracker.md#tools) on the issue tracker page shows.
+- use `gh` only for REST search, as [Tools](issue-tracker.md#tools) on the issue tracker page shows, unless those tools fail to load or connect. Then it uses REST `gh api` for every operation, as [REST fallback](issue-tracker.md#rest-fallback) shows.
 
 The agent's Bash tool description points it to `gh` for GitHub work, and its `mcp__github__*` tools start unloaded. Without these two lines, the agent reaches for `gh` first.
 
