@@ -407,11 +407,12 @@ impl Compiler {
                 None => unknown.push((at.clone(), image.clone())),
             }
         }
-        if !unknown.is_empty() {
-            for (at, image) in unknown {
-                self.fail(&at, Rule::ReadinessUnknownImage { image });
-            }
-            return;
+        // An image with no facts has an unknown kind, so no unset check can
+        // be filled. The kinds that are known can still prove that a check
+        // has no one default, so the per-check loop still reports that.
+        let any_unknown = !unknown.is_empty();
+        for (at, image) in unknown {
+            self.fail(&at, Rule::ReadinessUnknownImage { image });
         }
         let kinds: Vec<_> = kinds.into_iter().collect();
         let defaults: Vec<_> = kinds
@@ -432,9 +433,12 @@ impl Compiler {
                     continue;
                 }
                 match defaults.split_first() {
+                    None if any_unknown => {}
                     None => broken.push(Rule::ReadinessNoImage { check }),
                     Some((first, rest)) if rest.iter().all(|other| first.same(other, check)) => {
-                        checks.fill(check, first);
+                        if !any_unknown {
+                            checks.fill(check, first);
+                        }
                     }
                     Some(_) => broken.push(Rule::ReadinessKinds {
                         check,

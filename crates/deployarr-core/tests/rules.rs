@@ -2158,3 +2158,38 @@ fn an_image_with_no_facts_fails_when_a_check_needs_its_kind() {
     // A step that sets every check needs no kind.
     plan_ok(&readiness_sequence(every_check(), &["unknown-image"]));
 }
+
+#[test]
+fn an_image_with_no_facts_still_lets_the_known_kinds_fail_a_check() {
+    // The memory defaults of Windows 11 and Windows 10 differ, so the unset
+    // memory check fails whatever the kind of the image with no facts is.
+    let mut checks = every_check();
+    checks
+        .as_object_mut()
+        .expect("the checks are an object")
+        .remove("memory");
+    let document = readiness_sequence(checks, &[WINDOWS_11, WINDOWS_10, "unknown-image"]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(
+        errors,
+        [
+            error(
+                0x02,
+                vec![0],
+                Rule::ReadinessKinds {
+                    check: ReadinessCheck::Memory,
+                    kinds: vec![ImageKind::Windows11, ImageKind::Windows10],
+                },
+            ),
+            error(
+                0x06,
+                vec![4],
+                Rule::ReadinessUnknownImage {
+                    image: "unknown-image".parse().expect("a valid image name"),
+                },
+            ),
+        ]
+    );
+}

@@ -331,13 +331,14 @@ fn a_set_readiness_check_needs_its_minimum_and_its_mode() {
             "check_readiness": { "checks": { check: value } },
         }));
 
-        let error = parse(&document).expect_err(&format!("{check} without {field} must not parse"));
+        let error = assert_fails_at(
+            &document,
+            &format!("{STEP}.action.check_readiness.checks.{check}"),
+        );
 
-        let message = error.to_string();
         assert!(
-            message.contains(&format!("check_readiness.checks.{check}"))
-                && message.contains(&format!("`{field}`")),
-            "{check} without {field}: {message}"
+            error.to_string().contains(&format!("`{field}`")),
+            "{check} without {field}: {error}"
         );
     }
 }
