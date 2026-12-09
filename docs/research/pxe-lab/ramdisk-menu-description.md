@@ -19,11 +19,11 @@ The entry text comes from each run's `derived/menu-read.txt`, which records the 
 
 Both boot managers behaved the same way in every run:
 
-- An entry shows the description (`12000004`) of the ramdisk options object that its loader's device elements `11000001` and `21000001` name. Changing only that object's description changed the entry text (runs 1 and 2).
-- Each entry follows its own loader's options object. With two loaders that name two options objects, the menu showed the two options objects' descriptions, and neither loader's (runs 3 and 4).
-- When the options object has no description, the entry shows the loader's own description, `deployarr WinPE` (runs 5 and 6).
+- An entry shows the description (`12000004`) of the ramdisk options object that its loader's device elements `11000001` and `21000001` name (inferred, [What is inferred](#what-is-inferred)). Changing only that object's description changed the entry text (runs 1 and 2).
+- Each entry follows its own loader's options object (inferred, [What is inferred](#what-is-inferred)). With two loaders that name two options objects, the menu showed the two options objects' descriptions, and neither loader's (runs 3 and 4).
+- When the options object has no description, the entry shows the loader's own description, `deployarr WinPE` (runs 5 and 6). Only one-entry stores ran without the options description, so the fallback for a store with several entries is inferred.
 - No run showed a loader's description while its options object had one.
-- Each menu counted down and then booted the default entry. No key was sent. Each run requested the same files in the same order as #346's run of its source store on the same VM, and WinPE started in every run ([The uefi2023 VM](#the-uefi2023-vm), [The bios VM](#the-bios-vm)).
+- Each menu counted down and then booted the default entry. No key was sent. Each run requested the same files in the same order, with the same outcomes, as #346's run of its source store on the same VM, and WinPE started in every run ([The uefi2023 VM](#the-uefi2023-vm), [The bios VM](#the-bios-vm)).
 
 ## The store variants
 
@@ -108,7 +108,7 @@ The `options-desc` and `no-options-desc` stores hold `{bootmgr}`, one loader, an
 | Item | Value |
 | --- | --- |
 | Lab host | Ubuntu 26.04.1 LTS, AMD Ryzen 7 7700X, KVM, `nproc` 6, 15428 MiB of memory with 12133 MiB free before the runs (`runs/446/host/env-before.txt`) |
-| Kernel | `7.0.0-44-generic`. The host booted at 2026-12-09 18:40:52 UTC, after it went down at about 18:14 UTC. #346's runs were on `7.0.0-43-generic`. Every run's `env.txt` gives the same boot time, so the host did not restart during the runs. |
+| Kernel | `7.0.0-44-generic`. The host booted at 2026-12-09 18:40:52 UTC (each run's `env.txt`). It had restarted after it built the roots, whose last build log starts at 18:13:21 UTC (`runs/446/roots/bios-no-options-desc-build.txt`). #346's runs were on `7.0.0-43-generic`. Every run's `env.txt` gives the same boot time, so the host did not restart during the runs. |
 | Lab scripts and PXE prototype | `tools/lab/` and `tools/pxe-prototype/` from the checkout `~/deployarr-lab/main` at `ce47620` (`ce4762088414849bb81ab1c5b94ebbcfd001d3c7`), with no local changes. The run script refused to start unless `git diff --stat ce47620 HEAD -- tools/lab tools/pxe-prototype` printed nothing, and each `env.txt` records `pin_diff=none`. |
 | Network | `br-lab` at `10.41.0.1/24`. dnsmasq runs at `10.41.0.2` in the namespace `deployarr-lab-dhcp`, with `dnsmasq options: option:router,10.41.0.1` only. The uplink was off, and the isolation table was in place. Each run's `preflight.txt` holds `The uplink is off`. |
 | Chain | `--chain single`, with the default store paths. On `uefi2023`, the root's `boot\uefi.bcd` was the variant. On `bios`, `boot\bios.bcd` was. |
@@ -140,22 +140,22 @@ The prototype is not in the diff. The table drops no packet between the ports of
 
 ### The TFTP roots
 
-`runs/446/tools/build_root.sh <run>`, which is #346's with the run names and paths changed, built each root at `runs/446/roots/<run>` at about 18:13 UTC, and logged each command in `runs/446/roots/<run>-build.txt`. These are the commands for run 1:
+`runs/446/tools/build_root.sh <run>`, which is #346's with the run names and paths changed, built each root at `runs/446/roots/<run>` at about 18:13 UTC, and logged each command in `runs/446/roots/<run>-build.txt`. These are the commands for run 1, with `L=~/deployarr-lab`. The build file logs them with the absolute path of the lab folder:
 
 ```bash
-cp -al /home/user/deployarr-lab/tftp/2023 /home/user/deployarr-lab/runs/446/roots/uefi2023-options-desc
-rm -r /home/user/deployarr-lab/runs/446/roots/uefi2023-options-desc/boot/fonts
-cp -al /home/user/deployarr-lab/tftp/2011/boot/fonts /home/user/deployarr-lab/runs/446/roots/uefi2023-options-desc/boot/fonts
-rm /home/user/deployarr-lab/runs/446/roots/uefi2023-options-desc/boot/uefi.bcd
-cp /home/user/deployarr-lab/runs/446/stores/uefi-options-desc.bcd /home/user/deployarr-lab/runs/446/roots/uefi2023-options-desc/boot/uefi.bcd
-chmod 0444 /home/user/deployarr-lab/runs/446/roots/uefi2023-options-desc/boot/uefi.bcd
+cp -al $L/tftp/2023 $L/runs/446/roots/uefi2023-options-desc
+rm -r $L/runs/446/roots/uefi2023-options-desc/boot/fonts
+cp -al $L/tftp/2011/boot/fonts $L/runs/446/roots/uefi2023-options-desc/boot/fonts
+rm $L/runs/446/roots/uefi2023-options-desc/boot/uefi.bcd
+cp $L/runs/446/stores/uefi-options-desc.bcd $L/runs/446/roots/uefi2023-options-desc/boot/uefi.bcd
+chmod 0444 $L/runs/446/roots/uefi2023-options-desc/boot/uefi.bcd
 ```
 
 - Each `uefi2023` root is the `tftp/2023` root made of hard links, with `boot/fonts` replaced by links to the `tftp/2011` set, the `Fonts` set. Then the variant replaces `boot/uefi.bcd`. This is how #346 built its `uefi2023` roots ([The TFTP roots](other-boot-fonts.md#the-tftp-roots)).
 - Each `bios` root is `cp -al` of `tftp/2011`, with the variant in place of `boot/bios.bcd`.
 - `rm` removes only the root's link, and `chmod` touches only the new copy of the store.
 
-Each of the six build files ends with these lines:
+Each of the six build files holds these lines, in this order. The SHA-256 list of the root's files comes between `same-tree` and `ROOT-OK`, and `ROOT-OK` is the last line:
 
 ```text
 files=31 links=30 variants=1 not_a_link=0
@@ -186,7 +186,11 @@ These are the boot managers and the font that the runs served. The sizes and SHA
 
 ## The uefi2023 VM
 
-Each `uefi2023` run made 32 requests, the same files with the same options in the same order as #346's run of its source store on the `uefi2023` VM. `derived/rrq-diff-346.txt` compares the request sequences and prints `SAME-AS-346` in runs 1, 3, and 5. The menu runs of #346 had the same requests as #222's run, except the order of two probes ([Run 3](other-boot-fonts.md#run-3-menu) of the other boot fonts page).
+Each `uefi2023` run made 32 requests, the same files with the same options in the same order as #346's run of its source store on the `uefi2023` VM. `derived/rrq-diff-346.txt` compares the request sequences and prints `SAME-AS-346` in runs 1, 3, and 5. Each run's `derived/requests.txt` lists every request with its outcome. `derived/outcome-diff-346.txt` compares the number, file, options, and outcome of each request with #346's run, and prints `OUTCOMES-SAME-AS-346` in runs 1, 3, and 5. These are the outcomes:
+
+- The first of the two requests for `boot\x64\bootmgfw.efi`, with no leading `\`, ended with the client's error 8, `User aborted the transfer`, and the second completed.
+- `\boot\x64\BCD`, the 16 requests for policy files under `\EFI\Microsoft\Boot\`, the two `boot.stl` probes, and `\EFI\Microsoft\Boot\Policies\UnlockToken.pol` got File not found.
+- For `\boot\uefi.bcd`, `\boot\x64\bootmgfw.efi`, `\boot\fonts\wgl4_boot.ttf`, `\boot\boot.sdi`, and `\boot\x64\boot.wim`, the first request ended with the client's error 0, `TFTP Aborted`, and the second completed. The menu runs of #346 had the same requests as #222's run, except the order of two probes ([Run 3](other-boot-fonts.md#run-3-menu) of the other boot fonts page).
 
 The boot manager requested its store `\boot\uefi.bcd` and the font `\boot\fonts\wgl4_boot.ttf`. Then the log has no TFTP line while the menu shows, until the `boot.wim` probe. That gap is the hold that `frames.py select` names `menu` (`derived/selected.txt`).
 
@@ -210,7 +214,7 @@ The boot manager requested its store `\boot\uefi.bcd` and the font `\boot\fonts\
 
 ## The bios VM
 
-Each `bios` run made 13 requests, the same as #346's run of its source store on the `bios` VM (`derived/rrq-diff-346.txt`, `SAME-AS-346` in runs 2, 4, and 6). `pxeboot.n12` loaded `boot\x64\bootmgr.exe`, which requested `\boot\bios.bcd` and `\boot\fonts\wgl4_boot.ttf`. The menu shows at 1024x768. WinPE's own DHCP DISCOVER and REQUEST, with option 60 `MSFT 5.0`, are in each run's capture (`derived/winpe-dhcp.txt`, `winpe_dhcp=2`).
+Each `bios` run made 13 requests, the same as #346's run of its source store on the `bios` VM (`derived/rrq-diff-346.txt`, `SAME-AS-346` in runs 2, 4, and 6), with the same outcomes (`derived/outcome-diff-346.txt`, `OUTCOMES-SAME-AS-346`). `boot\x64\pxeboot.n12` and `boot\x64\bootmgr.exe` completed. `\EFI\Microsoft\Boot\SecureBootPolicy.p7b`, `\hiberfil.sys`, and `\EFI\Microsoft\Boot\Policies\UnlockToken.pol` got File not found. For `\boot\bios.bcd`, the font, `boot.sdi`, and `boot.wim`, the first request ended with the client's error 0, `TFTP Aborted`, and the second completed, as on `uefi2023`. `pxeboot.n12` loaded `boot\x64\bootmgr.exe`, which requested `\boot\bios.bcd` and `\boot\fonts\wgl4_boot.ttf`. The menu shows at 1024x768. WinPE's own DHCP DISCOVER and REQUEST, with option 60 `MSFT 5.0`, are in each run's capture (`derived/winpe-dhcp.txt`, `winpe_dhcp=2`).
 
 ### Run 2, `options-desc`
 
@@ -297,6 +301,7 @@ The scripts live on the lab host in `runs/446/tools/`, outside the repository. T
 - `idle.sh` also requires the `network.sh status` line that says the host forwards no IPv4 between `br-lab` and another interface.
 - `derive.sh` adds `derived/rrq-diff-346.txt`, the request sequence against #346's run of the source store on the same VM.
 - `build_stores.sh` and `build_variants.py` are new. [The store variants](#the-store-variants) says what they do.
+- `outcome_diff.sh` is new, and ran after the runs, once for each run. It compares the number, file, options, and outcome of each request in the run's `derived/requests.txt` with #346's run of the source store, and writes `derived/outcome-diff-346.txt`. It reads run files only. It is not in `tools.sha256`, and its SHA-256 is `62a576b1c683fe9d6b2a6fa54265807d173e28640d204b6ac3644faa4e12f610`.
 
 | File | SHA-256 |
 | --- | --- |
@@ -337,7 +342,7 @@ bash $R/tools/run.sh <run>
 bash $R/tools/derive.sh <run>
 ```
 
-After run 6, `copy.sh` ran once for each run. Then these commands removed the roots and made the host records again:
+After run 6, `copy.sh` ran once for each run. `outcome_diff.sh` ran once for each run after the roots were removed. Then these commands removed the roots and made the host records again:
 
 ```bash
 bash $R/tools/copy.sh <run>
@@ -364,12 +369,13 @@ bash $R/tools/baseline.sh $R/host/baseline-after.txt ~/deployarr-lab/runs/349/ho
 - Booting the second entry. No key was sent, so no run started the loader that names the second options object. The runs do not show that WinPE starts from an entry whose options object is not `{ramdiskoptions}`.
 - A store with two loaders and no options-object description, and a loader whose `11000001` and `21000001` name different options objects.
 - A loader with no description.
+- Any screen behind a key, such as the `ENTER=OS Selection` screen after a boot error, which #346's error screens offer ([Run 7](other-boot-fonts.md#run-7-missing-sdi) of the other boot fonts page), or the F8 advanced options. No run sent a key.
 - The standard boot menu, `BootMenuPolicy` 1, which #445 covers, and a boot MUI file for another language, which #444 covers.
 - The 2011-signed `bootmgfw.efi`, the two-stage chain, other builds of WinPE, and physical PCs.
 
 ## What changes in deployarr
 
-- The name a technician sees for a ramdisk entry in the boot manager's menu is the description of its ramdisk options object, not the loader's. The shipped templates name `{ramdiskoptions}` `deployarr ramdisk options` and the loader `deployarr WinPE` (`tools/bcd/New-BcdStores.ps1:76` and `:86`). So a template that ever shows the menu shows `deployarr ramdisk options` as the entry name. [BCD](../../architecture.md#bcd) does not say which description the menu shows.
-- The templates set no `DisplayBootMenu` and hold one loader, so the menu does not show today ([What the menu entries show](other-boot-fonts.md#what-the-menu-entries-show)). The descriptions matter only when deployarr builds a store that shows the menu.
+- When a ramdisk entry's options object has a description, the menu shows that description and not the loader's (runs 1 to 4). When the options object has none, the menu shows the loader's description (runs 5 and 6, one-entry stores only). That the boot manager finds the object through the loader's device elements is inferred ([What is inferred](#what-is-inferred)). The shipped templates name `{ramdiskoptions}` `deployarr ramdisk options` and the loader `deployarr WinPE` (`tools/bcd/New-BcdStores.ps1:76` and `:86`). So a template that ever shows the menu shows `deployarr ramdisk options` as the entry name. [BCD](../../architecture.md#bcd) does not say which description the menu shows.
+- The templates set no `DisplayBootMenu` and hold one loader (`tools/bcd/New-BcdStores.ps1:72-98`), and the lab's default stores hold one loader and no `26000020` ([What changes in deployarr](other-boot-fonts.md#what-changes-in-deployarr) of the other boot fonts page), so the menu does not show today. In these runs and #346's, the menu showed only for stores that set `26000020` or list two loaders. #346's error screens offer `ENTER=OS Selection`, and no run pressed it, so whether a template store shows an entry name after a boot error is not shown.
 - A store with several boot images needs one name per entry. Runs 3 and 4 show one way: one ramdisk options object per boot image, each with the image's name as its description, and each loader's `device` and `osdevice` naming its own object. Runs 5 and 6 suggest another: options objects with no description, so the menu shows each loader's description (inferred for more than one entry, [What is inferred](#what-is-inferred)).
-- The suggested design changes, for a later pull request that edits `docs/architecture.md`: say in [BCD](../../architecture.md#bcd) that the menu shows the options object's description, and give `{ramdiskoptions}` the entry name a technician should see, or no description, in place of `deployarr ramdisk options`. A store with several boot images gets one options object per image. Before deployarr relies on that layout, a lab run should boot the second entry, which [Not covered](#not-covered) lists.
+- The suggested design changes, for a later pull request that edits `docs/architecture.md`: say in [BCD](../../architecture.md#bcd) that the menu shows the options object's description, or the loader's when the options object has none (inferred, [What is inferred](#what-is-inferred)), and give `{ramdiskoptions}` the entry name a technician should see, or no description, in place of `deployarr ramdisk options`. A store with several boot images gets one options object per image. Before deployarr relies on that layout, a lab run should boot the second entry, which [Not covered](#not-covered) lists.
