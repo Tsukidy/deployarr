@@ -13,7 +13,7 @@ Paths in code font that start with `runs/`, `captures/`, `tftp/`, or `plans/` ar
 | `bios-standard-menu` | `pxeboot.n12`, then the 2011-signed `bootmgr.exe` | `Fonts` | `\boot\fonts\segoe_slboot.ttf` twice, the second complete, 102980 bytes; `\boot\fonts\segmono_boot.ttf` twice, the second complete, 45848 bytes; `\boot\resources\bootres.dll` and `\boot\resources\custom\bootres.dll`, File not found, each asked twice; `\boot\fonts\wgl4_boot.ttf` twice, complete, 50096 bytes | None | One centered line, `IP: 10.41.0.1, File: \boot\x64\boot.wim`, in a proportional typeface. No `Loading files...` line and no bar | Starts |
 
 - No boot manager showed a menu, though the store has two loader entries and a timeout of 30 seconds. Each loaded `boot.sdi` and `boot.wim` right after the store and its fonts, and no frame shows a menu (`runs/445/derived-page/screens-read.txt`). #346's `two-entries` runs, whose store differs from this one only by the two `250000c2` elements ([The store variants](#the-store-variants)), showed the legacy text menu and its 30-second countdown on both VMs ([Result](other-boot-fonts.md#result)).
-- So WinPE asked for `UnlockToken.pol` sooner. On `uefi2023`, it came 63.206 s after the VM started, against 87.208 s in #346's `uefi2023-two-entries`. On `bios`, it came 100.261 s after, against 128.366 s (`derived-page/stop-times.txt`).
+- So WinPE asked for `UnlockToken.pol` sooner. By the prototype log, the request came 62.487 s after the VM started on `uefi2023`, against 87.157 s in #346's `uefi2023-two-entries`. On `bios`, it came 100.209 s after, against 127.874 s in #346's `bios-two-entries` (`derived-page/unlocktoken-times.txt`).
 - Each boot manager asked for `segoe_slboot.ttf` and `segmono_boot.ttf`, two fonts that no earlier lab run requested. Each asked before `wgl4_boot.ttf` and after the tsize probes of `boot.wim` and `boot.sdi` (`derived-page/requests.txt`).
 - The 2023-signed `bootmgfw.efi` asked for the two fonts under `\EFI\Microsoft\Boot\fonts\`, not under the store's `fontpath`, `\boot\fonts`. No lab root holds that folder, so both requests got File not found. It asked for no `bootres.dll`. It then loaded `\boot\fonts\wgl4_boot.ttf` from the store's `fontpath`, as in every earlier run.
 - `bootmgr.exe` asked for the two fonts under `\boot\fonts\` and got both. It also asked for `\boot\resources\bootres.dll` and `\boot\resources\custom\bootres.dll`, twice each, and got File not found. No lab root holds `\boot\resources`.
@@ -30,12 +30,12 @@ The pages do not say which loader the boot manager reads. The plan read the two 
 
 | Function | `bootmgfw.efi` | `bootmgr.exe` | What the code does (inferred) |
 | --- | --- | --- | --- |
-| `BmGetBootMenuPolicy` | `0x100478d4` | `0x416396` | Returns 0 when the boot manager's own entry has boolean `16000020` (`BcdLibraryBoolean_EmsEnabled` on Microsoft's [`BcdLibraryElementTypes`](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/bcd/bcdlibraryelementtypes) page). Otherwise reads integer `250000c2` from the entry it is given, or from `BmpSelectedBootEntry`, with 0 when the element is absent |
-| `BmpGetSelectedBootEntry` | `0x10043ff8` | `0x413b3c` | Finds the default entry through `{bootmgr}` element `23000003`. When that entry's policy is 1 and `{bootmgr}` has no `26000020`, it reads the timeout `25000004`, appends boolean `16000071` to the entry when the timeout is not 0, and returns the entry without drawing a menu |
+| `BmGetBootMenuPolicy` | `0x100478d4` | `0x416396` | Returns 0 when the boot manager's own entry has boolean `16000020` (`BcdLibraryBoolean_EmsEnabled` on Microsoft's [`BcdLibraryElementTypes`](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/bcd/bcdlibraryelementtypes) page). Otherwise it takes the entry it is given, or `BmpSelectedBootEntry`, and returns 1 when there is neither. For an entry with flag bit 0x4, an OS loader, it reads integer `250000c2`. For one with flag bit 0x100 it reads `25000008`. It returns 0 when the element is absent or the entry has neither bit |
+| `BmpGetSelectedBootEntry` | `0x10043ff8` | `0x413b3c` | Finds the default entry through `{bootmgr}` element `23000003`. When that entry's policy is 1 and `{bootmgr}` has no `26000020`, it reads the timeout `25000004`, appends boolean `16000071` to the entry when the timeout is not 0 or is not set, and returns the entry without drawing a menu |
 | `BmUpdateProgress` | `0x10046c14` | `0x415b01` | With policy 1, calls `BmDisplayBootGraphics`. It falls back to `BmpUpdateLegacyProgress`, the legacy progress screen, only when that call fails |
 | `BgpFwLibraryInitialize` | `0x10280ff8` | `0x455582` | Calls `ResFwLoadGraphicsPack`, which names `\boot\resources\bootres.dll` and `\boot\resources\custom\bootres.dll`, and then `ResFwOpenSystemFontFiles`, which names `\boot\fonts\segoe_slboot.ttf` and `\boot\fonts\segmono_boot.ttf` |
 
-The `bootmgfw.efi` is the lab's 2023-signed file, SHA-256 `25d8869e...1d2f`. The `bootmgr.exe` is the lab's 2011-signed file, SHA-256 `364c896a...71a7ad`. So the element must sit on the default loader, the object that `{bootmgr}` element `23000003` names (inferred). The store sets it on both loaders, which covers the default. What `16000071` means is not on Microsoft's pages. The runs bear out three of these readings: no menu, the two named fonts, and, on `bios`, the two `bootres.dll` paths. They do not show the code itself.
+The `bootmgfw.efi` is the lab's 2023-signed file, SHA-256 `25d8869e...d1f2`. The `bootmgr.exe` is the lab's 2011-signed file, SHA-256 `364c896a...71a7ad`. So the element must sit on the default loader, the object that `{bootmgr}` element `23000003` names (inferred). The store sets it on both loaders, which covers the default. What `16000071` means is not on Microsoft's pages. The runs bear out three of these readings: no menu, the two named fonts, and, on `bios`, the two `bootres.dll` paths. They do not show the code itself.
 
 ## The store variants
 
@@ -50,7 +50,7 @@ Against its source store, each variant adds what #346's `two-entries` variant ad
 
 1. It copied #346's command file `runs/346/stores/<fw>-two-entries.bcd.hivexsh`, 2654 bytes, and checked its SHA-256 against [The command files](other-boot-fonts.md#the-command-files) on #346's page. It ran the file with `hivexsh -w` on a copy of the source store in `stores/check/`. That copy equals #346's `<fw>-two-entries.bcd` byte for byte (`build.txt`, `SAME-AS-346-TWO-ENTRIES`).
 2. It wrote the policy commands for both loaders to `<fw>-standard-menu.policy.hivexsh`, 264 bytes. They write the value as an 8-byte little-endian integer (`hex:3`), the way #346's `menu` file writes `25000004`. That `250000c2` takes this form is inferred from its type, `BcdIntegerElement`, and from `BmGetBootMenuPolicy` reading an 8-byte value.
-3. It joined the two into the variant's command file, `<fw>-standard-menu.bcd.hivexsh`, 2918 bytes. That file holds the two-entries commands without their closing `commit` and `exit`, then the policy commands, then `commit` and `exit`. It ran that file with `hivexsh -w` on a fresh copy of the source store, in one session. One session keeps the hive at 16384 bytes, the size of #346's stores. A test with two sessions gave 20480 bytes, a size no lab run has served.
+3. It joined the two into the variant's command file, `<fw>-standard-menu.bcd.hivexsh`, 2918 bytes. That file holds the two-entries commands without their closing `commit` and `exit`, then the policy commands, then `commit` and `exit`. It ran that file with `hivexsh -w` on a fresh copy of the source store, in one session. One session keeps the hive at 16384 bytes, the size of #346's stores (`stores/stat.txt`).
 
 This is the policy part of the `uefi` command file. The `bios` file names `{...0e02}` and `{...0e12}`.
 
@@ -89,7 +89,7 @@ The checks, from `stores/`:
 | --- | --- |
 | Lab host | Ubuntu 26.04, kernel `7.0.0-44-generic`, `nproc` 6, 15428 MiB of memory. #346's runs ran on `7.0.0-43-generic`. The guest's boot does not run on the host kernel, but the bridge, the taps, KVM, and `dumpcap` do. Each run's `env.txt` records `uname -r`. |
 | Host boot | 20:29:41 UTC on 2026-12-09, boot ID `b0849800-672a-4825-9740-81d1c72dc6e6`. All three runs ran on this boot. Within each run, wall clock minus `/proc/uptime` stays within 0.010 s (`derived-page/clock.txt`), and each run's `times.txt` has the same boot ID before and after ([The early-end rule](#the-early-end-rule)). |
-| Lab check | After the reboot, `main`'s `network.sh up` with the uplink off, then `check.sh`, which printed `RESULT PASS` (`host/check-after-crash.txt`). `baseline.sh` against the lab session's baseline 3 printed `BASELINE-SAME` before and after the runs (`host/baseline-before-rerun.txt`, `host/baseline-after.txt`). |
+| Lab check | After the reboot, `main`'s `network.sh up` with the uplink off, then `check.sh`, which printed `RESULT PASS` (`host/check-after-crash.txt`). `baseline.sh` against the lab session's baseline 3, `runs/349/host/baseline-3-ce47620.txt`, printed `BASELINE-SAME` before the runs (`host/baseline-after-crash-vs-b3.out`). The snapshots taken just before and after the runs, `host/baseline-before-rerun.txt` and `host/baseline-after.txt`, compare the same with `baseline.sh`'s own rule, which skips the header and the `free -g` section (`host/baseline-before-rerun-vs-b3.out`, `host/baseline-after-vs-b3.out`, `derived-page/baseline-compare.sh`). |
 | Lab scripts and PXE prototype | `tools/lab/` and `tools/pxe-prototype/` in the lab checkout `~/deployarr-lab/main` at `ce47620`, with no local change. Each run's `env.txt` reads `lab_pin=ce47620...` and `pin_diff=none`. |
 | Network | `network.sh status` read `The uplink is off. net.ipv4.ip_forward = 0.` before and after the runs (`host/network-status-after-reboot-20261209T2029Z.txt`, `host/network-status-end.txt`). |
 | Chain | `--chain single`, with the default store paths `boot\uefi.bcd` and `boot\bios.bcd` in option 252, each root holding the variant at that path. Each run's `times.txt` reads `store_served=yes`, a complete 16384-byte transfer. |
@@ -97,13 +97,13 @@ The checks, from `stores/`:
 | VM folders | `runs/445/<run>/<vm>/`, new for each run, through `LAB_DIR=runs/445/<run>`. `host/labvm-after-reboot-20261209T2029Z.txt` and `host/labvm-after.txt` are the same. |
 | Screendumps | About one a second, one more when a new log line names a font, a `.mui` file, a `\resources\` path, or `UnlockToken`, and a last one before the stop. Each run's `shots/shots.tsv` lists them. |
 
-| Run | VM start | `UnlockToken.pol` request | Last screendump | Stop rule |
+| Run | VM start | `UnlockToken.pol` request, by the prototype log | Last screendump | Stop rule |
 | --- | --- | --- | --- | --- |
-| `uefi2023-standard-menu` | 20:37:55.193 | 63.206 s after VM start | 93.552 s | `loader+30` |
-| `uefi2023-standard-menu-control` | 20:40:44.561 | 59.011 s | 89.342 s | `loader+30` |
-| `bios-standard-menu` | 20:43:39.474 | 100.261 s | 130.484 s | `loader+30` |
+| `uefi2023-standard-menu` | 20:37:55.193 | 62.487 s after VM start | 93.552 s | `loader+30` |
+| `uefi2023-standard-menu-control` | 20:40:44.561 | 58.460 s | 89.342 s | `loader+30` |
+| `bios-standard-menu` | 20:43:39.474 | 100.209 s | 130.484 s | `loader+30` |
 
-The times come from `derived-page/stop-times.txt`, which reads each run's `times.txt` and the last row of `shots.tsv`.
+The VM start and the last screendump come from `derived-page/stop-times.txt`, which reads each run's `times.txt` and the last row of `shots.tsv`. The request time comes from the `UnlockToken.pol` RRQ line of each `prototype.log` (`derived-page/unlocktoken-times.txt`). The run script saw that line 0.051 s to 0.719 s later, and its `loader+30` stop counts from then.
 
 ### Lab changes since #346
 
@@ -111,7 +111,7 @@ The times come from `derived-page/stop-times.txt`, which reads each run's `times
 
 ### The TFTP roots
 
-Each root sits outside the repository, in `runs/445/roots/<run>`. `build_root.sh`, #346's script retargeted to `runs/445`, logged each command before it ran, in `runs/445/roots/<run>-build.txt`. The roots were built again after the host crash, and every file hash matched the build before it. These are the commands:
+Each root sits outside the repository, in `runs/445/roots/<run>`. `build_root.sh`, #346's script retargeted to `runs/445`, logged each command before it ran, in `runs/445/roots/<run>-build.txt`. The `uefi2023-standard-menu` and `bios-standard-menu` roots were built again after the host crash, and every file hash matched the build before it (`runs/445/roots-before-crash-20261209T203609Z/`). The control root was built once, after the crash. These are the commands:
 
 | Root | Commands |
 | --- | --- |
@@ -146,10 +146,15 @@ The runs served these files. Each size and SHA-256 comes from the `served` lines
 
 ### Run 1, `uefi2023-standard-menu`
 
-The 2023-signed `bootmgfw.efi` made 34 requests (`derived/requests.txt`). Up to the store and the Secure Boot policy files, they are those of #346's `uefi2023-two-entries`. After the store, they are these. Times are the prototype log's, on 2026-12-09.
+The 2023-signed `bootmgfw.efi` made 34 requests (`derived/requests.txt`). Up to the store and the Secure Boot policy files, they are those of #346's `uefi2023-two-entries`. Times are the prototype log's, on 2026-12-09. `derived-page/requests.txt` and the committed capture list each request.
 
 | Time | Request | Outcome |
 | --- | --- | --- |
+| 20:38:02.673 | `boot\x64\bootmgfw.efi`, from OVMF, twice | The client ended the first, the second complete, 3087200 bytes |
+| 20:38:02.991 | `\boot\x64\BCD` | File not found |
+| 20:38:02.991 | `\boot\uefi.bcd`, `tsize=0`, then with `blksize=1456` | The second complete, 16384 bytes |
+| 20:38:02.995 to 20:38:03.067 | 16 requests for 7 Secure Boot policy files under `\EFI\Microsoft\Boot\`: `Policies\SbcpFlightToken.p7b` and `SecureBootPolicy.p7b` once each, `SiPolicy.p7b`, `SkuSiPolicy.p7b`, `WinSiPolicy.p7b`, and `ATPSiPolicy.p7b` three times each, and `VbsSiPolicy.p7b` twice | File not found, each |
+| 20:38:03.091 | `\boot\x64\bootmgfw.efi`, `tsize=0`, then with `blksize=1456` | The second complete, 3087200 bytes |
 | 20:38:03.379 | `\EFI\Microsoft\Boot\boot.stl`, then `\boot\x64\boot.stl` | File not found |
 | 20:38:03.380 | `\boot\x64\boot.wim`, `\boot\boot.sdi`, `tsize=0` | The client ended each after the OACK |
 | 20:38:03.381 | `\EFI\Microsoft\Boot\fonts\segoe_slboot.ttf`, `tsize=0` | File not found |
@@ -159,7 +164,7 @@ The 2023-signed `bootmgfw.efi` made 34 requests (`derived/requests.txt`). Up to 
 | 20:38:03.682 | `\boot\x64\boot.wim`, `blksize=1456` | Complete, finished 20:38:57.454 |
 | 20:38:57.681 | `\EFI\Microsoft\Boot\Policies\UnlockToken.pol` | File not found |
 
-- Against #346's `uefi2023-two-entries`, the request sequence differs only by the two `\EFI\Microsoft\Boot\fonts\` requests, which come before `wgl4_boot.ttf` (`derived/rrq-diff-346.txt`). `rrq.py` lists them as `default_path_fonts`, and `CONTROL=needed`.
+- Against #346's `uefi2023-two-entries`, the sequence adds the two `\EFI\Microsoft\Boot\fonts\` requests after the `tsize=0` probes of `boot.wim` and `boot.sdi`, and moves `wgl4_boot.ttf` after them (`derived/rrq-diff-346.txt`). In #346's run, `wgl4_boot.ttf` came before those probes. `rrq.py` lists the two new requests as `default_path_fonts`, and `CONTROL=needed`.
 - The boot manager did not ask for either font at `\boot\fonts\`, and asked for no `bootres.dll`.
 - No gap of 3 s or more falls between the store and the `boot.wim` request, so `frames.py` found no hold (`derived/selected.txt`, `NONE hold`). #346's run held for 29.367 s on its menu.
 
@@ -171,10 +176,13 @@ The control served the same store from the `tftp/2023` root, whose `boot/fonts` 
 
 ### Run 2, `bios-standard-menu`
 
-`pxeboot.n12` and `bootmgr.exe` made 21 requests (`derived/requests.txt`). After the store, they are these.
+`pxeboot.n12` and `bootmgr.exe` made 21 requests (`derived/requests.txt`). `derived-page/requests.txt` and the committed capture list each request.
 
 | Time | Request | Outcome |
 | --- | --- | --- |
+| 20:43:46.854 | `boot\x64\pxeboot.n12`, from SeaBIOS's iPXE ROM | Complete, 25238 bytes |
+| 20:43:46.879 | `boot\x64\bootmgr.exe`, from `pxeboot.n12` | Complete, 814544 bytes |
+| 20:43:47.189 | `\boot\bios.bcd`, `tsize=0`, then with `blksize=1456` | The second complete, 16384 bytes |
 | 20:43:47.194 | `\EFI\Microsoft\Boot\SecureBootPolicy.p7b`, then `\hiberfil.sys` | File not found |
 | 20:43:47.208 | `\boot\x64\boot.wim`, `\boot\boot.sdi`, `tsize=0` | The client ended each after the OACK |
 | 20:43:47.210 | `\boot\fonts\segoe_slboot.ttf`, `tsize=0`, then with `blksize=1456` | The second complete, 102980 bytes |
@@ -303,7 +311,8 @@ python3 -I ~/deployarr-lab/runs/445/tools/qmp_events.py ~/deployarr-lab/runs/445
 | `compare.sh` | `61907a352a3e006bbc928e622d3effd2e15a00c1b9a6b99110a893e19cc7fbc1` |
 | `fonts.sh` | `41a6099201f9ab6fd097b8515ed84b0ca788e88eed149886ebf7021d12d7861b` |
 | `copy.sh` | `ebe259b89fd00520d4f09e245f86f8dbc56c023431512acbbe64512e385d4450` |
-| `derived-page/make.sh` | `9811336f47bbc58a123670e9fe1adb0bf0b5fcc425744d9927a8fecf176eec41` |
+| `derived-page/make.sh` | `b77ffa8630d36c0e79d6c84584255fda653145bc0aa4771163773e16800ea7a0` |
+| `derived-page/baseline-compare.sh` | `e64f3c70557432119009317313ac0bcc5f0c26d9f312710e14378caca8c121b8` |
 
 `copy.sh` and `host.sh` named #346's worktree until after the runs. Both were changed to this ticket's worktree before any copy, and `tools.sha256` was written again. No run used either script.
 
@@ -312,8 +321,9 @@ python3 -I ~/deployarr-lab/runs/445/tools/qmp_events.py ~/deployarr-lab/runs/445
 - The element works only on the default loader, the object that `{bootmgr}` `23000003` names (inferred from the boot managers' code, [Where `BootMenuPolicy` sits](#where-bootmenupolicy-sits)). The runs set it on both loaders, so they do not show what a policy on the second loader alone would do.
 - Each boot manager skipped its own menu because the default loader holds standard (inferred). The runs show no menu, where #346's store without the element showed one. That the boot manager hands the menu to the operating system through `16000071` is inferred from the code and from the `bcdedit` text. WinPE showed no menu.
 - The requests for `segoe_slboot.ttf`, `segmono_boot.ttf`, and `bootres.dll` come from the boot manager's graphical progress path, `BmDisplayBootGraphics` (inferred from the code, which names these paths and calls that path only under policy 1).
-- Why the 2023-signed `bootmgfw.efi` asked for the two fonts under `\EFI\Microsoft\Boot\fonts\` is not known. Its code names `\boot\fonts\segoe_slboot.ttf`, and the store's `fontpath` is `\boot\fonts`, which it used for `wgl4_boot.ttf`. It asked for its other files of its own under `\EFI\Microsoft\Boot\` too, such as `SecureBootPolicy.p7b`, `boot.stl`, and `Policies\UnlockToken.pol` (`derived-page/requests.txt`). The runs do not show why it asked for no `bootres.dll`.
-- On `uefi2023`, the screen during `boot.wim` is OVMF's screen, not one the boot manager drew (inferred). The frames match the screen before the boot manager's requests, line for line, and hold nothing the legacy progress draws. Which code drew the spinner after `boot.wim` is not shown.
+- Why the 2023-signed `bootmgfw.efi` asked for the two fonts under `\EFI\Microsoft\Boot\fonts\` is not known. Its code names `\boot\fonts\segoe_slboot.ttf`, and the store's `fontpath` is `\boot\fonts`, which it used for `wgl4_boot.ttf`. It asked for its other files of its own under `\EFI\Microsoft\Boot\` too, such as `SecureBootPolicy.p7b`, `SiPolicy.p7b`, `Policies\SbcpFlightToken.p7b`, and `boot.stl` (`derived-page/requests.txt`). The runs do not show why it asked for no `bootres.dll`.
+- Every store set `fontpath` to `\boot\fonts`, which is also the folder that the code of both boot managers names for `segoe_slboot.ttf` and `segmono_boot.ttf` (`plans/445/re/font-strings.txt`). So the runs do not show whether `bootmgr.exe` follows `fontpath` for these two fonts or uses that fixed path. That the 2023-signed `bootmgfw.efi` turned the same string into `\EFI\Microsoft\Boot\fonts\` fits a fixed path (inferred).
+- On `uefi2023`, the screen during `boot.wim` is OVMF's screen, not one the boot manager drew (inferred). The frames hold only OVMF's PXE text, from `>>Start PXE over IPv4.` to its two `BdsDxe` lines for `Boot0003`, and the TianoCore logo. They hold nothing the legacy progress draws. No frame was taken between OVMF's last line and the boot manager's first request, so the runs show this text only after that request. Which code drew the spinner after `boot.wim` is not shown.
 - On `bios`, the boot manager drew the `IP` line with `segoe_slboot.ttf` (inferred). It loaded that font before it drew the line, and the line is in a proportional typeface, unlike the fixed-pitch `wgl4_boot.ttf` text of #346's runs. `segmono_boot.ttf` is a fixed-pitch font by its name (inferred), and no frame shows text in it.
 - The `Fonts` and `Fonts_EX` files of each new font draw alike (inferred from the tables, [Controls and the other fonts](#controls-and-the-other-fonts)). No run drew either font from `Fonts_EX`.
 - On the `uefi2023` VM, the `UnlockToken.pol` request comes from the OS loader that the boot manager starts, as [What is inferred](single-stage-chain.md#what-is-inferred) of the single-stage page records. Only the last screendump shows that WinPE started there.
@@ -322,16 +332,17 @@ python3 -I ~/deployarr-lab/runs/445/tools/qmp_events.py ~/deployarr-lab/runs/445
 
 - A policy of 1 on the second loader only, or on a store with one loader. The code reads the policy on the default entry for the progress screen too, so a one-loader store with standard may change the screen the same way (inferred, not run).
 - A root with `\EFI\Microsoft\Boot\fonts\` or `\boot\resources\bootres.dll`. No root held either, so no run shows `bootmgfw.efi` drawing with `segoe_slboot.ttf`, or `bootmgr.exe` drawing with `bootres.dll`.
+- A store whose `fontpath` is not `\boot\fonts`. No run shows whether `bootmgr.exe` takes the two new fonts from `fontpath` or from a fixed `\boot\fonts\`.
 - Any screen behind a key, such as F8 or `ENTER=OS Selection`. No run sent a key.
 - A boot MUI file or a non-English boot locale, which #444 covers.
 - The 2011-signed `bootmgfw.efi`, the two-stage chain, other builds of WinPE, and physical PCs.
 
 ## What changes in deployarr
 
-- Keep `BootMenuPolicy` out of the stores that deployarr builds, so the boot managers use the legacy policy, the API default. With the policy absent, both boot managers drew the legacy `Loading files...` screen with `\boot\fonts\wgl4_boot.ttf` and asked for nothing else in #346's runs ([Result](other-boot-fonts.md#result)). With standard, the 2023-signed `bootmgfw.efi` asks for two fonts at a path outside the served `fontpath` and shows no progress of its own, and `bootmgr.exe` asks for `\boot\resources\bootres.dll`, which the server does not serve. WinPE started in every case, so standard is a fault in the screen and the request log, not in the boot.
+- Keep `BootMenuPolicy` out of the stores that deployarr builds, so the boot managers use the legacy policy, the API default. With the policy absent, in every #346 run, both boot managers asked for no font but `\boot\fonts\wgl4_boot.ttf` ([Result](other-boot-fonts.md#result)) and for no `bootres.dll` (no `runs/346/*/prototype.log` names one). With standard, the 2023-signed `bootmgfw.efi` asks for two fonts at a path outside the served `fontpath`, and the screen shows no progress while `boot.wim` loads ([Screens](#screens)), and `bootmgr.exe` asks for `\boot\resources\bootres.dll`, which the server does not serve. WinPE started in every case, so standard is a fault in the screen and the request log, not in the boot.
 - The one font folder of [Boot chain](../../architecture.md#boot-chain) holds for the legacy policy only. Under the standard policy, the boot managers split:
   - The 2023-signed `bootmgfw.efi` asks for `segoe_slboot.ttf` and `segmono_boot.ttf` under `\EFI\Microsoft\Boot\fonts\`, ignores the store's `fontpath` for them, and asks for no `bootres.dll`.
-  - The 2011-signed `bootmgr.exe` asks for them under `\boot\fonts\`, the `fontpath`, and asks for `\boot\resources\bootres.dll` and `\boot\resources\custom\bootres.dll`.
-  - A server that set standard would need to serve the fonts at both paths and `bootres.dll` at `\boot\resources\`, and the import would need to take `bootres.dll` from the boot image. The lab has not tested a root that does.
+  - The 2011-signed `bootmgr.exe` asks for them under `\boot\fonts\`, which matches the store's `fontpath`, and asks for `\boot\resources\bootres.dll` and `\boot\resources\custom\bootres.dll`. Every run used `\boot\fonts` as the `fontpath`, so the runs do not show whether `bootmgr.exe` follows `fontpath` for these two fonts or uses the fixed path its code names (inferred from its strings).
+  - A server that set standard would need to serve the fonts at both paths and `bootres.dll` at `\boot\resources\`, and the import would need to take `Windows\Boot\Resources\bootres.dll` from the boot image. The lab's WinPE `boot.wim`, index 1, holds it, with `en-US\bootres.dll.mui` (`host/bootwim-resources.txt`). No other build was checked. The lab has not tested a root that serves these files.
 - The `Fonts` set serves these fonts as well as `Fonts_EX` would by their tables, so the choice of the `Fonts` set stands.
-- The [BCD](../../architecture.md#bcd) section lists the elements of `{bootmgr}` and the loader. It can say that the templates set no `250000c2` and no `26000020`, and why. A separate pull request applies these changes to `docs/architecture.md`.
+- The [BCD](../../architecture.md#bcd) section lists the elements of `{bootmgr}` and the loader. It can say that the templates set no `250000c2`, because with standard the boot managers ask for files that the server does not serve. A separate pull request applies these changes to `docs/architecture.md`.
