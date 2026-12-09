@@ -125,6 +125,48 @@ For a later add-on, pass the new link and SHA-256 as the second and third argume
 | `Windows/System32/ntdll.dll` | SHA-256 `473a02e37fd071620029c844ed3df71646b18208d8806e33e00ddd72e908534f` |
 | `Windows/System32/locale.nls` | SHA-256 `7c21b2ac05e5c3d141c5c0d357e1c0b6cb372bbe30a1b27131f902f5b8dff1de` |
 
+## Windows images
+
+`tools/re/windows-images/image_xml.py` measures the image values in the table under [Supported Windows releases](../../docs/architecture.md#supported-windows-releases). The ADK `winpe.wim` row is the exception, and the [WinPE](#winpe) steps cover it. The script starts from these links:
+
+| Item | Link |
+| --- | --- |
+| Windows 10 22H2 Media Creation Tool catalog | `https://go.microsoft.com/fwlink/?linkid=841361` |
+| Windows 11 24H2 Media Creation Tool catalog | `https://go.microsoft.com/fwlink/?linkid=2156292` |
+| Windows Server 2016 evaluation ISO, English | `https://go.microsoft.com/fwlink/p/?LinkID=2195174` |
+| Windows Server 2025 evaluation ISO, English | `https://go.microsoft.com/fwlink/?linkid=2293312` |
+
+The script downloads each catalog CAB to the folder you pass and unpacks it there with `7z`. It reads every `en-us` x64 ESD that the catalog lists. Each catalog lists two, a `CLIENTCONSUMER_RET` ESD and a `CLIENTBUSINESS_VOL` ESD. It requests each ESD at the `http://` URL that the catalog gives. It reads `sources/install.wim` and `sources/boot.wim` in each ISO. It finds them through the ISO's UDF file system with pycdlib, and maps each file's extents to offsets in the ISO. From each ESD and WIM, it requests only the 256 KiB blocks that hold the 208-byte header and the XML data, through HTTP range requests. For an ISO, it also requests the blocks that hold the UDF structures pycdlib reads and the file entry of each WIM. It writes nothing outside the folder you pass.
+
+It needs Python 3.10 or later, pycdlib 1.14.0, and `7z` (`apt-get install -y p7zip-full`):
+
+```bash
+python3 -m venv "$SCRATCH/venv" && "$SCRATCH/venv/bin/pip" install pycdlib==1.14.0
+```
+
+```bash
+"$SCRATCH/venv/bin/python" -I tools/re/windows-images/image_xml.py "$SCRATCH/windows-images"
+```
+
+It prints the date and the Python and pycdlib versions. Then, for each file, it prints:
+
+- the link, the URL that the link resolved to, the size, and the `ETag` and `Last-Modified` headers
+- for an ESD, the size and SHA-1 that the catalog gives. The script stops when the server's size differs from the catalog's.
+- for each image, the index, `INSTALLATIONTYPE`, `EDITIONID`, `ARCH`, the version from `MAJOR`, `MINOR`, and `BUILD`, `SPBUILD`, `SPLEVEL`, and `NAME`. It prints `-` for a value that the XML lacks.
+
+The script checks no hash of a whole file. To tell when Microsoft changed a file, compare the URL, size, `ETag`, and catalog SHA-1 with an earlier run. A run on 2026-12-09, with Python 3.13.18, pycdlib 1.14.0, and 7-Zip 23.01, resolved the links to these files:
+
+| Link | File | Size in bytes | SHA-1 from the catalog |
+| --- | --- | --- | --- |
+| `linkid=841361` | `19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd` | 4164077935 | `e35f49be74010d22e1bf9d2f200e48f3f7fd0a66` |
+| `linkid=841361` | `19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTBUSINESS_VOL_x64FRE_en-us.esd` | 4042148073 | `f25b51b55657c2117f9df01d4c7f76d17061a401` |
+| `linkid=2156292` | `26100.4349.250607-1500.ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd` | 4680320173 | `8ceab2838f8e90180ac7490e8752157fb05588cb` |
+| `linkid=2156292` | `26100.4349.250607-1500.ge_release_svc_refresh_CLIENTBUSINESS_VOL_x64FRE_en-us.esd` | 4612287490 | `e64ace7b54ecbb73c7c1bfad165a50e1776da30b` |
+| `LinkID=2195174` | `Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO` | 6972221440 | none |
+| `linkid=2293312` | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso` | 6014152704 | none |
+
+Its values matched the table. Image 1 of each ESD, `Windows Setup Media`, has no `WINDOWS` element, so the script prints `-` for its values. The script also prints the Windows Server 2016 `boot.wim`, which the table leaves out. It gave `WindowsPE`, `WindowsPE`, 9, and 10.0.14393 for both of its images.
+
 ## Pitfalls
 
 - Each `rea` command that uses Ghidra analyzes the binary from scratch, even with `--snapshot`. One query took about 45 to 60 seconds on `TsManager.exe`, and a full export of `TsCore.dll` took about 8 minutes. Export each binary once with `decompile-all`, then search the files.
