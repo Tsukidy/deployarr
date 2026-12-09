@@ -1135,7 +1135,7 @@ The end states above describe a client OOBE. Windows Server's OOBE differs:
 - A Server deployment supports both end states, `ReadyToUse` and `CustomerOobe`, as the owner chose ([Owner input on #519](https://github.com/Tsukidy/deployarr/issues/519#issuecomment-7563553148)). A Server image is one whose installation type is `Server` or `Server Core` ([OS images](#os-images)).
 - In `ReadyToUse` on a Server image, the agent turns off the built-in Administrator account, as on a client image (same owner input). The `ReadyToUse` unattend file creates the local admin account, as on a client image, and hides the Administrator password screen ([Ready-to-use OOBE settings](#ready-to-use-oobe-settings)).
 - In `CustomerOobe` on a Server image, the agent leaves the built-in Administrator account on, because the customer's OOBE sets its password (same owner input). On a client image the agent turns the account off before `sysprep /oobe`. On a Server image, that would leave the customer's OOBE asking for a password for an account that is off (inferred).
-- Nobody has checked that the customer's OOBE asks for the Administrator password after `sysprep /oobe` without `/generalize`. The Install Windows Server page describes a fresh install.
+- Nobody has checked that the customer's OOBE asks for the Administrator password after `sysprep /oobe` without `/generalize`. The Install Windows Server page describes a fresh install. The [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) records it on a Windows Server 2025 image.
 
 ### Ready-to-use OOBE settings
 
@@ -1194,7 +1194,7 @@ deployarr relies on none of these statements:
 - The agent finds the account by its well-known relative ID, 500, not by its name. The account's SID is `S-1-5-domain-500`, and "it can be renamed" ([Security identifiers](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers)).
 - The agent then reads the account's state back. If the account is still on, the deployment fails. The Security identifiers page also says that the account "can't be deleted, disabled, or locked out". That conflicts with the Enable and disable page, which Microsoft wrote for system builders. deployarr follows the Enable and disable page, and the read-back catches an account that stays on.
 - An account that is already off is not an error, so the step is safe to run again after a crash.
-- The M3 lab reads the account's state after each run. In `CustomerOobe`, it reads the state again after the customer's OOBE. The M3 lab deploys only client images.
+- The M3 lab reads the account's state after each run. In `CustomerOobe`, it reads the state again after the customer's OOBE. The M3 lab deploys Windows 11 and Windows 10 client images and a Windows Server 2025 image ([Test lab](roadmap.md#test-lab)).
 - The Enable and disable page treats server editions apart in one place. "The Sysprep tool only clears the built-in Administrator account's password for server editions, not for client editions. The next time that the computer starts, Setup displays a prompt for a password." That describes `sysprep /generalize`, which deployarr does not run. [End state](#end-state) says what the agent does with the account on Windows Server.
 
 The unattend file never involves the account:
