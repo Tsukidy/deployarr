@@ -58,15 +58,18 @@ dnsmasq_args() {
         --log-dhcp --log-facility="$RUN_DIR/dnsmasq.log")
 }
 
-# udev gives a new link its MAC after "ip link add" returns, by the host's
-# MACAddressPolicy= (systemd.link(5)). The kernel takes the link's IPv6
-# link-local from its MAC when the link comes up, and keeps it when the MAC
-# changes later. A new bridge with no ports comes up at once. So "up" waits
-# until udev has finished with each link before it raises the link. A link
-# that an earlier "up" made is already finished, so the wait ends at once.
+# The kernel gives a new link a random MAC. udev replaces it after "ip link
+# add" returns, by the host's MACAddressPolicy= (systemd.link(5)). The kernel
+# takes the link's IPv6 link-local from its MAC once the link is up and has
+# carrier, and keeps it when the MAC changes later. A link that comes up
+# before udev has set its MAC keeps a link-local from the old MAC, so "up"
+# waits until udev has finished with each link before it raises the link. A
+# link that an earlier "up" made is already finished, so the wait ends at
+# once. Without a running systemd-udevd no link is ever finished, so each
+# wait lasts the full 10 seconds.
 wait_for_udev() {
     if ! udevadm wait --timeout=10 "/sys/class/net/$1"; then
-        echo "udev did not finish with $1 in 10 seconds, so its MAC and link-local can change." >&2
+        echo "udev did not finish with $1, so its MAC and link-local can change." >&2
     fi
 }
 
