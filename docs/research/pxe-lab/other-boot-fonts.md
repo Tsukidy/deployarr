@@ -140,7 +140,7 @@ The menus in runs 3 to 6 show `deployarr ramdisk options` for every entry ([Scre
 | The second loader in `two-entries`, `...0e11` or `...0e12` | `0x10200003` | `deployarr WinPE 2` |
 | `{ramdiskoptions}`, `{ae5534e0-a924-466c-b836-758539a3ee3a}` | `0x30000000` | `deployarr ramdisk options` |
 
-The source stores and all eight variants hold the same descriptions. Only the `two-entries` stores add the second loader. Each loader's elements `11000001` and `21000001` are 178 bytes long, and each starts with the GUID of `{ramdiskoptions}`, at offset 0 (`runs/346/derived-page/device-refs.txt`). The boot managers showed the description of the object that the loader's device names, and not the loader's own (inferred, [What is inferred](#what-is-inferred)). These runs do not show why.
+The source stores and all eight variants hold the same descriptions. Only the `two-entries` stores add the second loader. Each loader's elements `11000001` and `21000001` are 178 bytes long, and each starts with the GUID of `{ramdiskoptions}`, at offset 0 (`runs/346/derived-page/device-refs.txt`). The boot managers showed the description of the object that the loader's device names, and not the loader's own (inferred, [What is inferred](#what-is-inferred)). These runs do not show why. [Which description the boot menu shows for a ramdisk entry in the PXE lab](ramdisk-menu-description.md) changes the descriptions to test it, for #446.
 
 ## Setup
 
