@@ -1919,7 +1919,7 @@ Every host function starts with one check, `permit(scope, capability, target)`, 
   extensions = ["xml"]
   ```
 
-  - `id` is a `KindId`, unique among the add-on's importers. `describe` returns the same IDs, as it does for every other kind.
+  - `id` is a `KindId`, unique among the add-on's importers. `describe` returns the same IDs in its `importers` list.
   - `label` is the text that the import dialog shows for the importer.
   - `extensions` lists the file name extensions that the importer reads, each without its dot, such as `xml`.
   - The table has no availability key, because the host sets the availability. The catalog's importer descriptor holds these values. See [Task sequences stay loadable](#task-sequences-stay-loadable).
