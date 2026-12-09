@@ -58,6 +58,21 @@ dnsmasq_args() {
         --log-dhcp --log-facility="$RUN_DIR/dnsmasq.log")
 }
 
+# The kernel gives a new link a random MAC. udev replaces it after "ip link
+# add" returns, by the host's MACAddressPolicy= (systemd.link(5)). The kernel
+# takes the link's IPv6 link-local from its MAC once the link is up and has
+# carrier, and keeps it when the MAC changes later. A link that comes up
+# before udev has set its MAC keeps a link-local from the old MAC, so "up"
+# waits until udev has finished with each link before it raises the link. A
+# link that an earlier "up" made is already finished, so the wait ends at
+# once. Without a running systemd-udevd no link is ever finished, so each
+# wait lasts the full 10 seconds.
+wait_for_udev() {
+    if ! udevadm wait --timeout=10 "/sys/class/net/$1"; then
+        echo "udev did not finish with $1, so its MAC and link-local can change." >&2
+    fi
+}
+
 uplink_on() {
     command -v nft >/dev/null && nft list table ip "$UPLINK_TABLE" >/dev/null 2>&1
 }
@@ -177,10 +192,12 @@ up() {
     fi
     mkdir -p "$RUN_DIR"
     ip link show "$BRIDGE" >/dev/null 2>&1 || ip link add "$BRIDGE" type bridge
+    wait_for_udev "$BRIDGE"
     ip addr replace "$SERVER_IP/$PREFIX" dev "$BRIDGE"
     ip link set "$BRIDGE" up
     for tap in "${TAPS[@]}"; do
         ip link show "$tap" >/dev/null 2>&1 || ip tuntap add dev "$tap" mode tap user "$owner"
+        wait_for_udev "$tap"
         ip link set "$tap" master "$BRIDGE" up
     done
     if [[ ! -e /run/netns/$DHCP_NETNS ]]; then
@@ -191,6 +208,7 @@ up() {
     if ! ip link show "$DHCP_VETH" >/dev/null 2>&1; then
         ip link add "$DHCP_VETH" type veth peer name "$DHCP_IF" netns "$DHCP_NETNS"
     fi
+    wait_for_udev "$DHCP_VETH"
     ip link set "$DHCP_VETH" master "$BRIDGE" up
     ip -n "$DHCP_NETNS" link set lo up
     ip -n "$DHCP_NETNS" addr replace "$DHCP_IP/$PREFIX" dev "$DHCP_IF"
