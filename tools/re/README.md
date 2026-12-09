@@ -12,6 +12,8 @@ This page is for every agent that downloads, unpacks, or decompiles a research s
 | ConfigMgr 2509 installer (`ConfigMgr_2509.exe`) | `https://go.microsoft.com/fwlink/?linkid=2350307&clcid=0x409&culture=en-us&country=us` | `4cb0380e2b1c43f1e0b2da266beddd1b975dd72537f8d8113c702eadf1e6e313` |
 | WinPE add-on for ADK 10.1.26100.9457 (`adkwinpesetup.exe`) | `https://go.microsoft.com/fwlink/?linkid=2289981` | `d4de67acc83de253ccc941dd0590808d83726bdd8ea768a374a7beaff7949d6a` |
 
+The research on `iswalnum` reads `msvcr120.dll` from the MDT 8450 installer ([MDT 8450 sources](../../docs/research/mdt-8450-binaries.md#sources)). The research on the `PROCESS` environment reads the `WinPE-Scripting` package from the WinPE add-on, as [The WinPE-Scripting package](#the-winpe-scripting-package) says. Neither is a new source.
+
 The MDT 8456 installer is gone. Its download link returned HTTP 404 on 2026-11-11. The DeployShared copy of the 8450 scripts matches the 8450 installer's scripts file for file.
 
 DeployShared has no file hash. The value in its row is a git commit ID, not a SHA-256. The MDT script and template citations come from that commit. On 2026-12-08, `git log --all -- Source/MDT.8450` and `git log --all -- Source/MDT.8456` each listed only that commit, dated 2019-01-28. [MDT 8456 sources](../../docs/research/mdt-8456.md#sources) gives the commands that check it out.
@@ -87,6 +89,41 @@ python3 -I tools/re/winpe/case_map.py "$SCRATCH/winpe/wim/files/Windows/System32
 ```
 
 For a later add-on, pass the new link and SHA-256 as the second and third arguments. Then write a new research page for it, and point the import check at the new list. To have `Like` read the new map, change the `include_str!` path in `crates/deployarr-core/src/evaluate/upper_case.rs` and the file name in [Conditions](../../docs/architecture.md#conditions).
+
+### The WinPE-Scripting package
+
+`reproduce.sh` fetches only `winpe.wim`. [Process environment names](../../docs/research/winpe-10.1.26100.9457.md#process-environment-names) also reads `wshom.ocx` from the x64 `WinPE-Scripting.cab` optional component of the same add-on. After `reproduce.sh` has run, these steps fetch it:
+
+1. List the payloads of the package that holds the optional components. Each line gives a file, its size, its SHA-1, and its path below the setup program's folder:
+
+	```bash
+	python3 -I tools/re/winpe/winpe_dlls.py payloads "$SCRATCH/winpe/burn/0" package_WindowsPEOptionalPackagesDesktopEditions_x86_en_us
+	```
+
+2. Download the MSI from that list and check its SHA-1. Export its `File`, `Component`, `Directory`, and `Media` tables with `msiinfo export`. The `WinPE-Scripting.cab` row whose component installs under `Windows Preinstallation Environment\amd64\WinPE_OCs` has the key `fil38098938ce091840eaa341b03e695fe0` and sequence 970. The first `Media` row whose `LastSequence` is 970 or more names `9722214af0ab8aa9dffb6cfdafd937b7.cab`.
+3. Download that CAB, check its SHA-1, and unpack the package and `wshom.ocx` from it:
+
+	```bash
+	base="$(dirname "$(cat "$SCRATCH/winpe/dl/setup-url.txt")")"
+	curl -fL -o "$SCRATCH/winpe/dl/9722214af0ab8aa9dffb6cfdafd937b7.cab" "$base/Installers/9722214af0ab8aa9dffb6cfdafd937b7.cab"
+	7z x -o"$SCRATCH/winpe/oc" "$SCRATCH/winpe/dl/9722214af0ab8aa9dffb6cfdafd937b7.cab" fil38098938ce091840eaa341b03e695fe0
+	7z x -o"$SCRATCH/winpe/scripting" "$SCRATCH/winpe/oc/fil38098938ce091840eaa341b03e695fe0" '*/wshom.ocx'
+	```
+
+4. Unpack `ntdll.dll` and `locale.nls` from the WIM that `reproduce.sh` unpacked:
+
+	```bash
+	7z x -o"$SCRATCH/winpe/wim/files" "$SCRATCH/winpe/wim/054936166468ba70637f181a5626cfb8ec62b4af/filad61cf00c94775125d186add4ac43371" Windows/System32/ntdll.dll Windows/System32/locale.nls
+	```
+
+| File | Hash |
+| --- | --- |
+| `Windows PE Optional Packages (DesktopEditions)-x86_en-us.msi` | SHA-1 `0b5559f2461090c11953849d98fa85462ee3ce10` |
+| `9722214af0ab8aa9dffb6cfdafd937b7.cab` | SHA-1 `f6d32f0081386aa9039c8ab4a9623f81b0686d63` |
+| x64 `WinPE-Scripting.cab` | SHA-256 `0466e98cfcb76720ce65eda089c0d290f6c925406a01ffff03a2542ff04b5cdd` |
+| `wshom.ocx` | SHA-256 `f37b3f8529909ce9f1d250267141de3145d9bf313e3ad4cd734dc0747087a08a` |
+| `Windows/System32/ntdll.dll` | SHA-256 `473a02e37fd071620029c844ed3df71646b18208d8806e33e00ddd72e908534f` |
+| `Windows/System32/locale.nls` | SHA-256 `7c21b2ac05e5c3d141c5c0d357e1c0b6cb372bbe30a1b27131f902f5b8dff1de` |
 
 ## Pitfalls
 
