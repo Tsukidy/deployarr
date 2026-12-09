@@ -21,7 +21,7 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 - 16 GB of memory and 100 GB of free disk. The check runs the three VMs at once, with 4 GB each.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
-- About 10 GB of downloads. The Windows ISO is 9 GB of it. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO.
+- About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO.
 
 By default the lab bridge has no uplink. The VMs reach only the host, and nothing on your network reaches the VMs. This stays true for IPv4 when the host forwards IPv4 for another reason. `up` adds rules that stop the host from forwarding IPv4 between the bridge and another interface. [Step 4](#4-start-the-lab-network) describes them. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step turns on the uplink. [Turn on the uplink](#turn-on-the-uplink) says how.
 
@@ -206,7 +206,7 @@ Both folders have the same layout:
 
 The [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) also deploys a Windows 10 image and a Windows Server image. [Test lab](roadmap.md#test-lab) names them. The PXE experiments do not use them. As with the Windows 11 ISO, an agent on the lab host fetches only a link that a person gives it, and the repository never holds the images.
 
-1. Download the Windows 10 ISO from Microsoft's [Windows 10 download page](https://www.microsoft.com/software-download/windows10ISO). A person opens the page in a browser. Choose Windows 10 (multi-edition ISO), then English, then the 64-bit download. Either let the browser download the ISO, or copy the download link for the lab host to fetch.
+1. Download the Windows 10 ISO from Microsoft's [Windows 10 download page](https://www.microsoft.com/software-download/windows10ISO). A person opens the page in a browser. Choose Windows 10 (multi-edition ISO), then English, not English International, then the 64-bit download. Either let the browser download the ISO, or copy the download link for the lab host to fetch.
 2. Check the Windows 10 ISO. Its SHA-256 must match the English 64-bit line under Verify your download on the same page:
 
 	```bash
