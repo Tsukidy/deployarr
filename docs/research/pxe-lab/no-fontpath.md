@@ -16,7 +16,7 @@ Paths in code font that start with `runs/`, `captures/`, `tftp/`, or `plans/` ar
 | `uefi2023-no-folder` | `tftp/2023` with no `boot/fonts` folder | `\boot\fonts\wgl4_boot.ttf` twice, File not found both times | 1280x800, the text of #347's empty-folder run | Starts |
 
 - Without `fontpath`, each boot manager asked for the font at a path of its own. `bootmgr.exe` asked for `\boot\Fonts\wgl4_boot.ttf`, and `bootmgfw.efi` asked for `\EFI\Microsoft\Boot\Fonts\wgl4_boot.ttf`. Each asked twice and asked for no other path. The capture shows the same file names as the prototype's log (`runs/486/<run>/derived/tftp-rrq.tsv`).
-- The prototype matches each part of a path without regard to case (`tools/pxe-prototype/tftp.py` lines 133 to 154). So `\boot\Fonts\` found the `boot/fonts` folder, and `bootmgr.exe` got the font and drew the control's screen. The root has no `EFI` folder, so `bootmgfw.efi` got File not found and drew the text console of #347's empty-folder run.
+- The prototype matches each part of a path without regard to case (`tools/pxe-prototype/tftp.py` lines 133 to 154). So `\boot\Fonts\` found the `boot/fonts` folder, and `bootmgr.exe` got the font and drew the control's screen. The root has no `EFI` folder, so `bootmgfw.efi` got File not found, and the screen showed the text of #347's empty-folder run, a text console (inferred, as on #347's page).
 - A root with no `boot/fonts` folder gave the same requests as #347's empty folder, request for request and option for option (`derived/rrq-diff-347.txt`, `SAME-AS-347`), and the same text. This confirms the inference of [What is inferred](no-boot-fonts.md#what-is-inferred) on #347's page that a missing folder acts as an empty one.
 - Every run loaded `boot.sdi` and `boot.wim`, asked for `UnlockToken.pol`, and started WinPE. Its last screendump shows the window `Administrator: X:\windows\system32\cmd.exe` at a prompt after `wpeinit` (`derived/winpe-read.txt`).
 - Each fresh control made #222's requests and drew #222's text (`derived/screen.txt`, `FRESH-CONTROL-SAME-AS-222`). The host now runs another kernel than #347's runs ([Setup](#setup)), so the controls show that the lab still draws #222's pixels.
@@ -80,19 +80,19 @@ exit
 
 ## The TFTP roots
 
-`runs/486/tools/build_root.sh` built each root on 2026-12-09 at 18:13 UTC, before the runs. It logged each command before it ran, in `runs/486/roots/<run>-build.txt`. These are the commands for `bios`:
+`runs/486/tools/build_root.sh` built each root on 2026-12-09 at 18:13 UTC, before the runs. It logged each command before it ran, in `runs/486/roots/<run>-build.txt`. These are the commands for `bios`. The build files log each one with the absolute path of `~/deployarr-lab`.
 
 ```bash
-cp -al /home/user/deployarr-lab/tftp/2011 /home/user/deployarr-lab/runs/486/roots/bios-no-element
-rm /home/user/deployarr-lab/runs/486/roots/bios-no-element/boot/bios.bcd
-cp /home/user/deployarr-lab/runs/346/stores/bios-no-fontpath.bcd /home/user/deployarr-lab/runs/486/roots/bios-no-element/boot/bios.bcd
-chmod 0444 /home/user/deployarr-lab/runs/486/roots/bios-no-element/boot/bios.bcd
-cp -al /home/user/deployarr-lab/tftp/2011 /home/user/deployarr-lab/runs/486/roots/bios-no-folder
-find /home/user/deployarr-lab/runs/486/roots/bios-no-folder/boot/fonts -mindepth 1 -maxdepth 1 -type f -print -delete
-rmdir /home/user/deployarr-lab/runs/486/roots/bios-no-folder/boot/fonts
+cp -al ~/deployarr-lab/tftp/2011 ~/deployarr-lab/runs/486/roots/bios-no-element
+rm ~/deployarr-lab/runs/486/roots/bios-no-element/boot/bios.bcd
+cp ~/deployarr-lab/runs/346/stores/bios-no-fontpath.bcd ~/deployarr-lab/runs/486/roots/bios-no-element/boot/bios.bcd
+chmod 0444 ~/deployarr-lab/runs/486/roots/bios-no-element/boot/bios.bcd
+cp -al ~/deployarr-lab/tftp/2011 ~/deployarr-lab/runs/486/roots/bios-no-folder
+find ~/deployarr-lab/runs/486/roots/bios-no-folder/boot/fonts -mindepth 1 -maxdepth 1 -type f -print -delete
+rmdir ~/deployarr-lab/runs/486/roots/bios-no-folder/boot/fonts
 ```
 
-The `uefi2023` roots use the same commands with `tftp/2023`, `uefi2023-no-element`, `uefi2023-no-folder`, `boot/uefi.bcd`, and `uefi-no-fontpath.bcd`. So each `uefi2023` root keeps the `Fonts_EX` set of its control, and each `bios` root the `Fonts` set.
+The `uefi2023` roots use the same commands with `tftp/2023`, `uefi2023-no-element`, `uefi2023-no-folder`, `boot/uefi.bcd`, and `uefi-no-fontpath.bcd`. So the `uefi2023-no-element` root keeps the `Fonts_EX` set of its control, and the `bios-no-element` root the `Fonts` set. The two no-folder roots hold no font and no `boot/fonts` folder.
 
 - `cp -al` makes new directories and a hard link for each file. `rm`, `find -delete`, and `rmdir` remove names in the new root only. `cp` makes a new file, and `chmod` touches only that file. No lab file was opened for writing.
 - Each no-element build file reads `files=31 links=30 variants=1 not_a_link=0`. The store is the one file with one link, with the variant's SHA-256. `bootmgr_elements=12000004 23000003 24000001 25000004`, `FONTS-PRESENT` (16 fonts, each a link to the base's), and `same-tree` (the same paths as the base) follow.
@@ -119,7 +119,7 @@ The runs served these files. Each size and SHA-256 comes from the `served` lines
 | `boot/uefi.bcd`, no `fontpath` | `uefi2023-no-element` | 12288 | `a259bfcafae7b967201a204b29688485685273e3a8776c5296fc3a0d0b43d874` |
 | `boot/boot.sdi` | All six | 3170304 | `cd2c00ce027687ce4a8bdc967f26a8ab82f651c9becd703658ba282ec49702bd` |
 
-`boot/x64/boot.wim` is 572691590 bytes in every run, the image of [Versions](boot-fonts.md#versions) on the boot fonts page. `host.sh` hashed every manifest file but `boot.wim` again before and after the runs (`host/tftp-before.txt`, `host/tftp-after.txt`, `MANIFEST-OK`). Each file above is the one #347's page gives for the same path, except the two variant stores.
+`boot/x64/boot.wim` is 572691590 bytes in every run. It is inode 2759775 in every root (`roots/<run>-build.txt`) and at every lab name before and after the runs (`host/tftp-before.txt`, `host/tftp-after.txt`). That is the inode that [Versions](no-boot-fonts.md#versions) on #347's page traces to the image of [Versions](boot-fonts.md#versions) on the boot fonts page. Its modification time is still 2026-11-12 22:18:49 UTC (`derived-page/boot-wim.txt`), so the file was not written again after #347's check. `host.sh` hashed every manifest file but `boot.wim` again before and after the runs (`host/tftp-before.txt`, `host/tftp-after.txt`, `MANIFEST-OK`). Each file above is the one #347's page gives for the same path, except the two variant stores.
 
 ## The `bios` VM
 
@@ -244,7 +244,7 @@ Each capture has a `tshark -V` decode of its DHCP packets next to it, with `-dhc
 | `uefi2023-no-folder` | 398,248 packets, 31,864,452 bytes, SHA-256 `e67e871124a935ec75b336bb6b468998e2de1a0d30d1bf8e914918d5991c9f43` | 398,172 | 76 packets, 10,584 bytes, SHA-256 `829c5d58dbb5e82d7a7518b1404e53751916ae87e424665bb1eb8e9352abfd30` |
 
 - The counts come from each run's `derived/capture-checks.txt` (`runs/486/derived-page/captures.txt`). Each `dumpcap` log reports no dropped packets.
-- Each count but one equals the count of #347's run with the same font outcome on the same VM ([Captures](no-boot-fonts.md#captures) on #347's page). `uefi2023-no-element` has the packet counts of #347's empty-folder run, and 32 bytes more in both the full capture and the committed copy. Its two font requests are 98-byte frames, where the other runs' are 84-byte frames (frames 67 and 69 of each committed copy).
+- Each count but one equals the count of #347's run with the same font outcome on the same VM ([Captures](no-boot-fonts.md#captures) on #347's page). `uefi2023-no-element` has the packet counts of #347's empty-folder run, and 32 bytes more in both the full capture and the committed copy. Its two font requests are 98-byte frames, where those of `uefi2023-no-folder` and #347's `uefi2023` empty-folder run are 84-byte frames (frames 67 and 69 of each committed copy).
 - The TFTP data and fragment check of [Run an experiment](../../lab-setup.md#run-an-experiment) in the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`capture-checks.txt`, `data_or_fragments=0 raw_data=0 ipv6_fragments=0`).
 - Each committed copy comes out byte for byte the same when made again from the full capture (`copy-reproducible`). `copy.sh` checked the copies in the repository again with the same filters, and made each decode again from the repository copy and compared it (`derived/copy.txt`, `COPIED`).
 
@@ -265,7 +265,17 @@ bash ~/deployarr-lab/runs/486/tools/compare.sh <run>
 bash ~/deployarr-lab/runs/486/tools/copy.sh <run>
 bash ~/deployarr-lab/runs/486/tools/remove_roots.sh
 python3 -I ~/deployarr-lab/runs/486/tools/linkdelta.py <links before> <links after> ~/deployarr-lab/runs/486/roots/*-build.txt
+bash ~/deployarr-lab/runs/486/tools/host.sh before
+bash ~/deployarr-lab/runs/486/tools/host.sh after
 bash ~/deployarr-lab/runs/486/derived-page/make.sh
+```
+
+`host.sh` writes `runs/486/host/<file>-<tag>.txt`. Its only root command is `network.sh status`. Its `tftp` file hashes every manifest file but `boot.wim` again and prints `MANIFEST-OK`. The store check of [The stores](#the-stores) ran these commands, among others, which `plans/486/plan.md` gives in full. `regf_check.py` is #346's script, copied unchanged into `runs/486/tools/`.
+
+```bash
+(cd ~/deployarr-lab/runs/346/stores && sha256sum -c stores.sha256)
+printf 'cd \\Objects\\{9dea862c-5cdd-4e70-acc1-f32b344d4795}\\Elements\nls\n' | hivexsh ~/deployarr-lab/runs/346/stores/<fw>-no-fontpath.bcd
+python3 -I ~/deployarr-lab/runs/486/tools/regf_check.py ~/deployarr-lab/runs/346/stores/bios-no-fontpath.bcd ~/deployarr-lab/runs/346/stores/uefi-no-fontpath.bcd
 ```
 
 `run.sh` ran once for each run, in this order: `bios-control`, `bios-no-element`, `bios-no-folder`, `uefi2023-control`, `uefi2023-no-element`, `uefi2023-no-folder`. `compare.sh` ran for each run but the controls. It started the prototype, then the capture, then the VM, with these commands, where `$LAB` is `~/deployarr-lab/main`, `<root>` is the run's root, and `<vm>` is `bios` or `uefi2023`:
@@ -304,12 +314,19 @@ python3 -I ~/deployarr-lab/runs/486/tools/bandcmp.py window ~/deployarr-lab/runs
 | `frames.py` | `8e54ba16ffbcb8c26b92c2e9c00b57d236291bf6735698692838daf0fa91d14b`, #347's unchanged |
 | `rrq.py` | `3e963061a982f9cbfbbf3e7de0e35d2f0691f1555849685b3f713d35852a282b`, #347's unchanged |
 | `textrows.py` | `89e24a012b23d6c6841a1f0173dbd918cda6aad36063705b809580f64fd21e83`, #222's unchanged |
+| `host.sh` | `1f8a3d803c7d312d00a8c11b0e54b8adfaa0b7a7c3f83db07c1516d660cddb54` |
+| `gate.sh` | `9b7a9be068a201c73a80a7d49de63ea8a613a113e24d89c9b2c3e3e3b9e52ea0` |
+| `regf_check.py` | `ed7721831959417ee8f2810d9142d9ebfd1eabf90648d809ee578fff70026add`, #346's unchanged |
+| `idle.sh` | `7a4e116dacabef47cd78ff52bf6d6ac719040128445be1803fef64866e86c160`, #347's unchanged |
+| `baseline.sh` | `1018a6be328c802c72e9d139dbca35bd871aed2cd5f3273a497f922ac7d519d2`, #347's unchanged |
+| `mon.py` | `08ab1ac9343e872cfc954601a0ecce02d934379f28b5ecb7946ed91587f81bbe`, #347's unchanged |
+| `run.sh.from-347` | `2b38ad21381b0b7deeb3f4102ff533b3a83d2be46df1433de0aa277ea91d4580`, #347's `run.sh`, kept for the diff |
 | `derived-page/make.sh` | `4e47783c0d9fcf0712b7b11592aa1aea1561302f8d56223bde94601a60c79fca` |
 
 ## What is inferred
 
 - Each boot manager has a built-in font path that it uses when the store has no `fontpath` (inferred). `bootmgr.exe` asked under `\boot\Fonts\`, and `bootmgfw.efi` under `\EFI\Microsoft\Boot\Fonts\`. These are the folders where Windows keeps its boot fonts on a BIOS boot partition and on an EFI system partition (inferred from the names). The runs do not show where the boot managers keep these paths.
-- A TFTP server that matches names with case would answer File not found to `\boot\Fonts\wgl4_boot.ttf` from a folder named `boot/fonts`, and `bootmgr.exe` would then draw the text console of `bios-no-folder` (inferred, not run). The prototype matches without case, so no run served that case.
+- A TFTP server that matches names with case would answer File not found to `\boot\Fonts\wgl4_boot.ttf` from a folder named `boot/fonts`, and the screen of `bootmgr.exe` would then show the text of `bios-no-folder` (inferred, not run). The prototype matches without case, so no run served that case.
 - A root with the fonts at `\EFI\Microsoft\Boot\Fonts\` would give `bootmgfw.efi` its font when the store has no `fontpath` (inferred from the requests, not run).
 - The extra 32 bytes of the `uefi2023-no-element` captures come from its two longer font requests (inferred). Each request frame is 14 bytes longer, and pcapng pads each packet's data to a multiple of 4 bytes, so a 98-byte frame takes 100 bytes in the file and an 84-byte frame 84. That gives 16 bytes for each of the two requests.
 - The longer `boot.wim` transfers on `bios`, against #347's, come from the host's new kernel or its load (inferred). The controls made #222's requests and drew #222's text, so the change is in timing only.
@@ -327,7 +344,7 @@ python3 -I ~/deployarr-lab/runs/486/tools/bandcmp.py window ~/deployarr-lab/runs
 
 ## What changes in deployarr
 
-- Keep `fontpath` in both BCD templates, set to the served font folder, as [BCD](../../architecture.md#bcd) says. Without it, the 2023-signed `bootmgfw.efi` asks for `\EFI\Microsoft\Boot\Fonts\wgl4_boot.ttf`, a path where the server serves no font, and draws a text console in place of its usual screen. WinPE still starts. [BCD](../../architecture.md#bcd) can cite this page for why the element stays.
+- Keep `fontpath` in both BCD templates, set to the served font folder, as [BCD](../../architecture.md#bcd) says. Without it, the 2023-signed `bootmgfw.efi` asks for `\EFI\Microsoft\Boot\Fonts\wgl4_boot.ttf`, a path where the server serves no font, and the screen shows the text of #347's empty-folder run, a text console (inferred), in place of its usual screen. WinPE still starts. [BCD](../../architecture.md#bcd) can cite this page for why the element stays.
 - Keep matching TFTP paths without regard to case, as [TFTP](../../architecture.md#tftp) says. Without `fontpath`, `bootmgr.exe` asks for `\boot\Fonts\wgl4_boot.ttf` and gets the font only because the server ignores case. [TFTP](../../architecture.md#tftp) can cite this page as a lab request whose case differs from the folder's.
-- A missing `boot/fonts` folder is the same fault as an empty one. Both boot managers fall back to a text console and still start WinPE. [Boot chain](../../architecture.md#boot-chain) says that no run served a store with no `fontpath` or a root with no `boot/fonts` folder. A separate pull request can replace that clause with this page's result.
+- A missing `boot/fonts` folder is the same fault as an empty one. On both VMs the screen shows the text of #347's empty-folder run, a text console (inferred), and WinPE still starts. [Boot chain](../../architecture.md#boot-chain) says that "No run served a store with no `fontpath`, a root with no `boot/fonts` folder, or the 2011-signed `bootmgfw.efi` an empty folder". A separate pull request can replace the first two items with this page's result and keep the third, which these runs did not test.
 - The server needs no font folder at `\EFI\Microsoft\Boot\Fonts\`, because the templates keep `fontpath`.
