@@ -89,6 +89,11 @@ python3 -I "$here/unsigned_efi.py" "$root/boot/x64/wdsmgfw.efi"
 chmod -R a+rX "$root"
 
 echo "Writing the evidence to $out"
+# The lab network's state as the VMs boot into it: whether the uplink is on,
+# net.ipv4.ip_forward, and the DHCP options of dnsmasq. The record changes no
+# test, so a failed status only warns.
+"$here/network.sh" status >"$out/network.txt" 2>&1 ||
+    echo "network.sh status failed. See $out/network.txt." >&2
 # dumpcap drops root's capabilities once it opens the interface, so it cannot
 # open a file in a home folder that only its owner can enter. It writes the
 # capture to stdout, and this script opens the file.
