@@ -104,9 +104,9 @@ Scope:
 - OS import from an ISO (7-Zip) or a WIM or ESD, with single-edition export through `wimlib-imagex`.
 - The boot image builder and the boot ISO.
 - Agent WinPE mode: `wpeinit`, `drvload`, network, the console screen, and fact gathering (SMBIOS, chassis type, form factor flags, VM flag, hypervisor vendor, adapters, firmware, Secure Boot, TPM, memory, processor cores, disks, device IDs).
-- The readiness check, with Microsoft's Windows 11 minimums as defaults.
+- The readiness check, with defaults that follow the image's kind. A Windows 11 image takes Microsoft's Windows 11 minimums. A Windows 10 image and a Server image take 2 GB of memory, a 32 GB disk, and one processor core, the highest minimums inside each kind, and their UEFI and TPM checks warn. Server config sets the default minimums for each kind, and a check that a `CheckReadiness` step leaves unset takes its kind's default when a deployment is planned. The server rejects a sequence when it is saved if its `ApplyOsImage` steps name images of more than one kind and its `CheckReadiness` step leaves unset a check whose default differs between them, or if it has no `ApplyOsImage` step and its `CheckReadiness` step leaves any check unset. See [Readiness check](architecture.md#readiness-check).
 - Disk layouts for UEFI and BIOS, image download and apply, `bcdboot`, WinRE, and the unattend file.
-- The offline service install, the handoff to the new OS, the finish action for both end states, turning off the built-in Administrator account, and answer file cleanup.
+- The offline service install, the handoff to the new OS, the finish action for both end states, turning off the built-in Administrator account except in `CustomerOobe` on a Server image, and answer file cleanup.
 - The product key prompt and the `ActivateWindows` step.
 - The agent renders any `PromptSpec` that the server sends. The product key prompt becomes a field on the same screen. See [What runs on the PC](architecture.md#what-runs-on-the-pc).
 
@@ -119,6 +119,7 @@ Check:
 - Each `CustomerOobe` run records the image state that audit mode shows, and whether the System Preparation Tool window was open when the agent ran `sysprep`. It also records whether the customer's OOBE shows the license terms page.
 - No run leaves an answer file in any place that [Answer files](architecture.md#answer-files) lists.
 - The server refuses images outside [Supported Windows releases](architecture.md#supported-windows-releases). It refuses the ADK's `winpe.wim` imported as an OS image. It imports the editions of a Windows 10 ISO and refuses that ISO's `boot.wim` as a WinPE base. Each refusal names the architecture, version with build, and installation type that the server found.
+- The server refuses to save a sequence whose `ApplyOsImage` steps name a Windows 11 image and a Windows 10 image when its `CheckReadiness` step leaves the memory check unset, and the error names both kinds.
 - The BIOS VM's task sequence turns off the UEFI and TPM readiness checks. A VM below a readiness minimum stops before its disk changes, and its log names the failed check and the value found.
 - The UEFI VM and the BIOS VM report the VM flag as true and the hypervisor vendor as `KVMKVMKVM`. The lab records which VM signals each VM set. See [Chassis and VM facts](architecture.md#chassis-and-vm-facts).
 - The real PC reports the VM flag as false and an empty hypervisor vendor. The lab records its chassis type and form factor flags.
@@ -265,7 +266,7 @@ Check:
 - Tests with a fake Windows Update Agent cover an update that fails once and then installs, an update that still fails at `max_passes` under each `missing` value, a failed search, a phase past its time limit, and a crash in each phase. The pass count and the saved policy values survive every reboot and crash.
 
 Scope of BitLocker:
-- `EnableBitLocker` and `SuspendBitLocker`: their types in `deployarr-core`, the compiler rule for a `Restart` into WinPE after `EnableBitLocker`, the server's Home rule, and the agent's calls to `Win32_EncryptableVolume` in the full OS. See [BitLocker](architecture.md#bitlocker).
+- `EnableBitLocker` and `SuspendBitLocker`: their types in `deployarr-core`, the compiler rule for a `Restart` into WinPE after `EnableBitLocker`, the server's Home and Server rules, and the agent's calls to `Win32_EncryptableVolume` in the full OS. See [BitLocker](architecture.md#bitlocker).
 - Both actions in `crates/deployarr-core/tests/data/windows-11-pro.json`, the sample that uses every action ([#185](https://github.com/Tsukidy/deployarr/issues/185)).
 
 Check of BitLocker:
@@ -278,7 +279,7 @@ Check of BitLocker:
 - A real PC that runs Pro does the same with its own TPM, and records the same states.
 - The UEFI VM runs the sequence once without its virtual TPM, with the readiness check's `tpm_2_0` check off. The step fails by default. With `tpm_failure` set to `skip`, it ends with a warning, and the volume has no key protector and is not encrypted.
 - On the encrypted UEFI VM, a `SuspendBitLocker` step with `restarts` set to 2 turns protection off. Protection stays off after the next restart and is on again after the second.
-- The server refuses to save a sequence that applies a Home image and holds an enabled `EnableBitLocker` step, and the error names the edition ID. The compiler rejects a `Restart` into WinPE after an `EnableBitLocker` step.
+- The server refuses to save a sequence that applies a Home image and holds an enabled `EnableBitLocker` step, and the error names the edition ID. It refuses one that applies a Server image the same way, and the error names the installation type. The compiler rejects a `Restart` into WinPE after an `EnableBitLocker` step.
 
 ### M8. Task sequence editor and management UI
 
@@ -291,6 +292,8 @@ Scope:
 - Step kinds from add-ons in the palette, forms drawn from their schemas, the read-only view of a step whose add-on is unavailable, and plan errors. See [Task sequences stay loadable](architecture.md#task-sequences-stay-loadable).
 - Export and import of task sequences, with the descriptors of their add-on steps and the derived list of the add-ons they need.
 - `ApplyJoinProfile` join slots in the built-in Windows client template.
+- The built-in Windows Server template, with an `ActivateWindows` step at the start of its full-OS phase. See [Activation](architecture.md#activation).
+- The Server rule for join profiles. The server rejects a join profile from an add-on for a Server image at the points where it checks Home images. See [Directory join](architecture.md#directory-join).
 - Three add-ons, which prove the step, join kind, and importer extension points before the API freezes in M9:
   - `deployarr.entra-join`, for Entra ID join through bulk enrollment
   - `deployarr.autopilot`, for Autopilot registration
@@ -303,6 +306,7 @@ Check:
 - The UEFI VM deploys again with a `Domain` profile whose join password is wrong. Windows Setup finishes, and the agent fails the deployment in the full OS with no retry. The error names the lab domain and what the PC reports instead.
 - The UEFI VM deploys again with a `Domain` profile that names the lab domain by its NetBIOS name. The domain join check passes. See [Directory join](architecture.md#directory-join).
 - The BIOS VM, which runs Home, has no pre-staged record, so lookup reaches its order row by baseboard serial. The row sets a `Domain` profile. The deployment stops before the disk changes, and its error names the edition ID and the profile.
+- The server refuses to save a sequence that applies a Server image and sets an Entra ID join profile, and the error names the installation type and the profile. It refuses a pre-staged record that sets that profile for such a sequence the same way.
 - A human checks Entra ID join and Autopilot registration on Pro against a test tenant, because the lab has no tenant. Home supports neither (see [Directory join](architecture.md#directory-join)).
 - The lowered program for `deployarr.entra-join` holds one `AddProvisioningPackage` step and no command. Planning refuses a test add-on that expands to a `RunCommand` naming the enrollment package (item 9).
 - On the UEFI VM, which runs Pro, a step that sets `JoinProfile` from a `Workgroup` profile to a join profile from an add-on fails, and so does one that sets it from an add-on's profile to `Domain`. A step that switches from `Workgroup` to `Domain` before the unattend file is written passes. See [Directory join](architecture.md#directory-join).
