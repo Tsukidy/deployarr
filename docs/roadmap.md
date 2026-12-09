@@ -104,7 +104,7 @@ Scope:
 - OS import from an ISO (7-Zip) or a WIM or ESD, with single-edition export through `wimlib-imagex`.
 - The boot image builder and the boot ISO.
 - Agent WinPE mode: `wpeinit`, `drvload`, network, the console screen, and fact gathering (SMBIOS, chassis type, form factor flags, VM flag, hypervisor vendor, adapters, firmware, Secure Boot, TPM, memory, processor cores, disks, device IDs).
-- The readiness check, with defaults that follow the image's kind. A Windows 11 image takes Microsoft's Windows 11 minimums, a Windows 10 image takes Microsoft's Windows 10 minimums, and a Server image takes Microsoft's Windows Server minimums. Server config sets the default minimums for each kind. See [Readiness check](architecture.md#readiness-check).
+- The readiness check, with defaults that follow the image's kind. A Windows 11 image takes Microsoft's Windows 11 minimums. A Windows 10 image and a Server image take 2 GB of memory, a 32 GB disk, and one processor core, the highest minimums inside each kind, and their UEFI and TPM checks warn. Server config sets the default minimums for each kind. The server rejects a sequence when it is saved if its `ApplyOsImage` steps name images of more than one kind and its `CheckReadiness` step leaves a check whose default differs between them, or if it has no `ApplyOsImage` step and its `CheckReadiness` step leaves any check. See [Readiness check](architecture.md#readiness-check).
 - Disk layouts for UEFI and BIOS, image download and apply, `bcdboot`, WinRE, and the unattend file.
 - The offline service install, the handoff to the new OS, the finish action for both end states, turning off the built-in Administrator account except in `CustomerOobe` on a Server image, and answer file cleanup.
 - The product key prompt and the `ActivateWindows` step.
@@ -119,6 +119,7 @@ Check:
 - Each `CustomerOobe` run records the image state that audit mode shows, and whether the System Preparation Tool window was open when the agent ran `sysprep`. It also records whether the customer's OOBE shows the license terms page.
 - No run leaves an answer file in any place that [Answer files](architecture.md#answer-files) lists.
 - The server refuses images outside [Supported Windows releases](architecture.md#supported-windows-releases). It refuses the ADK's `winpe.wim` imported as an OS image. It imports the editions of a Windows 10 ISO and refuses that ISO's `boot.wim` as a WinPE base. Each refusal names the architecture, version with build, and installation type that the server found.
+- The server refuses to save a sequence whose `ApplyOsImage` steps name a Windows 11 image and a Windows 10 image when its `CheckReadiness` step leaves the memory check at its default, and the error names both kinds.
 - The BIOS VM's task sequence turns off the UEFI and TPM readiness checks. A VM below a readiness minimum stops before its disk changes, and its log names the failed check and the value found.
 - The UEFI VM and the BIOS VM report the VM flag as true and the hypervisor vendor as `KVMKVMKVM`. The lab records which VM signals each VM set. See [Chassis and VM facts](architecture.md#chassis-and-vm-facts).
 - The real PC reports the VM flag as false and an empty hypervisor vendor. The lab records its chassis type and form factor flags.
