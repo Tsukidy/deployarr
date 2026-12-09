@@ -1,6 +1,6 @@
 # WinPE add-on 10.1.26100.9457 reference
 
-This page records which DLLs and API sets base WinPE x64 provides. The source is the Windows PE add-on for the Windows ADK 10.1.26100.9457. `deployarr-agent` runs in base WinPE, so a module it imports must match a name in [winpe-10.1.26100.9457-x64-dlls.txt](winpe-10.1.26100.9457-x64-dlls.txt) by the rule in [The list file](#the-list-file). The CI check reads that file. Use this page when you add an import to the agent. The page also records which letters `PathMatchSpecW` matches in any case in this image, in [PathMatchSpecW letter case](#pathmatchspecw-letter-case), what it returns for an empty pattern, in [PathMatchSpecW with an empty pattern](#pathmatchspecw-with-an-empty-pattern), and how it handles wildcards and `;`, in [PathMatchSpecW wildcard rules](#pathmatchspecw-wildcard-rules).
+This page records which DLLs and API sets base WinPE x64 provides. The source is the Windows PE add-on for the Windows ADK 10.1.26100.9457. `deployarr-agent` runs in base WinPE, so a module it imports must match a name in [winpe-10.1.26100.9457-x64-dlls.txt](winpe-10.1.26100.9457-x64-dlls.txt) by the rule in [The list file](#the-list-file). The CI check reads that file. Use this page when you add an import to the agent. The page also records which letters `PathMatchSpecW` matches in any case in this image, in [PathMatchSpecW letter case](#pathmatchspecw-letter-case), what it returns for an empty pattern, in [PathMatchSpecW with an empty pattern](#pathmatchspecw-with-an-empty-pattern), and how it handles wildcards and `;`, in [PathMatchSpecW wildcard rules](#pathmatchspecw-wildcard-rules). It records what the `PROCESS` environment of `WScript.Shell` does with an empty name and a name that holds `=`, in [Process environment names](#process-environment-names), and which units `GetStringTypeW` classes as letters or digits, in [GetStringTypeW letters and digits](#getstringtypew-letters-and-digits).
 
 ## Sources
 
@@ -9,7 +9,8 @@ This page records which DLLs and API sets base WinPE x64 provides. The source is
 - The setup program is a WiX Burn bundle. `7z` unpacked its manifest, whose `Registration` version is `10.1.26100.9457`. The manifest's `package_WindowsPEwimsDesktopEditions_x86_en_us` package holds `Windows PE wims (DesktopEditions)-x86_en-us.msi` and two CABs.
 - The manifest gives no download URLs. Each payload downloads from the setup program's folder plus its `FilePath`, with backslashes turned into slashes and the result percent-encoded. An example is `Installers/a6296c5a6eec9ca02b431ed0461b952d.cab`. The SHA-1 of each download matched the manifest's `Hash`.
 - The MSI's `File` table has two `winpe.wim` rows. The row installed under `Windows Preinstallation Environment\amd64\en-us` is in `a6296c5a6eec9ca02b431ed0461b952d.cab`, which is 338,097,556 bytes with SHA-1 `054936166468ba70637f181a5626cfb8ec62b4af`.
-- The x64 `winpe.wim` is 340,134,390 bytes, the size the `File` table gives. Its SHA-256 is `fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197`. Every finding on this page comes from this file, except the `WinPE-SecureStartup` package in [tbs.dll](#tbsdll).
+- The x64 `winpe.wim` is 340,134,390 bytes, the size the `File` table gives. Its SHA-256 is `fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197`. Every finding on this page comes from this file, except the `WinPE-SecureStartup` package in [tbs.dll](#tbsdll) and the `WinPE-Scripting` package in [Process environment names](#process-environment-names).
+- The manifest's `package_WindowsPEOptionalPackagesDesktopEditions_x86_en_us` package holds `Windows PE Optional Packages (DesktopEditions)-x86_en-us.msi` and four CABs. Its `File` table has two `WinPE-Scripting.cab` rows. The row installed under `Windows Preinstallation Environment\amd64\WinPE_OCs` is in `9722214af0ab8aa9dffb6cfdafd937b7.cab`, which is 334,509,606 bytes with SHA-1 `f6d32f0081386aa9039c8ab4a9623f81b0686d63`. The x64 `WinPE-Scripting.cab` is 17,117,978 bytes, and its SHA-256 is `0466e98cfcb76720ce65eda089c0d290f6c925406a01ffff03a2542ff04b5cdd`. The names of its two package manifests end in version 10.0.26100.1. It holds `wshom.ocx` and no copy of `kernel32.dll`, `KernelBase.dll`, or `ntdll.dll`.
 - The WIM's XML describes one image, `Microsoft Windows PE (amd64)`, with edition `WindowsPE`, version 10.0.26100.1, and branch `ge_release`. The XML gives a creation date of 2024-04-01.
 - All 3,772 component manifests under `Windows\WinSxS\Manifests` have version 10.0.26100.1. The September 2026 add-on therefore ships the 24H2 image with no cumulative update applied (inferred from those versions).
 - 7-Zip 23.01 read the CABs and the WIM. msitools 0.103 read the MSI tables.
@@ -368,6 +369,109 @@ The MDT column follows the steps above. The deployarr column is what `like` in `
 
 `KernelBase.dll` comes from the `winpe.wim` in [Sources](#sources), with the SHA-256 that the table in [Exports with code and forwarders](#exports-with-code-and-forwarders) gives. GNU `objdump` 2.42 disassembled `KernelBase!0x1800d4dd0` to `KernelBase!0x1800d4ef0` and `KernelBase!0x18001b890` to `KernelBase!0x18001bb17`. A Python model of `PathMatchSpecW` and the matcher, written from that listing, gave the same MDT column. A scratch test in a copy of `main` at commit `56a1b0f`, built with Rust 1.99.1, gave the deployarr column. Neither is in the repository, and `tools/re/winpe/reproduce.sh` does not repeat the disassembly.
 
+## Process environment names
+
+MDT's Set Task Sequence Variable step sets the variable in the script's own process environment too, with `oEnv(sVariable) = sNew`, where `oEnv` is the `PROCESS` environment of `WScript.Shell` (see [Where the script stores the variable](mdt-8456.md#where-the-script-stores-the-variable) in the MDT 8456 reference). The script passes the name as the step gives it, with no trim. This section records what that assignment does with an empty name and with a name that holds `=`.
+
+The image checked is the `winpe.wim` in [Sources](#sources), version 10.0.26100.1, with `wshom.ocx` from the `WinPE-Scripting` package that [Sources](#sources) names. Other Windows builds were not checked, and neither was a full Windows install.
+
+### The PROCESS environment object
+
+- `wshom.ocx` serves `WScript.Shell`. Its type library, resource `TYPELIB` 1, describes the interfaces `IWshShell` and `IWshEnvironment`. `IWshShell` puts the get method of `Environment` at vtable offset 64. `IWshEnvironment` gives `Item` the member ID 0, with its get method at offset 56 and its put method at offset 64. It puts `Remove` at offset 96.
+- `wshom!0x18000615c` turns the environment type into a number, with no regard to ASCII case. `SYSTEM` is 0, `USER` is 1, `VOLATILE` is 2, and `PROCESS` is 3. `wshom!0x18000cc90` calls it (`wshom!0x18000ccaf`), and for 3 builds an object whose vtable is at `wshom!0x1800138e8` (`wshom!0x18000cd44`). The vtable at `wshom!0x180013028` holds `wshom!0x18000cc90` at offset 64, where `IWshShell` puts the get method of `Environment`.
+- The vtable at `wshom!0x1800138e8` holds `wshom!0x18000ce40` at offset 56 and `wshom!0x18000d570` at offset 64. `Remove` (`wshom!0x18000c6b0`) calls the method at offset 64 with a null value (`wshom!0x18000c6bd` to `wshom!0x18000c6c7`), which fits a put method that deletes the variable.
+- The object's `Invoke` (`wshom!0x1800037f0`) passes the call to the method at offset 88 of its `ITypeInfo` (`wshom!0x180003899` to `wshom!0x1800038a5`). That this method is `ITypeInfo::Invoke`, which calls the put method at the offset the type library gives, is inferred from the order of the `ITypeInfo` methods. So VBScript's `oEnv(sVariable) = sNew` most likely reaches `wshom!0x18000d570` with the name and the value (inferred, because this page did not trace `vbscript.dll` or `oleaut32.dll`).
+
+### What the put method does
+
+- `wshom!0x18000d570` uses an empty string when the name is null (`wshom!0x18000d578` to `wshom!0x18000d582`). When the byte at `wshom!0x180019bf0` is not 0, it passes the name and the value to `SetEnvironmentVariableW` (`wshom!0x18000d586` to `wshom!0x18000d591`). When that call returns FALSE, the method returns the value of `GetLastError`, made into an HRESULT the way `HRESULT_FROM_WIN32` does it (`wshom!0x18000d59d` to `wshom!0x18000d5c3`, [HRESULT_FROM_WIN32 macro](https://learn.microsoft.com/en-us/windows/win32/api/winerror/nf-winerror-hresult_from_win32)). When the call returns TRUE, the method returns 0.
+- `wshom!0x180002bf0` sets that byte to 1 when `GetVersionExA` reports a `dwPlatformId` of 2 (`wshom!0x180002c57`, `wshom!0x180002c81`, `wshom!0x180002cb2`). Microsoft's page names 2 `VER_PLATFORM_WIN32_NT` ([OSVERSIONINFOA](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-osversioninfoa)). `wshom!0x180002ba0` calls `wshom!0x180002bf0` when its second argument is 1 (`wshom!0x180002bb8`), which fits a `DllMain` that runs when the DLL loads. So WinPE takes the `SetEnvironmentVariableW` path (inferred). This page does not record the other path, `wshom!0x18000d6b4`.
+- `kernel32.dll`'s `SetEnvironmentVariableW` (`kernel32!0x180045f30`) is a single jump through its import from `api-ms-win-core-processenvironment-l1-1-0.dll`. The API set schema names `kernelbase.dll` as the default host of `api-ms-win-core-processenvironment-l1-1`.
+- `KernelBase.dll` exports `SetEnvironmentVariableW` with code at `KernelBase!0x18010ea90`. It counts the units of the name with `wcslen`, and those of the value, or 0 for a null value. It passes the name, the value, and both counts to `ntdll!RtlSetEnvironmentVar` with a null environment (`KernelBase!0x18010eaa5` to `KernelBase!0x18010eadb`). When the returned status is negative, it passes the status to `KernelBase!0x18004abd0` and returns FALSE (`KernelBase!0x18010eae9`, `KernelBase!0x18010eb05` to `KernelBase!0x18010eb0c`). `KernelBase!0x18004abd0` sets the last error to the result of `RtlNtStatusToDosError` for the status (`KernelBase!0x18004abd6` to `KernelBase!0x18004abe6`).
+
+### The name check in ntdll
+
+- `ntdll.dll` exports `RtlSetEnvironmentVar` with code at `ntdll!0x1800021f0`. It returns `0xC000000D` and changes nothing when the name has no units, or when its first unit is 0 (`ntdll!0x180002236` to `ntdll!0x180002243`, `ntdll!0x180002b1e`).
+- It then reads each unit from the second on. It returns `0xC000000D` when one is 0 or `=` (`ntdll!0x180002249` to `ntdll!0x18000226f`). It never tests the first unit for `=`.
+- After that, and a check of the value for a 0 unit, it looks the name up in the environment block and writes `name=value` there. Its only other failure is `0xC000009A`, when it cannot get a larger block. It makes no other test of the name. This comes from Ghidra's pseudocode of the whole function.
+- Microsoft's page names `0xC000000D` `STATUS_INVALID_PARAMETER` and `0xC000009A` `STATUS_INSUFFICIENT_RESOURCES` ([NTSTATUS Values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)).
+- `RtlNtStatusToDosError` (`ntdll!0x180040050`) looks the status up in a table of runs at `ntdll!0x1801860f0` and a table of codes at `ntdll!0x180184030` (`ntdll!0x1800400c7` to `ntdll!0x18004013f`). Read with that lookup, the tables map `0xC000000D` to 87, which Microsoft names `ERROR_INVALID_PARAMETER` ([System Error Codes (0-499)](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-)). `HRESULT_FROM_WIN32` makes 87 into `0x80070057`, which Microsoft names `E_INVALIDARG` ([Common HRESULT Values](https://learn.microsoft.com/en-us/windows/win32/seccrypto/common-hresult-values)).
+
+### Result for each process environment name
+
+| Name that the script passes | Process environment | The put method returns |
+| --- | --- | --- |
+| Empty | Not set | `0x80070057` |
+| Holds `=` after its first unit, such as `A=B`, `A=`, or ` =A` | Not set | `0x80070057` |
+| Holds `=` only as its first unit, such as `=A` or `=` | Set | 0 |
+| Not empty, with no `=` | Set | 0 |
+
+- The last two rows assume that the process has the memory for a larger block.
+- Microsoft's [ITypeInfo::Invoke](https://learn.microsoft.com/en-us/windows/win32/api/oaidl/nf-oaidl-itypeinfo-invoke) page says that `Invoke` returns `DISP_E_EXCEPTION` when the member returns an error HRESULT. VBScript then most likely raises a run-time error (inferred, because this page did not trace `vbscript.dll`). [Errors and the exit code](mdt-8456.md#errors-and-the-exit-code) in the MDT 8456 reference says what that error does to the step.
+- Microsoft's [Environment Variables](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables) page says only that a name cannot include `=`. In this image, a `=` as the first unit passes.
+
+### Files and tools for the process environment
+
+`kernel32.dll` and `KernelBase.dll` come from the `winpe.wim` in [Sources](#sources), with the SHA-256 that the table in [Exports with code and forwarders](#exports-with-code-and-forwarders) gives. `apisetschema.dll` is the file that `tools/re/winpe/reproduce.sh` reads.
+
+| File | From | Bytes | SHA-256 |
+| --- | --- | --- | --- |
+| `Windows\System32\ntdll.dll` | `winpe.wim` | 2,447,632 | `473a02e37fd071620029c844ed3df71646b18208d8806e33e00ddd72e908534f` |
+| `amd64_microsoft-windows-scripting_31bf3856ad364e35_10.0.26100.1_none_455bfb7668e68c00\wshom.ocx` | x64 `WinPE-Scripting.cab` | 155,648 | `f37b3f8529909ce9f1d250267141de3145d9bf313e3ad4cd734dc0747087a08a` |
+
+The version resource of `wshom.ocx` gives file version 5.812.10240.16384. 7-Zip 23.01 took the files from the CABs and the WIM. `rz-bin` 0.7.4 read the import and export tables and the version resource. `rizin` 0.7.4 disassembled the code. REA `decompile-all` with Ghidra 12.1.4 exported every function of `wshom.ocx` to pseudocode, and REA `decompile` with Ghidra 12.1.4 decompiled `ntdll!0x1800021f0`. The repository's `tools/re/winpe/winpe_dlls.py` read the API set schema. Short Python readers with `pefile` 2024.8.26 read the type library and the tables of `RtlNtStatusToDosError`. The readers are not in the repository. [WinPE in `tools/re/README.md`](../../tools/re/README.md#winpe) gives the steps that fetch the `WinPE-Scripting` package.
+
+## GetStringTypeW letters and digits
+
+MDT's variable store checks each unit of a variable name with `iswalnum` from `msvcr120.dll`. For a unit from U+0100 on, that `iswalnum` calls `GetStringTypeW` for the unit's `CT_CTYPE1` type and keeps the bits `C1_UPPER`, `C1_LOWER`, `C1_DIGIT`, and `C1_ALPHA` (see [Variables](mdt-8450-binaries.md#variables) in the MDT 8450 binaries reference). This section records where `GetStringTypeW` in this image gets that type, and which units have one of those bits.
+
+The image checked is the `winpe.wim` in [Sources](#sources), version 10.0.26100.1. Other Windows builds were not checked, and neither was a full Windows install.
+
+### Where the type comes from
+
+- `kernel32.dll`'s `GetStringTypeW` (`kernel32!0x180039f30`) is a single jump through its import from `api-ms-win-core-string-l1-1-0.dll`. The API set schema names `kernelbase.dll` as the default host of `api-ms-win-core-string-l1-1`.
+- `KernelBase.dll` exports `GetStringTypeW` with code at `KernelBase!0x180084ad0`. For `CT_CTYPE1`, which is 1 (`KernelBase!0x180084b0c`), it looks each unit up in the table at the pointer at `KernelBase!0x180354888` (`KernelBase!0x180084b1d` to `KernelBase!0x180084b69`):
+  1. It reads the 16-bit word that the unit's high byte numbers, and halves it.
+  2. It adds bits 4 to 7 of the unit, and reads the 16-bit word that the sum numbers. That word is a byte offset from the table's start.
+  3. It reads the byte at that offset plus the unit's low 4 bits.
+  4. That byte numbers a 6-byte entry in the table at the pointer at `KernelBase!0x180354880`. The entry's first 16-bit word is the type.
+- The function reads no locale. Microsoft's page says that it does not use the locale parameter of `GetStringTypeA` ([GetStringTypeW](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-getstringtypew)).
+- `KernelBase!0x1800fa638`, which also sets the pointers in [Where the case table comes from](#where-the-case-table-comes-from), calls `RtlGetLocaleFileMappingAddress` when the byte at `KernelBase!0x180355a18` is zero (`KernelBase!0x1800fa6ba` to `KernelBase!0x1800fa6d5`). It adds the 32-bit value at the start of the mapping to the mapping's address. It stores that address plus 4 at `KernelBase!0x180354880`. It stores that address plus 2 plus the 16-bit word at that address plus 2 at `KernelBase!0x180354888` (`KernelBase!0x1800fa6e9` to `KernelBase!0x1800fa70a`). A scan of the code in `KernelBase.dll` for RIP-relative operands finds no other write to these two pointers.
+- `ntdll!RtlGetLocaleFileMappingAddress` (`ntdll!0x1800e8f40`) gets the mapping from the system call `NtInitializeNlsFiles` the first time it runs (`ntdll!0x1800e8f82`). `ntoskrnl.exe` holds the text `\SystemRoot\System32\locale.nls` at `ntoskrnl!0x140ae2320`. The `UNICODE_STRING` at `ntoskrnl!0x140ad8388` has that text as its buffer, and `ntoskrnl!0x1408eaf22` loads the address of that `UNICODE_STRING`. That the system call maps this file, from its first byte, is inferred. This page did not trace the path from the system call, and the layout below fits that reading.
+- `Windows\System32\locale.nls` starts with the 32-bit value `0x20`. The 16-bit word at byte `0x22` is `0x368`. Read with the steps above, every unit from U+0000 to U+007F has `C1_ALPHA` or `C1_DIGIT` when it is an ASCII letter or digit, and neither bit when it is not. `A` has the type `0x381`, `a` has `0x382`, `0` has `0x284`, the space has `0x248`, and `_` and `-` have `0x210`. Microsoft's page gives `C1_UPPER` as `0x0001`, `C1_LOWER` as `0x0002`, `C1_DIGIT` as `0x0004`, `C1_SPACE` as `0x0008`, `C1_PUNCT` as `0x0010`, `C1_BLANK` as `0x0040`, `C1_XDIGIT` as `0x0080`, `C1_ALPHA` as `0x0100`, and `C1_DEFINED` as `0x0200` ([GetStringTypeW](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-getstringtypew)).
+
+### Which units have a letter or digit bit
+
+The table gives the type of some units from U+0100 on, with only `C1_UPPER`, `C1_LOWER`, `C1_DIGIT`, and `C1_ALPHA` kept. That is the value `msvcr120.dll`'s `iswalnum` returns for the unit.
+
+| Unit | Unicode name | Type, those bits only |
+| --- | --- | --- |
+| U+0100 | LATIN CAPITAL LETTER A WITH MACRON | `0x0101` |
+| U+0131 | LATIN SMALL LETTER DOTLESS I | `0x0102` |
+| U+03A9 | GREEK CAPITAL LETTER OMEGA | `0x0101` |
+| U+0416 | CYRILLIC CAPITAL LETTER ZHE | `0x0101` |
+| U+05D0 | HEBREW LETTER ALEF | `0x0100` |
+| U+0627 | ARABIC LETTER ALEF | `0x0100` |
+| U+3042 | HIRAGANA LETTER A | `0x0100` |
+| U+4E00 | CJK UNIFIED IDEOGRAPH-4E00 | `0x0100` |
+| U+AC00 | HANGUL SYLLABLE GA | `0x0100` |
+| U+FF21 | FULLWIDTH LATIN CAPITAL LETTER A | `0x0101` |
+| U+2160 | ROMAN NUMERAL ONE | `0x0100` |
+| U+0660 | ARABIC-INDIC DIGIT ZERO | `0x0004` |
+| U+FF10 | FULLWIDTH DIGIT ZERO | `0x0004` |
+| U+0300 | COMBINING GRAVE ACCENT | `0x0000` |
+| U+2014 | EM DASH | `0x0000` |
+
+- 47,900 of the 63,232 units from U+0100 to U+FFFF outside U+D800 to U+DFFF have at least one of the four bits.
+- Below U+0100, 130 units have at least one of them. They are the 62 ASCII letters and digits, the 62 units from U+00C0 to U+00FF other than U+00D7 and U+00F7, and U+00AA, U+00B2, U+00B3, U+00B5, U+00B9, and U+00BA. `msvcr120.dll`'s `iswalnum` does not call `GetStringTypeW` below U+0100.
+- None of the 2,048 units from U+D800 to U+DFFF has one. So neither unit of a character above U+FFFF has one, because UTF-16 stores such a character as two units from that range.
+
+### Files and tools for the letter and digit types
+
+`kernel32.dll` and `KernelBase.dll` are in the table in [Exports with code and forwarders](#exports-with-code-and-forwarders). `ntoskrnl.exe` is in the table in [Files and tools](#files-and-tools). `ntdll.dll` is in the table in [Files and tools for the process environment](#files-and-tools-for-the-process-environment). `Windows\System32\locale.nls` comes from the `winpe.wim` in [Sources](#sources). It is 861,992 bytes, and its SHA-256 is `7c21b2ac05e5c3d141c5c0d357e1c0b6cb372bbe30a1b27131f902f5b8dff1de`.
+
+7-Zip 23.01 took the files from the WIM. `rizin` 0.7.4 disassembled the code, and `rz-bin` 0.7.4 read the strings of `ntoskrnl.exe`. A short Python reader applied the steps above to `locale.nls` for every unit from U+0000 to U+FFFF. It is not in the repository.
+
 ## What changes in deployarr
 
 1. The [Agent](../architecture.md#agent) section says it is not yet checked whether base WinPE includes `tbs.dll`. It does not. Replace that sentence with this result, and drop the `tbs.dll` half of the M3 check in the [roadmap](../roadmap.md#m3-bare-metal-deployment-from-boot-media).
@@ -417,3 +521,4 @@ The MDT column follows the steps above. The deployarr column is what `like` in `
     `Registry` `Like` calls the same `like` (`difference_registry_like_matches_wildcards`), so either choice reaches it too.
 19. The test `mdt_var_like_matches_star_and_question_mark` in `crates/deployarr-core/tests/conditions.rs` holds the case `("", "?", false)` as MDT's result. By [The end of the text](#the-end-of-the-text), MDT gives TRUE for empty text and the pattern `?`. With the owner's choice for item 17, either change the case to `true`, or move it to a `difference_` test.
 20. [Conditions](../architecture.md#conditions) names the step for double-byte code pages as a case where `Like` departs from MDT. It says that `PathMatchSpecW` requires the marked unit and the next one to match exactly, in the same letter case. Add that when the marked unit is the last unit of the pattern part, and the text unit that matched it is the last unit of the text, `PathMatchSpecW` steps past both terminators and reads on, so MDT's result is not recorded. Cite [A step for double-byte code pages](#a-step-for-double-byte-code-pages). `like` in `crates/deployarr-core/src/evaluate.rs` needs no change. deployarr has no such step, and this page records no MDT result for it to follow.
+21. The [#365](https://github.com/Tsukidy/deployarr/issues/365) rule's departure text in [Core data shapes](../architecture.md#core-data-shapes) makes no claim about MDT's result for an empty variable name, a name that holds `=`, or a name with a letter outside ASCII. [Process environment names](#process-environment-names) and [GetStringTypeW letters and digits](#getstringtypew-letters-and-digits) record the part of that result that comes from Windows on this image. The list after the table in [MDT faults that deployarr fixes](mdt-8456.md#mdt-faults-that-deployarr-fixes) in the MDT 8456 reference gives the points that a later pull request can state there. In the same pull request, make the updates to [Conditions](../architecture.md#conditions) and to the #365 rule's trim bullet that the `msvcr120.dll` row in [What changes in deployarr](mdt-8450-binaries.md#what-changes-in-deployarr) of the MDT 8450 binaries reference lists.
