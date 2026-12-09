@@ -99,9 +99,9 @@ For a later add-on, pass the new link and SHA-256 as the second and third argume
 | Windows Server 2016 evaluation ISO, English | `https://go.microsoft.com/fwlink/p/?LinkID=2195174` |
 | Windows Server 2025 evaluation ISO, English | `https://go.microsoft.com/fwlink/?linkid=2293312` |
 
-The script downloads each catalog CAB to the folder you pass and unpacks it there with `7z`. It reads every `en-us` x64 ESD that the catalog lists. Each catalog lists two, a `CLIENTCONSUMER_RET` ESD and a `CLIENTBUSINESS_VOL` ESD. It requests each ESD at the `http://` URL that the catalog gives. It reads `sources/install.wim` and `sources/boot.wim` in each ISO. It finds them through the ISO's UDF file system with pycdlib, and maps each file's extents to offsets in the ISO. From each ESD and WIM, it reads only the 208-byte header and the XML data, through HTTP range requests. It writes nothing outside the folder you pass.
+The script downloads each catalog CAB to the folder you pass and unpacks it there with `7z`. It reads every `en-us` x64 ESD that the catalog lists. Each catalog lists two, a `CLIENTCONSUMER_RET` ESD and a `CLIENTBUSINESS_VOL` ESD. It requests each ESD at the `http://` URL that the catalog gives. It reads `sources/install.wim` and `sources/boot.wim` in each ISO. It finds them through the ISO's UDF file system with pycdlib, and maps each file's extents to offsets in the ISO. From each ESD and WIM, it requests only the 256 KiB blocks that hold the 208-byte header and the XML data, through HTTP range requests. For an ISO, it also requests the blocks that hold the UDF structures pycdlib reads and the file entry of each WIM. It writes nothing outside the folder you pass.
 
-It needs Python 3.10 or later, pycdlib 1.14.0, and `7z`:
+It needs Python 3.10 or later, pycdlib 1.14.0, and `7z` (`apt-get install -y p7zip-full`):
 
 ```bash
 python3 -m venv "$SCRATCH/venv" && "$SCRATCH/venv/bin/pip" install pycdlib==1.14.0
@@ -117,7 +117,7 @@ It prints the date and the Python and pycdlib versions. Then, for each file, it 
 - for an ESD, the size and SHA-1 that the catalog gives. The script stops when the server's size differs from the catalog's.
 - for each image, the index, `INSTALLATIONTYPE`, `EDITIONID`, `ARCH`, the version from `MAJOR`, `MINOR`, and `BUILD`, `SPBUILD`, `SPLEVEL`, and `NAME`. It prints `-` for a value that the XML lacks.
 
-The script checks no hash of a whole file. To tell when Microsoft changed a file, compare the URL, size, `ETag`, and catalog SHA-1 with an earlier run. A run on 2026-12-09, with Python 3.13.18 and pycdlib 1.14.0, resolved the links to these files:
+The script checks no hash of a whole file. To tell when Microsoft changed a file, compare the URL, size, `ETag`, and catalog SHA-1 with an earlier run. A run on 2026-12-09, with Python 3.13.18, pycdlib 1.14.0, and 7-Zip 23.01, resolved the links to these files:
 
 | Link | File | Size in bytes | SHA-1 from the catalog |
 | --- | --- | --- | --- |

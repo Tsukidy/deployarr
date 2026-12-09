@@ -2,10 +2,12 @@
 
 Usage: python3 -I image_xml.py <workdir>
 
-For each source in SOURCES, the script finds each WIM or ESD and reads only its
-208-byte header and its XML data through HTTP range requests. It finds a WIM
-inside an ISO with pycdlib. It downloads the two Media Creation Tool catalog
-CABs into <workdir> and unpacks them there with 7z. It writes nothing else.
+For each source in SOURCES, the script finds each WIM or ESD and requests only
+the 256 KiB blocks that hold its 208-byte header and its XML data, through HTTP
+range requests. It finds a WIM inside an ISO with pycdlib, which reads the
+blocks that hold the ISO's UDF structures. It downloads the two Media Creation
+Tool catalog CABs into <workdir> and unpacks them there with 7z. It writes
+nothing else.
 
 It prints the URL each link resolved to, the file size, the hashes the catalog
 gives, and the ETag and Last-Modified headers. It checks no hash of a whole file.
@@ -165,21 +167,53 @@ class Slice:
         return bytes(out)
 
 
-def udf_runs(iso: pycdlib.PyCdlib, path: str, block_size: int) -> tuple[int, list[tuple[int, int, int]]]:
+def extent_types(reader: RangeFile, entry, block_size: int) -> list[int]:
+    """Read the extent type of each allocation descriptor from the raw file entry.
+
+    pycdlib 1.14.0 masks the type bits out of a short descriptor's length before
+    it keeps them, so the script reads them from the ISO (ECMA-167 4/14.9, 4/14.14).
+    """
+    raw = reader.pread(entry.orig_extent_loc * block_size, block_size)
+    (tag_id,) = struct.unpack_from("<H", raw, 0)
+    (icb_flags,) = struct.unpack_from("<H", raw, 34)
+    if tag_id == 261:  # File Entry
+        ea_at, ad_at = 168, 176
+    elif tag_id == 266:  # Extended File Entry
+        ea_at, ad_at = 208, 216
+    else:
+        die(f"file entry tag {tag_id}, expected 261 or 266")
+    len_ea, len_ad = struct.unpack_from("<LL", raw, ea_at)
+    ad_size = {0: 8, 1: 16}.get(icb_flags & 0x7)
+    if ad_size is None:
+        die(f"allocation descriptor kind {icb_flags & 0x7}, expected short (0) or long (1)")
+    start = ad_at + len_ea
+    if start + len_ad > len(raw):
+        die("the allocation descriptors run past the file entry's block")
+    return [struct.unpack_from("<L", raw, start + i)[0] >> 30 for i in range(0, len_ad, ad_size)]
+
+
+def udf_runs(
+    iso: pycdlib.PyCdlib, reader: RangeFile, path: str, block_size: int
+) -> tuple[int, list[tuple[int, int, int]]]:
     """Map a UDF file to its runs in the ISO, from its allocation descriptors."""
     entry = iso.get_record(udf_path=path)
     descs = entry.alloc_descs
     if not descs or entry.inode is None:
         die(f"{path}: no allocation descriptors")
+    types = extent_types(reader, entry, block_size)
+    if len(types) != len(descs):
+        die(f"{path}: {len(types)} raw allocation descriptors, pycdlib parsed {len(descs)}")
     # pycdlib places the inode at the partition start plus the first descriptor's block.
     part_start = entry.inode.extent_location() - descs[0].log_block_num
     runs = []
     file_off = 0
-    for d in descs:
-        if getattr(d, "extent_type", 0) != 0:
-            die(f"{path}: an allocation descriptor is not recorded and allocated")
-        runs.append((file_off, (part_start + d.log_block_num) * block_size, d.extent_length))
-        file_off += d.extent_length
+    for d, kind in zip(descs, types):
+        if kind != 0:
+            die(f"{path}: an allocation descriptor has extent type {kind}, not recorded and allocated (0)")
+        # A long descriptor's length keeps the type bits, which are 0 here.
+        length = d.extent_length & 0x3FFFFFFF
+        runs.append((file_off, (part_start + d.log_block_num) * block_size, length))
+        file_off += length
     size = entry.get_data_length()
     if file_off != size:
         die(f"{path}: descriptors cover {file_off} bytes, the file entry gives {size}")
@@ -300,7 +334,7 @@ def measure_iso(label: str, link: str) -> None:
         if not iso.has_udf():
             die(f"{remote.url}: no UDF file system")
         for path in ISO_WIMS:
-            size, runs = udf_runs(iso, path, iso.logical_block_size)
+            size, runs = udf_runs(iso, reader, path, iso.logical_block_size)
             print(f"  {path}: {size} bytes in {len(runs)} extents")
             print_images(*read_wim_xml(Slice(reader, runs), size))
     finally:
