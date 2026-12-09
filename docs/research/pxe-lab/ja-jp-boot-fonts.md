@@ -1,6 +1,6 @@
 # A ja-JP boot MUI file and its boot fonts in the PXE lab
 
-This page records which boot fonts each boot manager loads when its BCD store sets the `ja-JP` boot locale and the TFTP root serves the boot manager's `ja-JP` MUI file. It is for [#444](https://github.com/Tsukidy/deployarr/issues/444). In [#346](https://github.com/Tsukidy/deployarr/issues/346), the same stores made each boot manager ask for a `ja-JP` `.MUI` file, which no root held, and each drew English text with `wgl4_boot.ttf` only ([Result](other-boot-fonts.md#result) of the other boot fonts page). Here each root serves the MUI file at the path the boot manager asked for. The `uefi2023` VM boots the 2023-signed `bootmgfw.efi`, and the `bios` VM boots `pxeboot.n12` and then the 2011-signed `bootmgr.exe`. Each run serves the `Fonts` set at `\boot\fonts`, and the `uefi2023` run also got a `Fonts_EX` control. The runs are from 2026-12-09, on the lab host.
+This page records which boot fonts each boot manager loads when its BCD store sets the `ja-JP` boot locale and the TFTP root serves the boot manager's `ja-JP` MUI file. It is for [#444](https://github.com/Tsukidy/deployarr/issues/444). In [#346](https://github.com/Tsukidy/deployarr/issues/346), the same stores made each boot manager ask for a `ja-JP` `.MUI` file, which no root held, and each drew English text with `wgl4_boot.ttf` only ([Result](other-boot-fonts.md#result) of the other boot fonts page). Here each root serves the MUI file at the path the boot manager asked for. The `uefi2023` VM boots the 2023-signed `bootmgfw.efi`, and the `bios` VM boots `pxeboot.n12` and then the 2011-signed `bootmgr.exe`. Runs 1 and 2 serve the `Fonts` set at `\boot\fonts`. A control run on `uefi2023`, run 1c, serves the `Fonts_EX` content there instead. The runs are from 2026-12-09, on the lab host.
 
 Paths in code font that start with `runs/`, `captures/`, `downloads/`, `plans/`, or `tftp/` are relative to `~/deployarr-lab` on the lab host. They are outside the repository.
 
@@ -16,7 +16,7 @@ Paths in code font that start with `runs/`, `captures/`, `downloads/`, `plans/`,
 - No run asked for any other font, or for a font under another path (`default_path_fonts=none`). `meiryo_boot.ttf`, which #346's page named as a candidate, was not requested.
 - The `Loading files...` status line became `ファイルの読み込み中...` on both VMs. The line under the progress bar, `IP: 10.41.0.1, File: \boot\x64\boot.wim`, kept its Latin text, and its pixels are the same as in #346's runs ([Screens](#screens)).
 - The 2023-signed `bootmgfw.efi` drew the same pixels with the `Fonts` and the `Fonts_EX` fonts. The control made the same requests as run 1, and `compare.sh` printed `SAME-REQUESTS` and `SCREENS-MATCH` ([Fonts and the control](#fonts-and-the-control)).
-- `bootmgr.exe` 10.0.26100.9444 loaded a MUI file of version 10.0.26100.9457, as the owner chose to serve it ([The MUI files](#the-mui-files)), and drew Japanese text with it.
+- `bootmgr.exe` 10.0.26100.9444 loaded a MUI file of version 10.0.26100.9457, as the owner chose to serve it ([The MUI files](#the-mui-files)), and then drew Japanese text. That the text came from the MUI file is inferred ([What is inferred](#what-is-inferred)).
 - All three runs started WinPE. Each run's last screendump shows WinPE's `cmd.exe` window after `wpeinit`.
 - Against #346's run of the same VM and store, the requests differ only in the MUI file's second request, which now completes, and the two `jpn_boot.ttf` requests (`derived/rrq-diff-346.txt`). Run 1 and its control made 36 requests, and run 2 made 17.
 
@@ -39,7 +39,7 @@ The files come from the Windows ADK WinPE add-on 10.1.26100.9457, the same setup
 - `tools/re/winpe/winpe_dlls.py payloads` listed the payloads of the manifest's package `package_WindowsPEBootFilesDesktopEditions_x86_en_us`: the MSI and five CABs. The SHA-1 of each download matched the manifest's `Hash`. The sizes and hashes are in `runs/444/mui/downloads.txt`. The downloads stay in `downloads/444/`.
 - The lab host has no `msiinfo`. `7z` extracted the MSI's table streams, and `plans/444/tools/msi_table.py`, which uses only the Python standard library, decoded the `File`, `Component`, `Directory`, and `Media` tables (`plans/444/tables-*.idt`).
 
-The MSI's `File` table has these rows with language 1041 (`plans/444/mui-rows-1041.tsv`, from `mui_rows.py`). The paths are under `Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment\amd64\Media`:
+The MSI's `File` table has these boot manager rows for `amd64` with language 1041 (`plans/444/mui-rows-1041.tsv`, from `mui_rows.py`, which also lists two `memtest` rows and two `arm64` rows). The paths are under `Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment\amd64\Media`:
 
 | File key | Path | Bytes | Version (`File` table) | CAB | Used |
 | --- | --- | --- | --- | --- | --- |
@@ -68,11 +68,11 @@ The ticket allowed one more `uefi2023` run with `bootmgr.efi.mui` in place of `b
 | `tftp/2011/boot/x64/bootmgr.exe` | 10.0.26100.9444 | Type `0x11`, fallback language `en-US` | `58f0767ca5a9e6e301c182b4e1708fca` | `8d34f1145cbf99946b1d553205269d58` |
 
 - `bootx64.efi.mui` has the version and both checksums of the served `bootmgfw.efi`.
-- `bootmgr.exe.mui` is 10.0.26100.9457, and the served `bootmgr.exe` is 10.0.26100.9444. Their checksums match. No Microsoft download found has a `ja-JP` `bootmgr.exe.mui` of version 10.0.26100.9444. The owner chose to serve the 10.0.26100.9457 file and record the difference ([Owner input on #444](https://github.com/Tsukidy/deployarr/issues/444#issuecomment-7562224832)). Run 2 shows that `bootmgr.exe` loaded it.
+- `bootmgr.exe.mui` is 10.0.26100.9457, and the served `bootmgr.exe` is 10.0.26100.9444. Their checksums match. The search for this page found no Microsoft download with a `ja-JP` `bootmgr.exe.mui` of version 10.0.26100.9444. It covered the WinPE add-on above. The [triage notes on #444](https://github.com/Tsukidy/deployarr/issues/444#issuecomment-7051358427) give the `bootmgfw_EX.efi.mui` in the add-on's `ja-JP` WinPE language pack, `WinPE_OCs\ja-jp\lp.cab`, as version 10.0.26100.1. This page did not download it. The owner chose to serve the 10.0.26100.9457 file and record the difference ([Owner input on #444](https://github.com/Tsukidy/deployarr/issues/444#issuecomment-7562224832)). Run 2 shows that `bootmgr.exe` loaded it.
 - The checksums are the 16 bytes at offsets `0x1C` and `0x2C` of the `MUI` resource. The language is the string that the resource's language offset names.
 - Each MUI file's `OriginalFilename` is `bootmgr.exe`, as in both boot managers. Its version block is `041104B0`, Japanese.
 
-`plans/444/tools/mui_facts.sh` printed the signers with `osslsigncode extract-signature` and `openssl pkcs7 -print_certs` (`runs/444/mui/signers.txt`). Both MUI files are signed by `CN=Microsoft Windows`, issued by the Microsoft Windows Production PCA 2011, which the Microsoft Root Certificate Authority 2010 issued. `osslsigncode verify` 2.13 printed the same current and calculated message digest for each file. Its chain check failed only because the lab host holds no Microsoft root certificate. The Windows UEFI CA 2023, which issued the certificate of the served `bootmgfw.efi`, is in neither MUI file's chain.
+`plans/444/tools/mui_facts.sh` printed the signers with `osslsigncode extract-signature` and `openssl pkcs7 -print_certs` (`runs/444/mui/signers.txt`). Both MUI files are signed by `CN=Microsoft Windows`, issued by the Microsoft Windows Production PCA 2011, which the Microsoft Root Certificate Authority 2010 issued. `osslsigncode verify` 2.13 printed the same current and calculated message digest for each file. Its chain check failed with `unable to get local issuer certificate` (`runs/444/mui/verify.txt`, recorded after the runs). The host's trust store holds Microsoft's 2017 root certificates but not the Microsoft Root Certificate Authority 2010 (`runs/444/mui/truststore.txt`), so that is the likely cause (inferred). The Windows UEFI CA 2023, which issued the certificate of the served `bootmgfw.efi`, is in neither MUI file's chain.
 
 ## Setup
 
@@ -92,26 +92,29 @@ Every run serves #346's `locale-ja-JP` store for its VM, from `runs/346/stores/`
 `plans/444/tools/build_root.sh <run>` built each root at `runs/444/roots/<run>`, and logged each command in `runs/444/roots/<run>-build.txt`. It built `uefi2023-mui` and `bios-mui` at 18:12 UTC and `uefi2023-mui-control` at 19:43 UTC, after run 1 asked for `jpn_boot.ttf`. These are the commands for run 1:
 
 ```bash
-cp -al /home/user/deployarr-lab/tftp/2023 /home/user/deployarr-lab/runs/444/roots/uefi2023-mui
-rm -r /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/fonts
-cp -al /home/user/deployarr-lab/tftp/2011/boot/fonts /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/fonts
-rm /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/uefi.bcd
-cp /home/user/deployarr-lab/runs/346/stores/uefi-locale-ja-JP.bcd /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/uefi.bcd
-chmod 0444 /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/uefi.bcd
-mkdir /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/x64/ja-JP
-cp /home/user/deployarr-lab/runs/444/mui/bootx64.efi.mui /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/x64/ja-JP/bootmgfw.efi.MUI
-chmod 0444 /home/user/deployarr-lab/runs/444/roots/uefi2023-mui/boot/x64/ja-JP/bootmgfw.efi.MUI
+L=~/deployarr-lab
+cp -al $L/tftp/2023 $L/runs/444/roots/uefi2023-mui
+rm -r $L/runs/444/roots/uefi2023-mui/boot/fonts
+cp -al $L/tftp/2011/boot/fonts $L/runs/444/roots/uefi2023-mui/boot/fonts
+rm $L/runs/444/roots/uefi2023-mui/boot/uefi.bcd
+cp $L/runs/346/stores/uefi-locale-ja-JP.bcd $L/runs/444/roots/uefi2023-mui/boot/uefi.bcd
+chmod 0444 $L/runs/444/roots/uefi2023-mui/boot/uefi.bcd
+mkdir $L/runs/444/roots/uefi2023-mui/boot/x64/ja-JP
+cp $L/runs/444/mui/bootx64.efi.mui $L/runs/444/roots/uefi2023-mui/boot/x64/ja-JP/bootmgfw.efi.MUI
+chmod 0444 $L/runs/444/roots/uefi2023-mui/boot/x64/ja-JP/bootmgfw.efi.MUI
 ```
 
 - The control root, `uefi2023-mui-control`, has the same commands without the two that replace `boot/fonts`. So its fonts are the `tftp/2023` root's own, the `Fonts_EX` content, which `media.sh` renamed without `_EX` ([The two font sets](boot-fonts.md#the-two-font-sets)).
 - The `bios-mui` root is `cp -al` of `tftp/2011`, `rm` and `cp` of `boot/bios.bcd` with `bios-locale-ja-JP.bcd`, `mkdir boot/ja-JP`, and `cp` of `bootmgr.exe.mui` to `boot/ja-JP/bootmgr.EXE.MUI`, each new file with `chmod 0444`.
 - Each MUI file sits at the path and with the spelling that #346's runs requested ([Run 1](other-boot-fonts.md#run-1-locale-ja-jp) and [Run 2](other-boot-fonts.md#run-2-locale-ja-jp) of the other boot fonts page). `bootmgr.exe` asked under `\boot\ja-JP\`, not beside itself in `\boot\x64\`, so the `bios` root gets a new `boot/ja-JP` folder. The PXE prototype matches each part of a path with its exact spelling first and then ignoring case (`tools/pxe-prototype/tftp.py` lines 133 to 154). The runs requested the exact spelling.
 
-Each of the three build files ends with these lines:
+Each of the three build files holds these lines in this order, and its last line is `ROOT-OK`:
 
 ```text
 files=32 links=30 variants=2 not_a_link=0
+...
 same-tree-plus-mui
+...
 ROOT-OK
 ```
 
@@ -145,9 +148,9 @@ After the last run, `rm -r` removed the three roots at 19:49 UTC (`runs/444/host
 | `osslsigncode` | 2.13-1 |
 | Python | 3.14.4 |
 | OpenSSL | 3.5.5 |
-| pefile, in the lab's venv | 2024.8.26 |
+| pefile, in the lab's venv, recorded after the runs | 2024.8.26 |
 
-The package versions come from `runs/444/host/versions-before.txt`, which equals `versions-after.txt`. The firmware hashes are those of [Versions](other-boot-fonts.md#versions) of the other boot fonts page (`host/firmware-before.txt`, the same after the runs).
+The package versions come from `runs/444/host/versions-before.txt`, which equals `versions-after.txt`. The kernel comes from `host/env-before.txt`. The pefile version was recorded after the runs, in `runs/444/mui/pefile-version.txt`. The firmware hashes are those of [Versions](other-boot-fonts.md#versions) of the other boot fonts page (`host/firmware-before.txt`, the same after the runs).
 
 These are the files the runs served, from the `served` lines of each run's `requests.txt`. The boot managers' issuers and versions are in [Versions](other-boot-fonts.md#versions) of the other boot fonts page, for the same SHA-256.
 
@@ -195,7 +198,7 @@ Each `uefi2023` run had its own VM folder, `runs/444/<run>/uefi2023/`, with a co
 - RRQs 11 and 12 asked for `\boot\fonts\jpn_boot.ttf`, the second completing in 0.317 s. RRQs 13 and 14 asked for `\boot\fonts\wgl4_boot.ttf`, the second complete. `boot.wim` took 92.90 s, and `UnlockToken.pol` came at 19:47:56.131.
 - `rrq-diff-346.txt` against #346's run 2 holds only RRQ 7 and the two `jpn_boot.ttf` requests.
 - The committed frame, `0012.png` at 19:46:25.006, 1024x768, shows `ファイルの読み込み中...`, the bar, and `IP: 10.41.0.1, File: \boot\x64\boot.wim`.
-- WinPE's DISCOVER and REQUEST carry option 60 `MSFT 5.0`. They are frames 48 and 50 of the full capture (`derived/winpe-dhcp.txt`, `winpe_dhcp=2`). The last screendump, `0131.png` at 19:48:26.925, shows the `cmd.exe` window after `wpeinit`. WinPE started.
+- WinPE's DISCOVER and REQUEST carry option 60 `MSFT 5.0`. They are frames 48 and 50 of the committed capture, `ja-jp-boot-fonts-bios-mui.pcapng`, and of its `-dhcp.txt` decode (`derived/winpe-dhcp.txt`, `winpe_dhcp=2`). The last screendump, `0131.png` at 19:48:26.925, shows the `cmd.exe` window after `wpeinit`. WinPE started.
 - `times.txt` reads `capture_discovers=2`. They are the PXE DISCOVER and WinPE's own, from the same MAC address.
 - No `bios` control ran, as the ticket asks.
 
@@ -250,7 +253,8 @@ Each committed frame holds only the `IHDR`, `IDAT`, and `IEND` chunks (`derived/
 | `bios` | Status line | 588 to 606, `e53a4f6bc48ff79ff36f2df576d92d481de189afdd317227f4c32ab5aaa7e7f5`, `Loading files...` | 585 to 605, `d6e2ead80681b4e0fb76e8f8cfd9f7738e27afcb891c0cee0f2d45507a7970f9`, Japanese |
 | `bios` | `IP: 10.41.0.1, File: \boot\x64\boot.wim` | 678 to 695, `877567ccf626fd1340277f43f79807474a904a365313cdd66fb64b877ab0655f` | The same rows and SHA-256 |
 
-- So only the status line changed. On each VM, the Japanese line starts 3 rows higher and ends 1 row higher than the English line, and starts 3 columns further right.
+- So of the text, only the status line changed. On each VM, the Japanese line starts 3 rows higher and ends 1 row higher than the English line, and starts 3 columns further right.
+- On `bios` the progress bar's band also differs from #346's frame, and on `uefi2023` it is the same (`derived/compare-346.txt`). The bar shows how far the transfer had come when the frame was taken (inferred).
 - The `IP:` line is the same as in #346, where the boot manager had loaded only `wgl4_boot.ttf`.
 
 ## Captures
@@ -352,7 +356,7 @@ bash $P/tools/copy.sh <run>
 ## What changes in deployarr
 
 - The one font folder still serves both boot managers with a `ja-JP` boot UI. With the `Fonts` set at `\boot\fonts`, the folder that [Boot chain](../../architecture.md#boot-chain) and [BCD](../../architecture.md#bcd) describe, both boot managers loaded `jpn_boot.ttf` and `wgl4_boot.ttf` from it and drew Japanese text. The 2023-signed `bootmgfw.efi` drew the same pixels with the `Fonts_EX` files.
-- A boot root that serves a non-English boot locale needs the MUI file beside each boot manager, at the paths these runs served: `\boot\x64\<locale>\bootmgfw.efi.MUI` for `bootmgfw.efi` served as `\boot\x64\bootmgfw.efi`, and `\boot\<locale>\bootmgr.EXE.MUI` for `bootmgr.exe`, under `\boot` and not beside it. Without the file, both boot managers draw English text and still boot ([Result](other-boot-fonts.md#result) of the other boot fonts page).
-- The design's store sets no boot locale, so its boot UI is English and needs no MUI file. If deployarr offers a boot locale, the importer must take the MUI files for it, and the lab's `en-US` image holds no `ja-JP` MUI file. The WinPE add-on of the same build holds them.
+- A boot root that serves the `ja-JP` boot locale needs a MUI file for each boot manager, at the paths these runs served: `\boot\x64\ja-JP\bootmgfw.efi.MUI` for `bootmgfw.efi` served as `\boot\x64\bootmgfw.efi`, and `\boot\ja-JP\bootmgr.EXE.MUI` for `bootmgr.exe`, under `\boot` and not beside it. That another locale uses the same paths with its own name is inferred. Without the file, both boot managers draw English text and still boot ([Result](other-boot-fonts.md#result) of the other boot fonts page).
+- The design's store sets no boot locale, so its boot UI is English and needs no MUI file. If deployarr offers a boot locale, the importer must take the MUI files for it. The lab's roots, built from `boot.wim` of the `en-US` image, held no `ja-JP` MUI file ([Result](other-boot-fonts.md#result) of the other boot fonts page). The WinPE add-on 10.1.26100.9457 holds them. Its `bootx64.efi.mui` matches the served `bootmgfw.efi`, and its `bootmgr.exe.mui` is newer than the served `bootmgr.exe` ([Versions and signers](#versions-and-signers)).
 - A `ja-JP` boot UI adds a second font transfer before `boot.wim`. `jpn_boot.ttf` is 1,986,860 bytes, and its transfer took 0.21 s on `uefi2023` and 0.32 s on `bios` in the lab.
 - A separate pull request can add these results to [Boot chain](../../architecture.md#boot-chain).
