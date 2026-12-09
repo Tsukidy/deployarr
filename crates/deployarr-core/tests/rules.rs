@@ -2,8 +2,12 @@
 //! sequences with no add-on step and no join slot, and the program that `plan`
 //! builds.
 
-use deployarr_core::action::Action;
+use deployarr_core::action::{
+    Action, BuiltinAction, CheckMode, DiskCheck, MemoryCheck, ProcessorCheck, ReadinessCheck,
+    ReadinessChecks, ReadinessDefaults,
+};
 use deployarr_core::catalog::Catalog;
+use deployarr_core::image::{ImageFacts, ImageKind, Images, InstallationType};
 use deployarr_core::plan::{
     Expansions, NodePath, PlanCheck, PlanErrors, PlanIssue, Rule, SaveCheck, SaveIssue, plan,
     validate,
@@ -140,10 +144,43 @@ fn parse(document: &Value) -> AuthoredSequence {
     AuthoredSequence::from_json(&document.to_string()).expect("the document parses")
 }
 
-/// Plans the document, and checks that `validate` agrees with `plan`.
+/// The image facts that the documents here use. `apply_image` names the
+/// Windows 11 image.
+fn images() -> Images {
+    let image = |installation_type, build| ImageFacts {
+        installation_type,
+        build,
+    };
+    Images::from([
+        (
+            "win11-24h2-pro-x64".parse().expect("a valid image name"),
+            image(InstallationType::Client, 26100),
+        ),
+        (
+            "win10-22h2-pro-x64".parse().expect("a valid image name"),
+            image(InstallationType::Client, 19041),
+        ),
+        (
+            "server-2025-core-x64".parse().expect("a valid image name"),
+            image(InstallationType::ServerCore, 26100),
+        ),
+    ])
+}
+
+/// Plans the document with [`images`] and the shipped readiness defaults, and
+/// checks that `validate` agrees with `plan`.
 fn plan_and_validate(document: &Value) -> Result<Program, PlanErrors> {
+    plan_and_validate_with(document, &ReadinessDefaults::default())
+}
+
+/// Plans the document with [`images`] and the readiness defaults, and checks
+/// that `validate` agrees with `plan`.
+fn plan_and_validate_with(
+    document: &Value,
+    readiness: &ReadinessDefaults,
+) -> Result<Program, PlanErrors> {
     let sequence = parse(document);
-    let result = plan(&sequence, &Expansions::new());
+    let result = plan(&sequence, &Expansions::new(), &images(), readiness);
     let errors = match &result {
         Ok(_) => &[][..],
         Err(errors) => {
@@ -151,7 +188,7 @@ fn plan_and_validate(document: &Value) -> Result<Program, PlanErrors> {
             errors.issues()
         }
     };
-    assert_validate_agrees(&sequence, errors);
+    assert_validate_agrees_with(&sequence, errors, readiness);
     result
 }
 
@@ -159,6 +196,15 @@ fn plan_and_validate(document: &Value) -> Result<Program, PlanErrors> {
 /// for a sequence with no add-on step and no join slot.
 #[track_caller]
 fn assert_validate_agrees(sequence: &AuthoredSequence, errors: &[PlanIssue]) {
+    assert_validate_agrees_with(sequence, errors, &ReadinessDefaults::default());
+}
+
+#[track_caller]
+fn assert_validate_agrees_with(
+    sequence: &AuthoredSequence,
+    errors: &[PlanIssue],
+    readiness: &ReadinessDefaults,
+) {
     let expected: Vec<SaveIssue> = errors
         .iter()
         .map(|error| {
@@ -172,7 +218,10 @@ fn assert_validate_agrees(sequence: &AuthoredSequence, errors: &[PlanIssue]) {
             }
         })
         .collect();
-    assert_eq!(validate(sequence, &Catalog::default()), expected);
+    assert_eq!(
+        validate(sequence, &Catalog::default(), &images(), readiness),
+        expected
+    );
 }
 
 fn plan_ok(document: &Value) -> Program {
@@ -298,7 +347,13 @@ fn kept_steps<'a>(group: &'a Group<Action>, out: &mut Vec<&'a Step<Action>>) {
 fn the_sample_compiles_to_a_flat_program() {
     let sequence = AuthoredSequence::from_json(SAMPLE).expect("the sample parses");
 
-    let program = plan(&sequence, &Expansions::new()).unwrap_or_else(|errors| panic!("{errors}"));
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &images(),
+        &ReadinessDefaults::default(),
+    )
+    .unwrap_or_else(|errors| panic!("{errors}"));
 
     assert_jumps_forward(&program);
     assert_validate_agrees(&sequence, &[]);
@@ -344,7 +399,8 @@ fn the_sample_compiles_to_a_flat_program() {
     assert!(condition.is_some());
 
     // The sample holds no add-on step or join slot, so each kept step holds a
-    // built-in action.
+    // built-in action. The `check_readiness` step leaves the Secure Boot check
+    // unset, and its image is Windows 11, so the program sets it to warn.
     let mut steps = Vec::new();
     kept_steps(&sequence.root, &mut steps);
     let execs: Vec<_> = program
@@ -357,7 +413,7 @@ fn the_sample_compiles_to_a_flat_program() {
                 run_in,
                 action,
                 ..
-            } => Some((*node, condition, *run_in, action)),
+            } => Some((*node, condition, *run_in, action.clone())),
             Instr::Enter { .. } => None,
         })
         .collect();
@@ -367,6 +423,11 @@ fn the_sample_compiles_to_a_flat_program() {
             let Action::Builtin(action) = &step.action else {
                 panic!("{} holds no built-in action", step.meta.name);
             };
+            let mut action = action.clone();
+            if let BuiltinAction::CheckReadiness { checks } = &mut action {
+                assert_eq!(checks.secure_boot, None);
+                checks.secure_boot = Some(CheckMode::Warn);
+            }
             (step.meta.id, &step.meta.condition, step.run_in, action)
         })
         .collect();
@@ -1703,4 +1764,397 @@ fn plan_errors_list_their_issues_in_order() {
         nodes,
         ["root.children[0]", "root.children[1]", "root.children[1]"]
     );
+}
+
+// The readiness rules. A `check_readiness` step that leaves a check unset
+// takes the default for the kind of the images that the `apply_os_image`
+// steps name.
+
+fn image(name: &str) -> Value {
+    json!({ "apply_os_image": { "image": name } })
+}
+
+const WINDOWS_11: &str = "win11-24h2-pro-x64";
+const WINDOWS_10: &str = "win10-22h2-pro-x64";
+const SERVER: &str = "server-2025-core-x64";
+
+fn check_readiness(checks: Value) -> Value {
+    json!({ "check_readiness": { "checks": checks } })
+}
+
+/// A sequence with a `check_readiness` step, node 2, a partition step, and
+/// then an `apply_os_image` step for each image, from node 4 on.
+fn readiness_sequence(checks: Value, images: &[&str]) -> Value {
+    let mut children = vec![
+        step(0x02, "win_pe", check_readiness(checks)),
+        step(0x03, "win_pe", partition()),
+    ];
+    for (n, name) in (0x04..).zip(images) {
+        children.push(step(n, "win_pe", image(name)));
+    }
+    root(children)
+}
+
+/// The checks of the `check_readiness` step, node `n`, in the program.
+fn planned_checks(program: &Program, n: u32) -> ReadinessChecks {
+    program
+        .instrs()
+        .iter()
+        .find_map(|instr| match instr {
+            Instr::Exec {
+                node,
+                action: BuiltinAction::CheckReadiness { checks },
+                ..
+            } if *node == id(n) => Some(checks.clone()),
+            Instr::Enter { .. } | Instr::Exec { .. } => None,
+        })
+        .unwrap_or_else(|| panic!("no check_readiness step at node {n:#x}"))
+}
+
+/// Every check set. Memory, disk, and processor fail, and `firmware` is the
+/// mode of the UEFI and TPM checks. Secure Boot warns.
+fn all_set(memory_mib: u32, disk_gb: u32, cores: u32, firmware: CheckMode) -> ReadinessChecks {
+    ReadinessChecks {
+        memory: Some(MemoryCheck {
+            min_mib: memory_mib,
+            mode: CheckMode::Fail,
+        }),
+        disk: Some(DiskCheck {
+            min_gb: disk_gb,
+            mode: CheckMode::Fail,
+        }),
+        processor: Some(ProcessorCheck {
+            min_cores: cores,
+            mode: CheckMode::Fail,
+        }),
+        uefi: Some(firmware),
+        tpm_2_0: Some(firmware),
+        secure_boot: Some(CheckMode::Warn),
+    }
+}
+
+fn windows_11_defaults() -> ReadinessChecks {
+    all_set(4096, 64, 2, CheckMode::Fail)
+}
+
+fn windows_10_and_server_defaults() -> ReadinessChecks {
+    all_set(2048, 32, 1, CheckMode::Warn)
+}
+
+/// Sets every check, as the Windows 11 defaults do.
+fn every_check() -> Value {
+    json!({
+        "memory": { "min_mib": 4096, "mode": "fail" },
+        "disk": { "min_gb": 64, "mode": "fail" },
+        "processor": { "min_cores": 2, "mode": "fail" },
+        "uefi": "fail",
+        "tpm_2_0": "fail",
+        "secure_boot": "warn",
+    })
+}
+
+#[test]
+fn unset_readiness_checks_take_the_defaults_of_the_one_image_kind() {
+    let cases = [
+        (vec![WINDOWS_11], windows_11_defaults()),
+        (vec![WINDOWS_11, WINDOWS_11], windows_11_defaults()),
+        (vec![WINDOWS_10], windows_10_and_server_defaults()),
+        (vec![SERVER], windows_10_and_server_defaults()),
+    ];
+
+    for (images, expected) in cases {
+        let program = plan_ok(&readiness_sequence(json!({}), &images));
+
+        assert_eq!(planned_checks(&program, 0x02), expected, "{images:?}");
+    }
+}
+
+#[test]
+fn a_set_readiness_check_keeps_its_value() {
+    let checks = json!({
+        "memory": { "min_mib": 8192, "mode": "warn" },
+        "uefi": "off",
+        "secure_boot": null,
+    });
+
+    let program = plan_ok(&readiness_sequence(checks, &[WINDOWS_11]));
+
+    assert_eq!(
+        planned_checks(&program, 0x02),
+        ReadinessChecks {
+            memory: Some(MemoryCheck {
+                min_mib: 8192,
+                mode: CheckMode::Warn,
+            }),
+            uefi: Some(CheckMode::Off),
+            ..windows_11_defaults()
+        }
+    );
+}
+
+#[test]
+fn windows_10_and_server_images_share_the_shipped_defaults() {
+    let program = plan_ok(&readiness_sequence(json!({}), &[WINDOWS_10, SERVER]));
+
+    assert_eq!(
+        planned_checks(&program, 0x02),
+        windows_10_and_server_defaults()
+    );
+}
+
+#[test]
+fn mixed_image_kinds_need_each_check_whose_defaults_differ() {
+    let document = readiness_sequence(json!({}), &[WINDOWS_11, WINDOWS_10]);
+
+    let errors = plan_err(&document);
+
+    // Secure Boot warns for every kind, so it may stay unset.
+    let kinds = vec![ImageKind::Windows11, ImageKind::Windows10];
+    let expected: Vec<_> = [
+        ReadinessCheck::Memory,
+        ReadinessCheck::Disk,
+        ReadinessCheck::Processor,
+        ReadinessCheck::Uefi,
+        ReadinessCheck::Tpm20,
+    ]
+    .into_iter()
+    .map(|check| {
+        error(
+            0x02,
+            vec![0],
+            Rule::ReadinessKinds {
+                check,
+                kinds: kinds.clone(),
+            },
+        )
+    })
+    .collect();
+    assert_eq!(errors, expected);
+    assert_eq!(
+        errors[0].to_string(),
+        format!(
+            "root.children[0], node {}: the `apply_os_image` steps name Windows 11 and Windows 10 images, whose defaults for the `memory` check differ, so this `check_readiness` step must set it",
+            id_text(0x02)
+        )
+    );
+}
+
+#[test]
+fn mixed_image_kinds_pass_when_the_step_sets_each_check_whose_defaults_differ() {
+    let checks = json!({
+        "memory": { "min_mib": 4096, "mode": "fail" },
+        "disk": { "min_gb": 64, "mode": "fail" },
+        "processor": { "min_cores": 2, "mode": "fail" },
+        "uefi": "warn",
+        "tpm_2_0": "warn",
+    });
+
+    let program = plan_ok(&readiness_sequence(
+        checks,
+        &[WINDOWS_11, WINDOWS_10, SERVER],
+    ));
+
+    assert_eq!(
+        planned_checks(&program, 0x02),
+        all_set(4096, 64, 2, CheckMode::Warn)
+    );
+}
+
+#[test]
+fn mixed_image_kinds_name_every_kind_and_only_the_unset_check() {
+    let checks = json!({
+        "disk": { "min_gb": 64, "mode": "fail" },
+        "processor": { "min_cores": 2, "mode": "fail" },
+        "uefi": "warn",
+        "tpm_2_0": "warn",
+    });
+
+    let errors = plan_err(&readiness_sequence(
+        checks,
+        &[SERVER, WINDOWS_11, WINDOWS_10],
+    ));
+
+    assert_eq!(
+        errors,
+        [error(
+            0x02,
+            vec![0],
+            Rule::ReadinessKinds {
+                check: ReadinessCheck::Memory,
+                kinds: vec![
+                    ImageKind::Windows11,
+                    ImageKind::Windows10,
+                    ImageKind::Server
+                ],
+            },
+        )]
+    );
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("name Windows 11, Windows 10 and Server images"),
+        "{}",
+        errors[0]
+    );
+}
+
+#[test]
+fn a_changed_default_fails_planning_of_a_sequence_that_saved() {
+    let document = readiness_sequence(json!({}), &[WINDOWS_10, SERVER]);
+    // With the shipped defaults, the two kinds agree.
+    let sequence = parse(&document);
+    assert_eq!(
+        validate(
+            &sequence,
+            &Catalog::default(),
+            &images(),
+            &ReadinessDefaults::default()
+        ),
+        []
+    );
+    let mut readiness = ReadinessDefaults::default();
+    readiness.server.memory.min_mib = 1024;
+
+    let errors = plan_and_validate_with(&document, &readiness)
+        .expect_err("the kinds' memory defaults differ")
+        .issues()
+        .to_vec();
+
+    assert_eq!(
+        errors,
+        [error(
+            0x02,
+            vec![0],
+            Rule::ReadinessKinds {
+                check: ReadinessCheck::Memory,
+                kinds: vec![ImageKind::Windows10, ImageKind::Server],
+            },
+        )]
+    );
+    assert!(
+        errors[0].to_string().contains(
+            "name Windows 10 and Server images, whose defaults for the `memory` check differ"
+        ),
+        "{}",
+        errors[0]
+    );
+}
+
+#[test]
+fn with_no_image_each_unset_readiness_check_fails() {
+    let checks = json!({
+        "memory": { "min_mib": 4096, "mode": "fail" },
+        "processor": { "min_cores": 2, "mode": "fail" },
+        "uefi": "fail",
+        "tpm_2_0": "fail",
+    });
+
+    let errors = plan_err(&readiness_sequence(checks, &[]));
+
+    assert_eq!(
+        errors,
+        [
+            error(
+                0x02,
+                vec![0],
+                Rule::ReadinessNoImage {
+                    check: ReadinessCheck::Disk,
+                },
+            ),
+            error(
+                0x02,
+                vec![0],
+                Rule::ReadinessNoImage {
+                    check: ReadinessCheck::SecureBoot,
+                },
+            ),
+        ]
+    );
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("so this `check_readiness` step must set the `disk` check"),
+        "{}",
+        errors[0]
+    );
+}
+
+#[test]
+fn with_no_image_a_step_that_sets_every_check_passes() {
+    let program = plan_ok(&readiness_sequence(every_check(), &[]));
+
+    assert_eq!(planned_checks(&program, 0x02), windows_11_defaults());
+}
+
+#[test]
+fn the_readiness_rules_skip_disabled_steps() {
+    // A disabled `apply_os_image` step never applies its image, so its kind
+    // does not count.
+    let document = root(vec![
+        step(0x02, "win_pe", check_readiness(json!({}))),
+        step(0x03, "win_pe", partition()),
+        step(0x04, "win_pe", image(WINDOWS_11)),
+        disabled(step(0x05, "win_pe", image(WINDOWS_10))),
+        disabled(group(0x06, vec![step(0x07, "win_pe", image(SERVER))])),
+    ]);
+    let program = plan_ok(&document);
+    assert_eq!(planned_checks(&program, 0x02), windows_11_defaults());
+
+    // With only a disabled image, the sequence has no image.
+    let document = root(vec![
+        step(0x02, "win_pe", check_readiness(json!({}))),
+        disabled(step(0x04, "win_pe", image(WINDOWS_11))),
+    ]);
+    let errors = plan_err(&document);
+    assert_eq!(errors.len(), 6, "{errors:?}");
+
+    // A disabled `check_readiness` step never runs, so it needs no default.
+    let document = root(vec![disabled(step(
+        0x02,
+        "win_pe",
+        check_readiness(json!({})),
+    ))]);
+    plan_ok(&document);
+}
+
+#[test]
+fn an_image_behind_a_condition_still_counts() {
+    let document = root(vec![
+        step(0x02, "win_pe", check_readiness(json!({}))),
+        step(0x03, "win_pe", partition()),
+        step(0x04, "win_pe", image(WINDOWS_11)),
+        when(step(0x05, "win_pe", image(WINDOWS_10)), var_exists()),
+    ]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(errors.len(), 5, "{errors:?}");
+}
+
+#[test]
+fn an_image_with_no_facts_fails_when_a_check_needs_its_kind() {
+    let document = readiness_sequence(json!({ "uefi": "off" }), &[WINDOWS_11, "unknown-image"]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(
+        errors,
+        [error(
+            0x05,
+            vec![3],
+            Rule::ReadinessUnknownImage {
+                image: "unknown-image".parse().expect("a valid image name"),
+            },
+        )]
+    );
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("the server has no facts for the image `unknown-image`"),
+        "{}",
+        errors[0]
+    );
+
+    // A step that sets every check needs no kind.
+    plan_ok(&readiness_sequence(every_check(), &["unknown-image"]));
 }

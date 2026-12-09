@@ -59,7 +59,7 @@
 											},
 											"uefi": "fail",
 											"tpm_2_0": "off",
-											"secure_boot": "warn"
+											"secure_boot": null
 										}
 									}
 								}

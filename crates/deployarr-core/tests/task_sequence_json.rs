@@ -3,9 +3,9 @@ use std::num::{NonZeroU8, NonZeroU32};
 
 use deployarr_core::action::{
     Action, AppSelection, BuiltinAction, CheckMode, DiskCheck, DiskSelector, EncryptionMethod,
-    ExitCodes, MemoryCheck, MissingUpdatePolicy, ProcessorCheck, ReadinessChecks, StepLimits,
-    SuspendRestarts, SuspendRestartsError, TpmFailure, UpdateExclusion, UpdateSource,
-    UpdateTimeouts, WsusUrl, WsusUrlError,
+    ExitCodes, MissingUpdatePolicy, ReadinessChecks, StepLimits, SuspendRestarts,
+    SuspendRestartsError, TpmFailure, UpdateExclusion, UpdateSource, UpdateTimeouts, WsusUrl,
+    WsusUrlError,
 };
 use deployarr_core::condition::{
     Comparison, Condition, EmptyNamespaceError, EmptyPathError, EmptyQueryError, FileVersion,
@@ -244,52 +244,102 @@ fn omitted_exit_codes_and_limits_take_the_documented_defaults() {
 }
 
 #[test]
-fn omitted_readiness_checks_are_the_windows_11_minimums() {
+fn omitted_readiness_checks_are_unset_and_serialize_as_null() {
     let action = only_step_action(sequence_with_action(json!({ "check_readiness": {} })));
 
     assert_eq!(
         action,
         BuiltinAction::CheckReadiness {
             checks: ReadinessChecks {
-                memory: MemoryCheck {
-                    min_mib: 4096,
-                    mode: CheckMode::Fail,
-                },
-                disk: DiskCheck {
-                    min_gb: 64,
-                    mode: CheckMode::Fail,
-                },
-                processor: ProcessorCheck {
-                    min_cores: 2,
-                    mode: CheckMode::Fail,
-                },
-                uefi: CheckMode::Fail,
-                tpm_2_0: CheckMode::Fail,
-                secure_boot: CheckMode::Warn,
+                memory: None,
+                disk: None,
+                processor: None,
+                uefi: None,
+                tpm_2_0: None,
+                secure_boot: None,
             },
         }
+    );
+    assert_eq!(
+        serde_json::to_value(&action).expect("an action serializes"),
+        json!({
+            "check_readiness": {
+                "checks": {
+                    "memory": null,
+                    "disk": null,
+                    "processor": null,
+                    "uefi": null,
+                    "tpm_2_0": null,
+                    "secure_boot": null,
+                },
+            },
+        })
     );
 }
 
 #[test]
-fn a_readiness_check_that_sets_one_field_keeps_the_other_defaults() {
-    let action = only_step_action(sequence_with_action(json!({
-        "check_readiness": { "checks": { "tpm_2_0": "off", "disk": { "mode": "warn" } } },
-    })));
+fn readiness_checks_set_and_unset_round_trip_unchanged() {
+    let checks = json!({
+        "memory": null,
+        "disk": { "min_gb": 20, "mode": "warn" },
+        "processor": null,
+        "uefi": "off",
+        "tpm_2_0": null,
+        "secure_boot": "fail",
+    });
+    let document = sequence_with_action(json!({ "check_readiness": { "checks": checks } }));
+    let sequence = parse(&document).expect("the document parses");
 
+    let action = only_step_action(document.clone());
     assert_eq!(
         action,
         BuiltinAction::CheckReadiness {
             checks: ReadinessChecks {
-                disk: DiskCheck {
-                    min_gb: 64,
+                disk: Some(DiskCheck {
+                    min_gb: 20,
                     mode: CheckMode::Warn,
-                },
-                tpm_2_0: CheckMode::Off,
+                }),
+                uefi: Some(CheckMode::Off),
+                secure_boot: Some(CheckMode::Fail),
                 ..ReadinessChecks::default()
             },
         }
     );
+    let written = serde_json::to_value(&sequence).expect("a task sequence serializes");
+    assert_eq!(
+        written.pointer("/root/children/0/step/action/check_readiness/checks"),
+        Some(&checks)
+    );
+    assert_eq!(parse(&written), Ok(sequence));
+}
+
+/// A set memory, disk, or processor check holds its minimum and its mode. The
+/// parser rejects one that leaves out either, at the path of the check.
+#[test]
+fn a_set_readiness_check_needs_its_minimum_and_its_mode() {
+    let cases = [
+        ("memory", json!({ "mode": "warn" }), "min_mib"),
+        ("memory", json!({ "min_mib": 2048 }), "mode"),
+        ("disk", json!({ "mode": "warn" }), "min_gb"),
+        ("disk", json!({ "min_gb": 20 }), "mode"),
+        ("processor", json!({ "mode": "fail" }), "min_cores"),
+        ("processor", json!({ "min_cores": 1 }), "mode"),
+    ];
+
+    for (check, value, field) in cases {
+        let document = sequence_with_action(json!({
+            "check_readiness": { "checks": { check: value } },
+        }));
+
+        let error = parse(&document).expect_err(&format!("{check} without {field} must not parse"));
+
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("check_readiness.checks.{check}"))
+                && message.contains(&format!("`{field}`")),
+            "{check} without {field}: {message}"
+        );
+    }
 }
 
 #[test]

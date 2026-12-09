@@ -1,13 +1,15 @@
 //! The rule pass. It checks the rules in [`Rule`] over the tree that the
 //! substitution pass builds, and builds the program's instructions.
 
-use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::lower::{DeferredStep, Expansion, Group, Node, Step};
-use super::{Found, NodePath, Rule, action_name, full_os_only, win_pe_full_os_condition};
-use crate::action::{ActionKind, BuiltinAction, RestartTarget};
+use super::{
+    Found, NodePath, Readiness, Rule, action_name, full_os_only, win_pe_full_os_condition,
+};
+use crate::action::{ActionKind, BuiltinAction, OsImageRef, ReadinessCheck, RestartTarget};
 use crate::program::{Instr, OnError, Pc};
 use crate::sequence::{NodeId, NodeMeta, RunIn};
 
@@ -15,14 +17,23 @@ use crate::sequence::{NodeId, NodeMeta, RunIn};
 /// program. It returns every rule that the tree breaks, in document order.
 ///
 /// A disabled node is still checked against every rule but the ones about
-/// program order, because it is still part of the sequence that is saved.
-pub(super) fn compile(root: &Group<'_>) -> (Vec<Instr>, Vec<Found<Rule>>) {
+/// program order and the readiness rules, because it is still part of the
+/// sequence that is saved.
+///
+/// When it finds nothing, each `CheckReadiness` step of the instructions sets
+/// every check.
+pub(super) fn compile(
+    root: &Group<'_>,
+    readiness: Readiness<'_>,
+) -> (Vec<Instr>, Vec<Found<Rule>>) {
     let mut compiler = Compiler {
         instrs: Vec::new(),
         found: Vec::new(),
         ids: BTreeMap::new(),
         path: Vec::new(),
         facts: Facts::default(),
+        images: Vec::new(),
+        readiness_steps: Vec::new(),
     };
     compiler.group(
         root,
@@ -30,6 +41,11 @@ pub(super) fn compile(root: &Group<'_>) -> (Vec<Instr>, Vec<Found<Rule>>) {
             on_failure: OnError::FailDeployment,
         },
     );
+    compiler.readiness(readiness);
+    // The readiness rules run after the tree, so their findings come last.
+    // A node's path sorts in document order, and the sort is stable, so the
+    // findings at one node keep their order.
+    compiler.found.sort_by(|a, b| a.path.cmp(&b.path));
     (compiler.instrs, compiler.found)
 }
 
@@ -41,6 +57,10 @@ struct Compiler {
     /// The child index at each level from the root down to the current node.
     path: Vec<usize>,
     facts: Facts,
+    /// The kept `ApplyOsImage` steps, and the image that each one names.
+    images: Vec<(At, OsImageRef)>,
+    /// The kept `CheckReadiness` steps, and the index of each one's `Exec`.
+    readiness_steps: Vec<(At, usize)>,
 }
 
 /// Whether the program keeps a node.
@@ -57,6 +77,7 @@ enum Place {
 /// Where a rule is reported: a node of the authored sequence and its path.
 /// For a step of an expansion, the node is the deferred step, and the path
 /// holds the child's index.
+#[derive(Clone)]
 struct At {
     node: NodeId,
     path: NodePath,
@@ -263,6 +284,13 @@ impl Compiler {
             return;
         }
         self.check_order(step, at);
+        match step.action {
+            BuiltinAction::ApplyOsImage { image } => self.images.push((at.clone(), image.clone())),
+            BuiltinAction::CheckReadiness { .. } => {
+                self.readiness_steps.push((at.clone(), self.instrs.len()));
+            }
+            _ => {}
+        }
         self.instrs.push(Instr::Exec {
             node: step.id,
             condition: meta.condition.clone(),
@@ -349,6 +377,74 @@ impl Compiler {
         }
         if let Some(condition) = meta.condition.as_ref().and_then(full_os_only) {
             self.fail(at, Rule::FullOsConditionBeforeInstalledOs { condition });
+        }
+    }
+
+    /// The readiness rules. They fill each unset check of the kept
+    /// `CheckReadiness` steps with the default for the kind of the kept
+    /// `ApplyOsImage` steps' images. See [`Readiness`].
+    fn readiness(&mut self, readiness: Readiness<'_>) {
+        let steps = core::mem::take(&mut self.readiness_steps);
+        let leaves_unset = |index: usize| match &self.instrs[index] {
+            Instr::Exec {
+                action: BuiltinAction::CheckReadiness { checks },
+                ..
+            } => ReadinessCheck::ALL
+                .iter()
+                .any(|check| !checks.is_set(*check)),
+            _ => false,
+        };
+        if !steps.iter().any(|(_, index)| leaves_unset(*index)) {
+            return;
+        }
+        let mut kinds = BTreeSet::new();
+        let mut unknown = Vec::new();
+        for (at, image) in &self.images {
+            match readiness.images.get(image) {
+                Some(facts) => {
+                    kinds.insert(facts.kind());
+                }
+                None => unknown.push((at.clone(), image.clone())),
+            }
+        }
+        if !unknown.is_empty() {
+            for (at, image) in unknown {
+                self.fail(&at, Rule::ReadinessUnknownImage { image });
+            }
+            return;
+        }
+        let kinds: Vec<_> = kinds.into_iter().collect();
+        let defaults: Vec<_> = kinds
+            .iter()
+            .map(|kind| readiness.readiness.of(*kind))
+            .collect();
+        for (at, index) in steps {
+            let Instr::Exec {
+                action: BuiltinAction::CheckReadiness { checks },
+                ..
+            } = &mut self.instrs[index]
+            else {
+                unreachable!("each recorded index holds a `CheckReadiness` step");
+            };
+            let mut broken = Vec::new();
+            for check in ReadinessCheck::ALL.iter().copied() {
+                if checks.is_set(check) {
+                    continue;
+                }
+                match defaults.split_first() {
+                    None => broken.push(Rule::ReadinessNoImage { check }),
+                    Some((first, rest)) if rest.iter().all(|other| first.same(other, check)) => {
+                        checks.fill(check, first);
+                    }
+                    Some(_) => broken.push(Rule::ReadinessKinds {
+                        check,
+                        kinds: kinds.clone(),
+                    }),
+                }
+            }
+            for rule in broken {
+                self.fail(&at, rule);
+            }
         }
     }
 
