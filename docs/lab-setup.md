@@ -389,6 +389,60 @@ To go back to 64 GiB, stop the VM, delete its disk image again, and start it wit
 
 To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
 
+## Turn on the uplink
+
+The lab bridge has no uplink by default. The uplink lets the VMs reach the internet through the lab host. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step uses it, because a failed Windows Update search fails that step. Run every other check and experiment with the uplink off.
+
+The uplink uses `nft`, which [step 1](#1-install-the-packages) installs with the `nftables` package.
+
+Turn on the uplink:
+
+```bash
+sudo env LAB_UPLINK=1 tools/lab/network.sh up
+```
+
+`sudo` resets the environment, so the variable goes after `sudo env`. With `LAB_UPLINK=1 sudo tools/lab/network.sh up`, the script never sees the variable and leaves the uplink off. With a value that is not `0`, `1`, or empty, `up` stops with `LAB_UPLINK must be 0 or 1.` before it changes anything. An empty value counts as `0`.
+
+With the variable, `up` builds the lab network as in [step 4](#4-start-the-lab-network), and then it does four more things:
+
+1. It saves `net.ipv4.ip_forward` and `net.ipv4.conf.all.accept_redirects` in `/run/deployarr-lab/uplink-sysctl.conf`, unless an earlier `up` saved them already. So a second `up` keeps the values that the host had before the first.
+2. It replaces the nftables table `ip deployarr_lab`, and deletes the table `ip deployarr_lab_isolate` from [step 4](#4-start-the-lab-network), in one transaction. So a second `up` adds no duplicate rule. The bridge is never without rules either. The isolation table cannot stay while the uplink is on, because a drop in any base chain on the forward hook ends the packet.
+3. It turns on `net.ipv4.ip_forward`. The kernel then sets `net.ipv4.conf.all.accept_redirects` to `0`.
+4. It starts dnsmasq again with DHCP option 6, unless dnsmasq already runs with it. The option names the DNS servers in `UPLINK_DNS` in `tools/lab/lab.conf`, which are `1.1.1.1` and `9.9.9.9`. The router option stays `10.41.0.1`.
+
+The output shows `dnsmasq options: option:router,10.41.0.1 option:dns-server,1.1.1.1,9.9.9.9`. It ends with a line that starts with `The uplink is on`, and then the table's rules with their counters. `sudo tools/lab/network.sh status` shows the same lines. So does the `network.txt` of a check that runs with the uplink on, as [step 5](#5-check-the-lab) says.
+
+With the uplink on:
+
+- A VM reaches whatever the lab host reaches through the interface of its IPv4 default route. That is the internet and also the host's own network. The host masquerades the traffic, so it leaves with the host's address.
+- The table forwards a packet from `br-lab` out of the uplink only when its source is in `10.41.0.0/24`, the lab's subnet. It drops a packet with any other source.
+- The table drops a packet from `br-lab` out of the uplink when connection tracking marks it invalid. NAT does not rewrite such a packet, so without the drop it would leave with its address in `10.41.0.0/24`.
+- Only replies come back in. The table drops every other packet that the host forwards into `br-lab`. So no connection that starts outside the lab host reaches a VM.
+- Programs on the lab host itself still reach the VMs, as they do with the uplink off.
+- The table never drops traffic between the ports of `br-lab`.
+- Forwarding is on for the whole host, because `net.ipv4.ip_forward` turns on `forwarding` for every interface. So the host also forwards IPv4 that comes in on its other interfaces, such as from a machine on its network that uses the host as a gateway. The lab's table leaves that traffic to the host's own firewall, unless it goes into `br-lab` or its source is in `10.41.0.0/24`.
+- The table drops a forwarded packet with a source in `10.41.0.0/24` that does not come in on `br-lab`. So a machine outside the bridge cannot use a VM's address through the uplink.
+- The uplink is IPv4 only. Its table is an `ip` table, and `up` changes no IPv6 setting.
+
+Turn on the uplink before you start a VM. A VM that already holds a lease gets the DNS server only from its next DHCP exchange, so restart it.
+
+To turn off the uplink and keep the lab network, run `up` without the variable:
+
+```bash
+sudo tools/lab/network.sh up
+```
+
+`up` without the variable and `down` both put back the two settings that the first `up` saved. Then, in one transaction, both delete the table `ip deployarr_lab` and add the table `ip deployarr_lab_isolate` from [step 4](#4-start-the-lab-network) again. `down` then deletes `ip deployarr_lab_isolate`, after it removes the bridge. `up` also restarts dnsmasq without option 6. It ends with a line that starts with `The uplink is off`, a line that starts with `The host forwards no IPv4`, and the rules of `ip deployarr_lab_isolate`.
+
+The uplink loads the kernel's connection tracking and NAT modules, such as `nf_conntrack`, `nf_nat`, `nft_ct`, and `nft_masq`. They stay loaded after the uplink is off, until the host restarts.
+
+A host firewall can drop the forwarded traffic, and the lab's table cannot override that drop. nftables runs every base chain on the forward hook, and a drop in any of them ends the packet. The section `OVERALL EVALUATION OF THE RULESET` in `man nft` of nftables 1.1.6 says so. These two settings drop the traffic:
+
+- ufw, when it is active. On Ubuntu 26.04, `/etc/default/ufw` sets `DEFAULT_FORWARD_POLICY="DROP"`. `sudo ufw status verbose` shows it as `deny (routed)` while forwarding is on, and as `disabled (routed)` while forwarding is off. Allow the lab's traffic with `sudo ufw route allow in on br-lab out on <interface>`. `<interface>` is the device that `ip -4 route show default` names. ufw's default rules already accept the replies.
+- Docker, when it turns on IP forwarding itself. It then sets the policy of the iptables `FORWARD` chain to `DROP`, as [Docker with iptables](https://docs.docker.com/engine/network/firewall-iptables/#docker-and-iptables-chains) says. Accept the lab's traffic out with `sudo iptables -I DOCKER-USER -i br-lab -o <interface> -j ACCEPT`. That is the rule in [Allow forwarding between host interfaces](https://docs.docker.com/engine/network/firewall-iptables/#allow-forwarding-between-host-interfaces), with `br-lab` as `src_if` and `<interface>` as `dst_if`. It accepts only the traffic out. To accept the replies too, add `sudo iptables -I DOCKER-USER -m state --state RELATED,ESTABLISHED -j ACCEPT`, the rule in [Restrict external connections to containers](https://docs.docker.com/engine/network/firewall-iptables/#restrict-external-connections-to-containers). It accepts every packet of a connection that another rule accepted already.
+
+To look for another firewall that drops forwarded traffic, look for a `hook forward` chain with `policy drop` in `sudo nft list ruleset`, or for `:FORWARD DROP` in `sudo iptables-save`.
+
 ## Install Windows 11 on the M1 VM
 
 The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) and the [M2 check](roadmap.md#m2-server-core) run in the `uefi` VM, with Windows 11 that a person installs with Windows Setup. [Test lab](roadmap.md#test-lab) says why it is the `uefi` VM. Nobody has run these steps in the lab yet. Each step marked "inferred, not run" waits for the lab run that #633 tracks.
@@ -473,60 +527,6 @@ LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
 ```
 
 `vm.sh` then keeps the disk image, the firmware variables, and the TPM state in `~/deployarr-lab-m1/uefi`, which the steps above do not touch unless they run with the same `LAB_DIR`. The VM keeps the `uefi` VM's MAC address, SMBIOS UUID, baseboard serial, and tap device. So it cannot run at the same time as the `uefi` VM, and a server sees the two as one PC (inferred).
-
-## Turn on the uplink
-
-The lab bridge has no uplink by default. The uplink lets the VMs reach the internet through the lab host. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step uses it, because a failed Windows Update search fails that step. Run every other check and experiment with the uplink off.
-
-The uplink uses `nft`, which [step 1](#1-install-the-packages) installs with the `nftables` package.
-
-Turn on the uplink:
-
-```bash
-sudo env LAB_UPLINK=1 tools/lab/network.sh up
-```
-
-`sudo` resets the environment, so the variable goes after `sudo env`. With `LAB_UPLINK=1 sudo tools/lab/network.sh up`, the script never sees the variable and leaves the uplink off. With a value that is not `0`, `1`, or empty, `up` stops with `LAB_UPLINK must be 0 or 1.` before it changes anything. An empty value counts as `0`.
-
-With the variable, `up` builds the lab network as in [step 4](#4-start-the-lab-network), and then it does four more things:
-
-1. It saves `net.ipv4.ip_forward` and `net.ipv4.conf.all.accept_redirects` in `/run/deployarr-lab/uplink-sysctl.conf`, unless an earlier `up` saved them already. So a second `up` keeps the values that the host had before the first.
-2. It replaces the nftables table `ip deployarr_lab`, and deletes the table `ip deployarr_lab_isolate` from [step 4](#4-start-the-lab-network), in one transaction. So a second `up` adds no duplicate rule. The bridge is never without rules either. The isolation table cannot stay while the uplink is on, because a drop in any base chain on the forward hook ends the packet.
-3. It turns on `net.ipv4.ip_forward`. The kernel then sets `net.ipv4.conf.all.accept_redirects` to `0`.
-4. It starts dnsmasq again with DHCP option 6, unless dnsmasq already runs with it. The option names the DNS servers in `UPLINK_DNS` in `tools/lab/lab.conf`, which are `1.1.1.1` and `9.9.9.9`. The router option stays `10.41.0.1`.
-
-The output shows `dnsmasq options: option:router,10.41.0.1 option:dns-server,1.1.1.1,9.9.9.9`. It ends with a line that starts with `The uplink is on`, and then the table's rules with their counters. `sudo tools/lab/network.sh status` shows the same lines. So does the `network.txt` of a check that runs with the uplink on, as [step 5](#5-check-the-lab) says.
-
-With the uplink on:
-
-- A VM reaches whatever the lab host reaches through the interface of its IPv4 default route. That is the internet and also the host's own network. The host masquerades the traffic, so it leaves with the host's address.
-- The table forwards a packet from `br-lab` out of the uplink only when its source is in `10.41.0.0/24`, the lab's subnet. It drops a packet with any other source.
-- The table drops a packet from `br-lab` out of the uplink when connection tracking marks it invalid. NAT does not rewrite such a packet, so without the drop it would leave with its address in `10.41.0.0/24`.
-- Only replies come back in. The table drops every other packet that the host forwards into `br-lab`. So no connection that starts outside the lab host reaches a VM.
-- Programs on the lab host itself still reach the VMs, as they do with the uplink off.
-- The table never drops traffic between the ports of `br-lab`.
-- Forwarding is on for the whole host, because `net.ipv4.ip_forward` turns on `forwarding` for every interface. So the host also forwards IPv4 that comes in on its other interfaces, such as from a machine on its network that uses the host as a gateway. The lab's table leaves that traffic to the host's own firewall, unless it goes into `br-lab` or its source is in `10.41.0.0/24`.
-- The table drops a forwarded packet with a source in `10.41.0.0/24` that does not come in on `br-lab`. So a machine outside the bridge cannot use a VM's address through the uplink.
-- The uplink is IPv4 only. Its table is an `ip` table, and `up` changes no IPv6 setting.
-
-Turn on the uplink before you start a VM. A VM that already holds a lease gets the DNS server only from its next DHCP exchange, so restart it.
-
-To turn off the uplink and keep the lab network, run `up` without the variable:
-
-```bash
-sudo tools/lab/network.sh up
-```
-
-`up` without the variable and `down` both put back the two settings that the first `up` saved. Then, in one transaction, both delete the table `ip deployarr_lab` and add the table `ip deployarr_lab_isolate` from [step 4](#4-start-the-lab-network) again. `down` then deletes `ip deployarr_lab_isolate`, after it removes the bridge. `up` also restarts dnsmasq without option 6. It ends with a line that starts with `The uplink is off`, a line that starts with `The host forwards no IPv4`, and the rules of `ip deployarr_lab_isolate`.
-
-The uplink loads the kernel's connection tracking and NAT modules, such as `nf_conntrack`, `nf_nat`, `nft_ct`, and `nft_masq`. They stay loaded after the uplink is off, until the host restarts.
-
-A host firewall can drop the forwarded traffic, and the lab's table cannot override that drop. nftables runs every base chain on the forward hook, and a drop in any of them ends the packet. The section `OVERALL EVALUATION OF THE RULESET` in `man nft` of nftables 1.1.6 says so. These two settings drop the traffic:
-
-- ufw, when it is active. On Ubuntu 26.04, `/etc/default/ufw` sets `DEFAULT_FORWARD_POLICY="DROP"`. `sudo ufw status verbose` shows it as `deny (routed)` while forwarding is on, and as `disabled (routed)` while forwarding is off. Allow the lab's traffic with `sudo ufw route allow in on br-lab out on <interface>`. `<interface>` is the device that `ip -4 route show default` names. ufw's default rules already accept the replies.
-- Docker, when it turns on IP forwarding itself. It then sets the policy of the iptables `FORWARD` chain to `DROP`, as [Docker with iptables](https://docs.docker.com/engine/network/firewall-iptables/#docker-and-iptables-chains) says. Accept the lab's traffic out with `sudo iptables -I DOCKER-USER -i br-lab -o <interface> -j ACCEPT`. That is the rule in [Allow forwarding between host interfaces](https://docs.docker.com/engine/network/firewall-iptables/#allow-forwarding-between-host-interfaces), with `br-lab` as `src_if` and `<interface>` as `dst_if`. It accepts only the traffic out. To accept the replies too, add `sudo iptables -I DOCKER-USER -m state --state RELATED,ESTABLISHED -j ACCEPT`, the rule in [Restrict external connections to containers](https://docs.docker.com/engine/network/firewall-iptables/#restrict-external-connections-to-containers). It accepts every packet of a connection that another rule accepted already.
-
-To look for another firewall that drops forwarded traffic, look for a `hook forward` chain with `policy drop` in `sudo nft list ruleset`, or for `:FORWARD DROP` in `sudo iptables-save`.
 
 ## Troubleshooting
 
