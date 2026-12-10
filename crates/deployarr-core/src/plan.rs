@@ -35,7 +35,7 @@ use crate::addon::{AddOnRef, AddOnStep};
 use crate::catalog::Catalog;
 use crate::condition::Condition;
 use crate::form::{UNREADABLE_CONFIG, ValueError, config_error, no_config_schema};
-use crate::image::{ImageKind, Images};
+use crate::image::{ImageKind, Images, InstallationType};
 use crate::join::{JoinStage, stage_name};
 use crate::program::Program;
 use crate::sequence::{AuthoredSequence, Group, Node, NodeId, NodeMeta, RunIn, Step};
@@ -137,7 +137,8 @@ pub type Expansions = BTreeMap<NodeId, Vec<Step<Action>>>;
 /// `images` holds the facts of the images that the `ApplyOsImage` steps name,
 /// and `readiness` the readiness check defaults of each image kind from
 /// server config. [`Rule::ReadinessKinds`], [`Rule::ReadinessNoImage`], and
-/// [`Rule::ReadinessUnknownImage`] read them.
+/// [`Rule::ReadinessUnknownImage`] read them, and [`Rule::ServerBitLocker`]
+/// reads `images`.
 pub fn validate(
     sequence: &AuthoredSequence,
     catalog: &Catalog,
@@ -145,7 +146,7 @@ pub fn validate(
     readiness: &ReadinessDefaults,
 ) -> Vec<SaveIssue> {
     let (tree, mut found) = lower::lower(sequence, &mut lower::Saving { catalog });
-    let (_, rules) = compile::compile(&tree, Readiness { images, readiness });
+    let (_, rules) = compile::compile(&tree, ImageInputs { images, readiness });
     found.extend(rules.into_iter().map(Found::from_rule));
     // Both lists are in document order, and a node's path sorts in document
     // order. The sort is stable, so the findings at one node keep their order.
@@ -194,7 +195,7 @@ pub fn plan(
             unused_expansions,
         });
     }
-    let (instrs, rules) = compile::compile(&tree, Readiness { images, readiness });
+    let (instrs, rules) = compile::compile(&tree, ImageInputs { images, readiness });
     if !rules.is_empty() {
         return Err(PlanErrors {
             issues: rules
@@ -210,15 +211,18 @@ pub fn plan(
     ))
 }
 
-/// The inputs of the readiness rules: the facts of the images that the
-/// `ApplyOsImage` steps name, and the readiness check defaults of each image
-/// kind.
+/// The inputs of the readiness rules and of [`Rule::ServerBitLocker`]: the
+/// facts of the images that the `ApplyOsImage` steps name, and the readiness
+/// check defaults of each image kind.
 ///
-/// The rules read the `ApplyOsImage` and `CheckReadiness` steps that the
-/// program keeps. Conditions pick an `ApplyOsImage` step only at run time, so
-/// every kept one counts, wherever it is. A disabled step never runs, so it
-/// does not count. An add-on may return neither action, so [`validate`] sees
-/// the same steps as [`plan`].
+/// The readiness rules read the `ApplyOsImage` and `CheckReadiness` steps
+/// that the program keeps. Conditions pick an `ApplyOsImage` step only at run
+/// time, so every kept one counts, wherever it is. A disabled step never runs,
+/// so it does not count. An add-on may return neither action, so [`validate`]
+/// sees the same steps as [`plan`]. [`Rule::ServerBitLocker`] reads the
+/// `ApplyOsImage` and `EnableBitLocker` steps that the program keeps the same
+/// way, and an add-on may not return `EnableBitLocker` either. See
+/// [`crate::image::ServerImage`].
 ///
 /// When a kept `CheckReadiness` step leaves a check unset:
 ///
@@ -231,7 +235,7 @@ pub fn plan(
 /// - Each kept `ApplyOsImage` step whose image has no facts fails
 ///   [`Rule::ReadinessUnknownImage`], because its kind is unknown.
 #[derive(Debug, Clone, Copy)]
-struct Readiness<'a> {
+struct ImageInputs<'a> {
     images: &'a Images,
     readiness: &'a ReadinessDefaults,
 }
@@ -400,6 +404,16 @@ pub enum Rule {
     /// `CheckReadiness` step leaves a check unset, so the check needs the
     /// image's kind. The program drops disabled nodes, so they do not count.
     ReadinessUnknownImage { image: OsImageRef },
+    /// The step is an `EnableBitLocker`, and the sequence counts as Server:
+    /// an `ApplyOsImage` step names `image`, whose installation type is
+    /// `installation_type`, `Server` or `Server Core`. `image` is the first
+    /// such image in document order. See [`crate::image::ServerImage`]. An
+    /// image with no facts does not count. The program drops disabled nodes,
+    /// so they do not count.
+    ServerBitLocker {
+        image: OsImageRef,
+        installation_type: InstallationType,
+    },
 }
 
 impl fmt::Display for Rule {
@@ -477,6 +491,13 @@ impl fmt::Display for Rule {
             Self::ReadinessUnknownImage { image } => write!(
                 f,
                 "the server has no facts for the image `{image}`, so a `check_readiness` step that leaves a check unset cannot take the default for its kind"
+            ),
+            Self::ServerBitLocker {
+                image,
+                installation_type,
+            } => write!(
+                f,
+                "an `apply_os_image` step names the image `{image}`, whose installation type is `{installation_type}`, and a sequence for a Server image cannot hold an enabled `enable_bitlocker` step"
             ),
         }
     }

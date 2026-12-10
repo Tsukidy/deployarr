@@ -7,9 +7,10 @@ use alloc::vec::Vec;
 
 use super::lower::{DeferredStep, Expansion, Group, Node, Step};
 use super::{
-    Found, NodePath, Readiness, Rule, action_name, full_os_only, win_pe_full_os_condition,
+    Found, ImageInputs, NodePath, Rule, action_name, full_os_only, win_pe_full_os_condition,
 };
 use crate::action::{ActionKind, BuiltinAction, OsImageRef, ReadinessCheck, RestartTarget};
+use crate::image::{Images, ServerImage};
 use crate::program::{Instr, OnError, Pc};
 use crate::sequence::{NodeId, NodeMeta, RunIn};
 
@@ -17,15 +18,12 @@ use crate::sequence::{NodeId, NodeMeta, RunIn};
 /// program. It returns every rule that the tree breaks, in document order.
 ///
 /// A disabled node is still checked against every rule but the ones about
-/// program order and the readiness rules, because it is still part of the
-/// sequence that is saved.
+/// program order, the readiness rules, and the Server rule for
+/// `EnableBitLocker`, because it is still part of the sequence that is saved.
 ///
 /// When it finds nothing, each `CheckReadiness` step of the instructions sets
 /// every check.
-pub(super) fn compile(
-    root: &Group<'_>,
-    readiness: Readiness<'_>,
-) -> (Vec<Instr>, Vec<Found<Rule>>) {
+pub(super) fn compile(root: &Group<'_>, inputs: ImageInputs<'_>) -> (Vec<Instr>, Vec<Found<Rule>>) {
     let mut compiler = Compiler {
         instrs: Vec::new(),
         found: Vec::new(),
@@ -34,6 +32,7 @@ pub(super) fn compile(
         facts: Facts::default(),
         images: Vec::new(),
         readiness_steps: Vec::new(),
+        bitlocker_steps: Vec::new(),
     };
     compiler.group(
         root,
@@ -41,9 +40,10 @@ pub(super) fn compile(
             on_failure: OnError::FailDeployment,
         },
     );
-    compiler.readiness(readiness);
-    // The readiness rules run after the tree, so their findings come last.
-    // A node's path sorts in document order, and the sort is stable, so the
+    compiler.server_bitlocker(inputs.images);
+    compiler.readiness(inputs);
+    // The image rules run after the tree, so their findings come last. A
+    // node's path sorts in document order, and the sort is stable, so the
     // findings at one node keep their order.
     compiler.found.sort_by(|a, b| a.path.cmp(&b.path));
     (compiler.instrs, compiler.found)
@@ -61,6 +61,8 @@ struct Compiler {
     images: Vec<(At, OsImageRef)>,
     /// The kept `CheckReadiness` steps, and the index of each one's `Exec`.
     readiness_steps: Vec<(At, usize)>,
+    /// The kept `EnableBitLocker` steps.
+    bitlocker_steps: Vec<At>,
 }
 
 /// Whether the program keeps a node.
@@ -289,6 +291,7 @@ impl Compiler {
             BuiltinAction::CheckReadiness { .. } => {
                 self.readiness_steps.push((at.clone(), self.instrs.len()));
             }
+            BuiltinAction::EnableBitLocker { .. } => self.bitlocker_steps.push(at.clone()),
             _ => {}
         }
         self.instrs.push(Instr::Exec {
@@ -380,10 +383,33 @@ impl Compiler {
         }
     }
 
+    /// The Server rule for `EnableBitLocker`. When the kept `ApplyOsImage`
+    /// steps make the sequence count as Server, each kept `EnableBitLocker`
+    /// step fails. See [`ImageInputs`].
+    fn server_bitlocker(&mut self, images: &Images) {
+        let steps = core::mem::take(&mut self.bitlocker_steps);
+        if steps.is_empty() {
+            return;
+        }
+        let Some(server) = ServerImage::find(self.images.iter().map(|(_, image)| image), images)
+        else {
+            return;
+        };
+        for at in steps {
+            self.fail(
+                &at,
+                Rule::ServerBitLocker {
+                    image: server.image.clone(),
+                    installation_type: server.installation_type,
+                },
+            );
+        }
+    }
+
     /// The readiness rules. They fill each unset check of the kept
     /// `CheckReadiness` steps with the default for the kind of the kept
-    /// `ApplyOsImage` steps' images. See [`Readiness`].
-    fn readiness(&mut self, readiness: Readiness<'_>) {
+    /// `ApplyOsImage` steps' images. See [`ImageInputs`].
+    fn readiness(&mut self, readiness: ImageInputs<'_>) {
         let steps = core::mem::take(&mut self.readiness_steps);
         let leaves_unset = |index: usize| match &self.instrs[index] {
             Instr::Exec {

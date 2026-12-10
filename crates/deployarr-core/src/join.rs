@@ -9,15 +9,20 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::action::{EmptyIdError, check_not_empty};
+use crate::action::{EmptyIdError, OsImageRef, check_not_empty};
 use crate::addon::AddOnRef;
 use crate::catalog::Catalog;
 use crate::form::{
     ConfigProblem, UNREADABLE_CONFIG, ValueError, check_config, config_error, no_config_schema,
 };
+use crate::image::{Images, InstallationType, ServerImage};
 use crate::plan::Severity;
-use crate::sequence::RunIn;
+use crate::sequence::{AuthoredSequence, RunIn};
+use crate::template::Template;
 use crate::validated_string::validated_string;
+
+/// The variable that names the join profile a deployment uses.
+pub const JOIN_PROFILE_VAR: &str = "JoinProfile";
 
 /// The stage of a deployment that an `ApplyJoinProfile` join slot marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -211,6 +216,86 @@ impl fmt::Display for JoinProfileIssue {
         }
     }
 }
+
+/// The default that the sequence gives the `JoinProfile` variable, which
+/// names a join profile that the server holds. Variable names ignore case.
+/// When a sequence is saved, the server looks that profile up and checks it
+/// with [`check_join_profile_images`].
+pub fn join_profile_default(sequence: &AuthoredSequence) -> Option<&Template> {
+    sequence
+        .default_vars
+        .as_slice()
+        .iter()
+        .find(|default| default.name.as_str().eq_ignore_ascii_case(JOIN_PROFILE_VAR))
+        .map(|default| &default.value)
+}
+
+/// Checks a join profile against the images that a sequence names, and fails
+/// when the image does not allow the profile. Pure. `name` is the profile's
+/// name on the server, which the error names.
+///
+/// A sequence that counts as Server, by [`ServerImage::of`], may use only
+/// `Workgroup` and `Domain` profiles, so a profile of an add-on's join kind
+/// fails. The server runs the check at three points: when a task sequence is
+/// saved, with the profile that its [`join_profile_default`] names, when a
+/// pre-staged record is saved, with the record's profile, and after lookup,
+/// before the disk changes, with the profile that the deployment uses.
+pub fn check_join_profile_images(
+    sequence: &AuthoredSequence,
+    images: &Images,
+    name: &str,
+    profile: &JoinProfile,
+) -> Result<(), JoinImageError> {
+    let JoinProfile::AddOn { kind, .. } = profile else {
+        return Ok(());
+    };
+    match ServerImage::of(sequence, images) {
+        None => Ok(()),
+        Some(ServerImage {
+            image,
+            installation_type,
+        }) => Err(JoinImageError::ServerAddOnJoin {
+            image,
+            installation_type,
+            profile: name.into(),
+            kind: kind.clone(),
+        }),
+    }
+}
+
+/// Why [`check_join_profile_images`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinImageError {
+    /// The sequence counts as Server, because an `ApplyOsImage` step names
+    /// `image`, whose installation type is `installation_type`. The profile
+    /// named `profile` has the add-on join kind `kind`, and a Server image may
+    /// use only `Workgroup` and `Domain` profiles.
+    ServerAddOnJoin {
+        image: OsImageRef,
+        installation_type: InstallationType,
+        profile: String,
+        kind: AddOnRef,
+    },
+}
+
+impl fmt::Display for JoinImageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ServerAddOnJoin {
+                image,
+                installation_type,
+                profile,
+                kind,
+            } => write!(
+                f,
+                "an `apply_os_image` step names the image `{image}`, whose installation type is `{installation_type}`, and a Server image can use only `workgroup` and `domain` join profiles, not the profile {profile:?} of the join kind `{}` of `{}`",
+                kind.kind, kind.addon
+            ),
+        }
+    }
+}
+
+impl core::error::Error for JoinImageError {}
 
 #[cfg(test)]
 mod tests {
