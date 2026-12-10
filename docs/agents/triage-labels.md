@@ -33,7 +33,7 @@ These labels belong to this repository. The upstream skills do not know them, ex
 
 | Label | Meaning |
 | --- | --- |
-| `epic` | A roadmap milestone. Each milestone has one, and its sub-issues are the milestone's tickets. An epic carries no category or state label. |
+| `epic` | A roadmap milestone. Each milestone has one, and its sub-issues are the milestone's tickets. An epic carries no category or state label. Its body links its milestone's section in `docs/roadmap.md` and holds no copy of the milestone's blocks or paragraphs, so a change to the roadmap needs no edit to the epic. |
 | `area:*` | The part of deployarr an issue touches. An issue can carry several, or none. |
 | `bookkeeping` | Upkeep of the docs and agent guides, kept apart from milestone work. The owner uses it to point an agent at this work. It goes with a category and a state, like `area:*`. |
 | `lab` | Work that needs the VM lab, which only a session on the lab host can reach. It goes with a category and a state, like `area:*`. The lab host's session has `lab` in its prompt and takes only these tickets. Every other session skips them. See [Frontier](issue-tracker.md#frontier). |
