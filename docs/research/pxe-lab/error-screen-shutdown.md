@@ -27,9 +27,12 @@ The plan read where the lab's 2023-signed `bootmgfw.efi`, SHA-256 `25d8869e...d1
 | Address | In function | What the code does (inferred) |
 | --- | --- | --- |
 | `0x10046309` to `0x1004631b` | `BmDisplayDumpError` (`0x100461a4`) | After `BmpDisplayDumpErrorStandard`, calls `BlGetApplicationEntry` and reads boolean `0x16000074` from that entry's options with `BlGetBootOptionBoolean`. The application entry is the boot manager's own, `{bootmgr}` |
-| `0x1004632b` to `0x10046347` | `BmDisplayDumpError` | With the element true, it turns the timer off. Otherwise it takes a start time from `BlTimeGetRelativeTimeEx` |
+| `0x1004632b` to `0x10046347` | `BmDisplayDumpError` | With the element true and `[r12]` not equal to `ebx` (`0x1004632f`), it turns the timer off. Otherwise, including with the element true and `[r12]` equal to `ebx`, it takes a start time from `BlTimeGetRelativeTimeEx` |
 | `0x1004649d` to `0x100464a8` | `BmDisplayDumpError` | In its input loop, compares the time since the start with `0x3c`, 60 seconds, and goes on waiting while it is not above that |
-| `0x100464ae` to `0x10046550` | `BmDisplayDumpError` | Logs the UTF-16 string "Menu timeout: Resetting device." and calls `BlFwShutdown` (`0x10046550`) or `BlFwReboot` (`0x1004654a`), chosen by a compare at `0x100464bf` that the plan did not read |
+| `0x100464ae` to `0x10046550` | `BmDisplayDumpError` | Logs the UTF-16 string "Menu timeout: Resetting device." and calls `BlFwShutdown` (`0x10046550`) or `BlFwReboot` (`0x1004654a`), chosen by the same `[r12]` and `ebx` compare at `0x100464bf`: `BlFwShutdown` when they differ. What `[r12]` and `ebx` hold is not read |
+| `0x1004634a`, `0x1004650e` to `0x10046545` | `BmDisplayDumpError` | When `r15` is 2 (`0x1004634a`), it jumps to `0x1004650e`. There, with the timer on, it stalls in a loop until more than `0x1e`, 30 seconds, have passed (`0x10046540`), then jumps to the same end at `0x100464ae`. With the timer off, it returns. What `r15` holds is not read, and no run is known to have taken this path |
+
+Read together, the element appears to stop the timer only when the timeout would end in `BlFwShutdown`, because `0x1004632f` and `0x100464bf` compare the same `[r12]` and `ebx`. On the `BlFwReboot` branch the timer runs even with the element set (inferred). The runs took the `BlFwShutdown` branch: without the element they ended in a guest shutdown, not a reset.
 
 The file has five more `mov edx,0x16000074` sites, each before `BlGetBootOptionBoolean`, in the BitLocker recovery screens, such as `FvepDisplayDefault` (`0x1004b9c8`). No run reached them. The runs bear out the reading: no power-off with the element, and a guest shutdown, not a reset, without it.
 
@@ -44,7 +47,7 @@ The file has five more `mov edx,0x16000074` sites, each before `BlGetBootOptionB
 
 The script did this:
 
-1. It copied #346's command file `runs/346/stores/uefi-missing-sdi.bcd.hivexsh`, 126 bytes, and checked its SHA-256, `2b00939e...9f1b0`, against [The command files](other-boot-fonts.md#the-command-files). It ran the file with `hivexsh -w` on a copy of the source store. The result equals #346's store byte for byte (`build.txt`, `SAME-AS-346-MISSING-SDI`).
+1. It copied #346's command file `runs/346/stores/uefi-missing-sdi.bcd.hivexsh`, 126 bytes, and checked its SHA-256, `2b00939e...1f39b0`, against [The command files](other-boot-fonts.md#the-command-files). It ran the file with `hivexsh -w` on a copy of the source store. The result equals #346's store byte for byte (`build.txt`, `SAME-AS-346-MISSING-SDI`).
 2. It wrote the element's commands to `uefi-shutdown-disabled.element.hivexsh`, 111 bytes. They write the boolean as one byte, `hex:3:01`, the way #346's `menu` command file writes `26000020`.
 3. It joined the two into `uefi-shutdown-disabled.bcd.hivexsh`, 237 bytes: the `missing-sdi` commands without their closing `commit` and `exit`, then the element's commands, then `commit` and `exit`. It ran that file with `hivexsh -w` on a fresh copy of the source store, in one session, as #346 built each variant.
 
@@ -77,7 +80,7 @@ The checks, from `stores/`:
 - A dump of every object's description and every element of the new store, diffed against #346's store, shows exactly one added line, `{9dea862c-5cdd-4e70-acc1-f32b344d4795} 16000074 "Element"=hex(3):01` (`diff/uefi-shutdown-disabled.bcd.vs-346-missing-sdi.dump.diff`).
 - In both stores, `{bootmgr}` has `23000003` naming the loader `{7b0e1d6a-5c11-4f3e-9a52-2d3f6a8c0e01}`, the timeout `25000004` of 30, and `1200004a` set to `\boot\fonts`, and has no `26000020` or `16000020`. `{ramdiskoptions}` `32000004` is `\boot\missing.sdi` (`diff/*.elements.txt`). Only the new store has `16000074`.
 - `regf_check.py` reads each store as `sig=ok`, both sequence numbers 36, version 1.3, hive bins 12288 bytes, and a correct header checksum, `verdict=CLEAN` (`regf.txt`).
-- A second build of the new store, in a scratch folder, gave the same SHA-256.
+- A second build of the new store from the same source and command file, in a scratch folder, gave the same SHA-256, `65e116ff...e581`, and equals the built store byte for byte (`rebuild.txt`, `SAME-AS-BUILD`).
 
 ## Setup
 
@@ -141,7 +144,7 @@ Each run made the 29 requests of run 7, in the same order and with the same opti
 | QMP socket closed (the reader's `EOF`) | 07:12:00.530 | 60.304 s |
 | Run script sees QEMU gone, `vm-ended-early` | 07:12:00.892 | 60.666 s |
 
-- Frame `0008` shows the error screen while the boot manager draws it. It has the title bar, the `Windows failed to start` text, the three steps, and `Status: 0xc000000f`, but `Info:` has no text after it and the footer is missing (`derived-page/frames-read.txt`). Frame `0009`, 0.049 s later, is the complete screen. So the screen took less than 0.049 s to draw, and the time to the `SHUTDOWN` event is 60.302 s from the first frame and 60.253 s from the first complete frame. `early_end.py` measures from the first frame of the last segment of frames with one set of text bands, which is `0009`.
+- Frame `0008` shows the error screen while the boot manager draws it. It has the title bar, the `Windows failed to start` text, the three steps, and `Status: 0xc000000f`, but `Info:` has no text after it and the footer is missing (`derived-page/frames-read.txt`). Frame `0009`, 0.049 s later, is the complete screen. So the screen finished drawing by frame `0009`, 0.049 s after frame `0008`, less than about 0.092 s after the `missing.sdi` request (07:11:00.191 to the end of frame `0009`'s screendump at 07:11:00.283, `shots/shots.tsv` row 9). The time to the `SHUTDOWN` event is 60.302 s from the first frame and 60.253 s from the first complete frame. `early_end.py` measures from the first frame of the last segment of frames with one set of text bands, which is `0009`.
 - From the earliest time the screen can have appeared, the request at 07:11:00.191, the event came 60.337 s later.
 - `qemu_exit=0`, no `terminating on signal` line in `vm.out`, and the QMP log holds only `RTC_CHANGE` and the one `SHUTDOWN` event.
 
@@ -280,21 +283,21 @@ python3 -I ~/deployarr-lab/runs/569/tools/qmp_events.py ~/deployarr-lab/runs/569
 
 - That run 7 ended by the same timer is inferred. Run 7 had the same store, root files, boot manager, VM, requests, error frame, and timing to within 0.04 s as the two runs without the element ([How run 7 compares](#how-run-7-compares)). It recorded no QMP event, so its own power-off is still not observed directly.
 - That the boot manager reads `16000074` from its own entry, `{bootmgr}`, and that the timer counts more than 60 seconds from a start time it takes after it draws the screen, are inferred from the code ([The element](#the-element)). The runs show the element working in `{bootmgr}`. They do not show whether it works in another object.
-- What chooses between `BlFwShutdown` and `BlFwReboot` is not known. The runs ended by a guest shutdown, which fits the `BlFwShutdown` call (inferred). That this call reaches QEMU as the ACPI power-off that QEMU reports as `guest-shutdown` is inferred from the event.
+- What chooses between `BlFwShutdown` and `BlFwReboot` is not known. The same `[r12]` and `ebx` compare (`0x1004632f`, `0x100464bf`) appears to decide both that choice and whether the element turns the timer off. So the element appears to work only where the timeout would end in `BlFwShutdown`, and on the `BlFwReboot` branch the timer would run even with the element set (inferred from the code, not run). A 30-second wait on a path that `r15` chooses (`0x1004634a`, `0x1004650e`) is also not run. The runs ended by a guest shutdown, which fits the `BlFwShutdown` call (inferred). That this call reaches QEMU as the ACPI power-off that QEMU reports as `guest-shutdown` is inferred from the event.
 - The timer starts after the screen is drawn (inferred from the code). The runs measure from the first frame, about 60.3 to 60.4 s to the power-off, which fits a count that ends after 60 whole seconds.
 - The element did not change the screen's pixels. That it also turns off the F8 menu, as Microsoft's text says, is not tested. No run pressed a key.
 
 ## Not covered
 
-- The `bios` VM and the 2011-signed `bootmgr.exe`. Microsoft's text names UEFI systems only. #346's run 8, the same store on `bios`, was stopped by its run script about 61 s after its `missing.sdi` request ([Run 7 outcome](other-boot-fonts.md#run-7-outcome)), so no run shows whether `bootmgr.exe` has the timer.
+- The `bios` VM and the 2011-signed `bootmgr.exe`. Microsoft's text names UEFI systems only. #346's run 8, the same store on `bios`, was stopped by its run script about 61 s after its `missing.sdi` request ([Run 8](other-boot-fonts.md#run-8-missing-sdi)), so no run shows whether `bootmgr.exe` has the timer.
 - The F8 menu, and any screen behind `ENTER=OS Selection` or `ESC=UEFI Firmware Settings`. No run sent a key.
 - Other boot errors than a missing `boot.sdi`, the BitLocker recovery screens, the 2011-signed `bootmgfw.efi`, the two-stage chain, and physical PCs, whose firmware may turn the same call into a power-off in another way.
 - The `BlFwReboot` branch. No run reset.
 
 ## What changes in deployarr
 
-- On a UEFI PC, the error screen of the 2023-signed `bootmgfw.efi` powers the PC off about 60 s after it shows, unless `{bootmgr}` sets `16000074` to true. With the element, the screen stays until someone acts. The templates set no such element today (`tools/bcd/New-BcdStores.ps1:72` to `98`), so a deployarr PC that hits a boot error before WinPE powers itself off after a minute.
-- deployarr has a technician at the PC, who types the product key in WinPE. The error screen shows the status code and the reason, such as `Status: 0xc000000f`, and a PC that powered off shows nothing. So the UEFI template could set `16000074` to true, to keep the screen for the technician. The cost is a PC that stays on at the error screen when nobody is there, and an F8 menu that Microsoft's text says the element turns off (not tested). The server's TFTP log records the failed request either way, as the prototype's log did.
+- In the lab, the error screen of the 2023-signed `bootmgfw.efi` for a missing `boot.sdi` powered the `uefi2023` VM off about 60 s after it showed. With `16000074` set to true in `{bootmgr}`, the screen showed for the full 180 s until the run script stopped the VM. That the screen stays with the element until someone acts is inferred from Microsoft's text and the code reading. The runs show it only on the branch that ends in shutdown, and the code suggests that it does not hold where the boot manager would reboot ([The element](#the-element), inferred). That the timer also ends other boot errors and physical UEFI PCs, by a power-off or by a reset, is inferred too ([What is inferred](#what-is-inferred), [Not covered](#not-covered)). The templates set no such element today (`tools/bcd/New-BcdStores.ps1:72` to `98`). So a deployarr PC that hits a boot error before WinPE is expected to power off or reset after about a minute (inferred).
+- deployarr has a technician at the PC, who types the product key in WinPE. The error screen shows the status code and the reason, such as `Status: 0xc000000f`, and a PC that powered off shows nothing. So the UEFI template could set `16000074` to true, to keep the screen for the technician, where the boot manager would otherwise shut down (inferred, as above). The cost is a PC that stays on at the error screen when nobody is there, and an F8 menu that Microsoft's text says the element turns off (not tested). The server's TFTP log records the failed request either way, as the prototype's log did.
 - The element is a boolean `{bootmgr}` element, stored as one byte, `hex(3):01` ([The store variants](#the-store-variants)). The template script writes the stores with `bcdedit`. Which `bcdedit` name sets `16000074` is not on Microsoft's page, so the script would need a way to write the element by its number (inferred to be possible, not tested).
 - The BIOS template is not covered. No run shows whether `bootmgr.exe` has the same timer, so a choice for the BIOS template needs a run on the `bios` VM first.
-- [BCD](../../architecture.md#bcd) lists the `{bootmgr}` elements of the templates. A separate pull request can record the choice there: set `16000074` in the UEFI template, or leave it out and say that an error before WinPE powers a UEFI PC off after about a minute.
+- [BCD](../../architecture.md#bcd) lists the `{bootmgr}` elements of the templates. A separate pull request can record the choice there: set `16000074` in the UEFI template, or leave it out and say that an error before WinPE powers off or resets a UEFI PC after about a minute.
