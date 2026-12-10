@@ -418,7 +418,7 @@ tools/lab/experiment.sh copy ~/deployarr-lab/runs/570/experiment.conf uefi2023-s
 
 `derive` writes the reduced capture, its DHCP decode, and the selected screendumps to `<run_folder>/commit/`. It fails when a file's SHA-256 is in `~/deployarr-lab/tftp/manifest.txt` or in the root. `copy` copies them only after `derive` passed, and checks the capture again in the worktree.
 
-The run's folder holds these files:
+The run's folder holds these files. The harness writes the full capture there as `capture.pcapng`, not in `~/deployarr-lab/captures/`, so every file of a run stays in its own folder. The committed copy keeps the name `<name>-<run>.pcapng`. Captures from runs made by hand or before the harness stay in `~/deployarr-lab/captures/`.
 
 | File | What it holds |
 | --- | --- |
