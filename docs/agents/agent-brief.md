@@ -98,4 +98,4 @@ Read first:
 
 Under "Read first", link each doc to the heading of the section the agent needs, such as `docs/architecture.md#agent`, not to the whole file. Link a doc's title heading only when the agent needs all of it. Write each link as a full URL on `main`, as the layout shows. The agent passes the link to `python3 tools/doc_section.py` as written to read that section.
 
-Write `None (can start immediately).` under `## Blocked by` when nothing blocks the ticket. Leave out `## Out of scope` when there is nothing to say. The [Issue tracker](issue-tracker.md#blocking) page explains how the blockers become native links.
+Write `None (can start immediately).` under `## Blocked by` when nothing blocks the ticket. Otherwise each line under it is a bare `- #<number>` for an issue, with no other text. A note about a blocker, such as the pull request that closed it, goes in the body above the section. Leave out `## Out of scope` when there is nothing to say. The [Issue tracker](issue-tracker.md#blocking) page explains how the blockers become native links.
