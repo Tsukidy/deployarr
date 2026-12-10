@@ -60,6 +60,8 @@ jobs:
       - name: Build deployarr-agent in release mode
         if: matrix.agent
         run: cargo build --release -p deployarr-agent
-      - name: Check the agent's imports against base WinPE
+      # The check reads base WinPE's list and the full-OS lists of Windows 10
+      # build 10240 and Windows Server 2016 build 14393 from docs/research/.
+      - name: Check the agent's imports against base WinPE and the oldest full OS releases
         if: matrix.agent
         run: cargo xtask winpe-imports target/release/deployarr-agent.exe

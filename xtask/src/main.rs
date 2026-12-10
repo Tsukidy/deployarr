@@ -5,7 +5,8 @@ use std::path::PathBuf;
 const USAGE: &str = "Usage: cargo xtask <command>
 
 Commands:
-  winpe-imports <exe>  Fail if the executable imports a DLL that base WinPE lacks
+  winpe-imports <exe>  Fail if the executable imports a DLL that base WinPE, Windows 10
+                       build 10240, or Windows Server 2016 build 14393 lacks
   help                 Print this message";
 
 fn main() {
