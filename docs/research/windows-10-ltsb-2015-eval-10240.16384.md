@@ -18,6 +18,7 @@ This page records which DLLs and API sets the full OS of Windows 10 build 10240 
 - The image has 18,074 component manifests under `Windows\WinSxS\Manifests`. 16,238 of them have version 10.0.10240.16384, and none has a higher `10.0.10240.x` version. The image therefore carries no cumulative update (inferred from those versions).
 - [Supported Windows releases](../architecture.md#supported-windows-releases) puts this image in the installed set, because its installation type is `Client` and its build is 10240.
 - The ISO holds one edition, so the list covers that edition only. Build 10240 has other client editions, such as Home and Pro, and this page does not record their modules or whether LTSB is the smallest edition. A module in this list can be missing from another build 10240 edition (inferred).
+- The owner accepted this LTSB evaluation list as the build 10240 list, with that gap recorded. See the [owner's answer on issue #556](https://github.com/Tsukidy/deployarr/issues/556#issuecomment-7570871740). The list may not match Home or Pro at build 10240.
 
 ## Modules in System32
 
