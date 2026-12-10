@@ -221,38 +221,68 @@ fn an_image_with_no_facts_does_not_make_a_sequence_count_as_server() {
     );
 }
 
-/// The save of a sequence, as the server runs it: the sequence's `JoinProfile`
-/// default names a profile that the server holds, and the check reads that
-/// profile.
+/// The save of a sequence, as the server runs it: the check reads the profile
+/// that the sequence's `JoinProfile` default names, when the server holds one
+/// of that name. Otherwise the save check has no profile to check.
 fn save(
     sequence: &AuthoredSequence,
     profiles: &BTreeMap<&str, JoinProfile>,
 ) -> Result<(), JoinImageError> {
-    match join_profile_default(sequence) {
+    match join_profile_default(sequence).and_then(|name| Some((name, profiles.get(name)?))) {
         None => Ok(()),
-        Some(name) => {
-            let name = name.as_str();
-            let profile = profiles.get(name).expect("the server holds the profile");
-            check_join_profile_images(sequence, &images(), name, profile)
-        }
+        Some((name, profile)) => check_join_profile_images(sequence, &images(), name, profile),
     }
+}
+
+/// A sequence for a Server image whose `JoinProfile` default is `value`.
+fn server_sequence_with_default(value: &str) -> AuthoredSequence {
+    sequence_with(
+        json!([{ "name": "joinprofile", "value": value }]),
+        vec![image_step(2, SERVER)],
+    )
 }
 
 #[test]
 fn saving_a_server_sequence_whose_join_profile_default_names_an_add_on_profile_fails() {
     let profiles = BTreeMap::from([("Entra", entra()), ("Lab domain", domain())]);
-    let with_default = |name: &str| {
-        sequence_with(
-            json!([{ "name": "joinprofile", "value": name }]),
-            vec![image_step(2, SERVER)],
-        )
-    };
 
     assert_eq!(
-        save(&with_default("Entra"), &profiles),
+        save(&server_sequence_with_default("Entra"), &profiles),
         Err(server_add_on_join(SERVER, InstallationType::Server))
     );
-    assert_eq!(save(&with_default("Lab domain"), &profiles), Ok(()));
+    assert_eq!(
+        save(&server_sequence_with_default("Lab domain"), &profiles),
+        Ok(())
+    );
     // With no default, the PC uses the built-in `Workgroup` profile.
     assert_eq!(save(&sequence(&[SERVER]), &profiles), Ok(()));
+}
+
+#[test]
+fn a_join_profile_default_with_a_percent_sign_gives_the_save_check_no_profile() {
+    for value in ["%SiteJoin%", "Entra%%"] {
+        assert_eq!(
+            join_profile_default(&server_sequence_with_default(value)),
+            None,
+            "{value}"
+        );
+    }
+    assert_eq!(
+        join_profile_default(&server_sequence_with_default("Entra")),
+        Some("Entra")
+    );
+}
+
+#[test]
+fn the_check_after_lookup_catches_an_add_on_profile_that_a_default_reference_names() {
+    // At save, `%SiteJoin%` names no profile, so the save check passes.
+    let sequence = server_sequence_with_default("%SiteJoin%");
+    let profiles = BTreeMap::from([("Entra", entra())]);
+    assert_eq!(save(&sequence, &profiles), Ok(()));
+
+    // After lookup, `SiteJoin` gives `Entra`, and the check reads that profile.
+    assert_eq!(
+        check_join_profile_images(&sequence, &images(), "Entra", &entra()),
+        Err(server_add_on_join(SERVER, InstallationType::Server))
+    );
 }

@@ -18,7 +18,6 @@ use crate::form::{
 use crate::image::{Images, InstallationType, ServerImage};
 use crate::plan::Severity;
 use crate::sequence::{AuthoredSequence, RunIn};
-use crate::template::Template;
 use crate::validated_string::validated_string;
 
 /// The variable that names the join profile a deployment uses.
@@ -217,17 +216,27 @@ impl fmt::Display for JoinProfileIssue {
     }
 }
 
-/// The default that the sequence gives the `JoinProfile` variable, which
-/// names a join profile that the server holds. Variable names ignore case.
-/// When a sequence is saved, the server looks that profile up and checks it
-/// with [`check_join_profile_images`].
-pub fn join_profile_default(sequence: &AuthoredSequence) -> Option<&Template> {
+/// The name of the join profile that the sequence's default for the
+/// `JoinProfile` variable gives, as the save check reads it. Variable names
+/// ignore case. When a sequence is saved, the server looks the name up and,
+/// when it holds a profile of that name, checks it with
+/// [`check_join_profile_images`]. When it holds none, the save check has no
+/// profile to check.
+///
+/// `None` when the sequence sets no default, so the PC uses the built-in
+/// `Workgroup` profile, which passes. Also `None` when the default's text
+/// holds a `%`, because a `%Name%` reference or a `%%` gets its value only
+/// when [`crate::template::Template::substitute`] runs. In both cases the save
+/// check reads no profile, and the check after lookup reads the profile that
+/// the deployment uses.
+pub fn join_profile_default(sequence: &AuthoredSequence) -> Option<&str> {
     sequence
         .default_vars
         .as_slice()
         .iter()
         .find(|default| default.name.as_str().eq_ignore_ascii_case(JOIN_PROFILE_VAR))
-        .map(|default| &default.value)
+        .map(|default| default.value.as_str())
+        .filter(|name| !name.contains('%'))
 }
 
 /// Checks a join profile against the images that a sequence names, and fails
