@@ -5,7 +5,7 @@
 
 use deployarr_core::action::{Action, BuiltinAction, ReadinessDefaults, SecretSource};
 use deployarr_core::catalog::Catalog;
-use deployarr_core::image::Images;
+use deployarr_core::image::{ImageFacts, Images, InstallationType};
 use deployarr_core::join::JoinStage;
 use deployarr_core::plan::{
     DeferredKind, Expansions, NodePath, PlanCheck, PlanErrors, PlanIssue, Rule, SaveCheck,
@@ -1074,6 +1074,18 @@ fn run_in_name(run_in: RunIn) -> &'static str {
     }
 }
 
+/// The facts of the image that the fixtures' `apply_os_image` step names, so
+/// that the step does not fail `Rule::UnknownImage`.
+fn images() -> Images {
+    Images::from([(
+        "w11".parse().expect("a valid image name"),
+        ImageFacts {
+            installation_type: InstallationType::Client,
+            build: 26100,
+        },
+    )])
+}
+
 /// Gives the expansion of a deferred step with this `run_in`.
 type Expand = fn(RunIn) -> Vec<Step<Action>>;
 
@@ -1085,13 +1097,14 @@ fn every_error_that_validate_reports_also_fails_plan() {
             vec![child(0x100, run_in_name(run_in), restart_into_os())]
         }),
     ];
+    let images = images();
     let mut checked = 0;
 
     for sequence in fixtures() {
         let errors: Vec<SaveIssue> = validate(
             &sequence,
             &Catalog::default(),
-            &Images::new(),
+            &images,
             &ReadinessDefaults::default(),
         )
         .into_iter()
@@ -1102,7 +1115,7 @@ fn every_error_that_validate_reports_also_fails_plan() {
             let planned = plan(
                 &sequence,
                 &expansions,
-                &Images::new(),
+                &images,
                 &ReadinessDefaults::default(),
             );
             if !errors.is_empty() {
