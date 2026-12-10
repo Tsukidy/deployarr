@@ -132,6 +132,11 @@ Check:
 - Every lab run of this check, and of the [M4](#m4-pxe) and [M5](#m5-order-lookup) checks, takes its drivers from the lab driver folder, which is both the WinPE driver set's folder and the fixed folder that the agent injects. [The virtio drivers](lab-setup.md#the-virtio-drivers) says where its drivers come from. The folder holds:
   - a virtio storage driver for WinPE and for Windows 11, Windows 10 22H2, and Windows Server 2025
   - a virtio-net driver for WinPE, and for Windows 11 and Windows Server 2025 on the UEFI VM
+- The lab test in [#631](https://github.com/Tsukidy/deployarr/issues/631) records whether the folder's virtio packages load under Secure Boot. The virtio-win README says they carry Microsoft's attestation signature, and [The virtio drivers](lab-setup.md#the-virtio-drivers) gives the reason Windows Server 2025 may refuse the `2k25` packages (inferred). The test runs on the `uefi` VM with Secure Boot on.
+  - It records whether a WinPE 10.0.26100 boot image, built from the ADK's `winpe.wim`, loads `viostor/w11/amd64` and `NetKVM/w11/amd64` with `drvload`.
+  - It records whether Windows Server 2025 loads `viostor/2k25/amd64` and `NetKVM/2k25/amd64`.
+  - For each package, the record says whether it loaded, and gives the device's status and problem code.
+  - The lab keeps its virtio devices and the lab driver folder as they are unless the test records a refused package. If it records one, the owner chooses a fallback before any lab run that needs that package.
 - A UEFI VM with Secure Boot on and a BIOS VM both boot the deployarr ISO. Each finishes with Windows 11 in its configured end state, with no input, using a pre-staged record. The UEFI VM installs Pro, and the BIOS VM installs Home. Neither run types a key, so their sequence has no `ActivateWindows` step.
 - One real PC does the same with the edition its sticker names, and its product key typed at the prompt. `slmgr /dli` on that PC shows the last five characters of that key.
 - On the UEFI VM, a sequence with an `ActivateWindows` step and `online` off takes Microsoft's KMS client setup key for Pro, and `slmgr /dli` shows `T83GX`. The same key with one character changed fails the step, and the deployment shows the error. The lab records the error code.
