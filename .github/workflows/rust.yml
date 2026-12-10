@@ -64,4 +64,4 @@ jobs:
       # build 10240 and Windows Server 2016 build 14393 from docs/research/.
       - name: Check the agent's imports against base WinPE and the oldest full OS releases
         if: matrix.agent
-        run: cargo xtask winpe-imports target/release/deployarr-agent.exe
+        run: cargo xtask agent-imports target/release/deployarr-agent.exe

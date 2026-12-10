@@ -72,7 +72,7 @@ A short reader of each DLL's export table checked these names. The rerun script 
 
 ### Exports with code and forwarders
 
-An entry in a DLL's export address table either holds the address of the function's code or is a forwarder. A forwarder points to a string that names another DLL and a function in it, so the function is "simultaneously imported and exported" ([PE Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#export-address-table)). `cargo xtask winpe-imports` reads only the module names in the agent's own import tables, so it does not check a forwarder's target module.
+An entry in a DLL's export address table either holds the address of the function's code or is a forwarder. A forwarder points to a string that names another DLL and a function in it, so the function is "simultaneously imported and exported" ([PE Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#export-address-table)). `cargo xtask agent-imports` reads only the module names in the agent's own import tables, so it does not check a forwarder's target module.
 
 A second read of the export tables checked seven functions from the first table in [Functions the architecture names](#functions-the-architecture-names). Code means that the entry holds an address in the DLL's `.text` section:
 
@@ -122,7 +122,7 @@ The DLLs come from `Windows\System32` in the `winpe.wim` that [Sources](#sources
   1. Lower-case the import name.
   2. If it starts with `api-` or `ext-`, cut it at its last hyphen. Accept it when an `api-` or `ext-` list entry, cut the same way, is equal.
   3. Otherwise, accept it only when the list holds the same name.
-- `cargo xtask winpe-imports <exe>` applies these steps to the import table and the delay-load import table of an executable. It lists each rejected name with the table it came from. The Windows CI job runs it on the release build of `deployarr-agent`.
+- `cargo xtask agent-imports <exe>` applies these steps to the import table and the delay-load import table of an executable. It lists each rejected name with the table it came from. The Windows CI job runs it on the release build of `deployarr-agent`.
 - The check covers module names only. A module that resolves can still lack a function. For example, an API set import whose last number is higher than the stored one resolves to a host that may lack the newer functions (inferred). A stricter check rejects such an import. The M3 lab covers functions.
 - The list covers the image as Microsoft ships it. A boot image built from another add-on, or serviced with a cumulative update, needs its own page and list.
 
