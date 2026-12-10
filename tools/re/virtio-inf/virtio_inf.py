@@ -14,6 +14,9 @@ Commands:
   inf-paths <wim-listing> <index> ...
       Print the path of every .inf file in the chosen images, as 7-Zip names it,
       one per line.
+  check-unpacked <list> <files-dir> <wim-label> <index>
+      Fail when the .inf files under <files-dir> are not the paths in <list>, the
+      output of inf-paths for one image, that 7-Zip unpacked into <files-dir>.
   scan <files-dir> <out-dir> <name> <wim-label> <index>
       Read every .inf file under <files-dir>, which holds the files that inf-paths
       named for one image, unpacked at those paths. Append the matches to
@@ -121,6 +124,31 @@ def inf_paths(entries: list[tuple[str, bool]], indexes: list[int]) -> list[str]:
         if int(index) in indexes:
             paths.append(path)
     return paths
+
+
+def unpacked_mismatch(listed: list[str], files_dir: Path) -> str | None:
+    """Compare the .inf files under files_dir with the paths that inf-paths listed.
+
+    7-Zip exits with code 0 when a listed name is not in the archive, so a missed
+    file only shows on disk. Return None when the folder holds each listed path as
+    a file and no other .inf file, and else a message that names the first
+    missing or extra path.
+    """
+    unpacked = {
+        p.relative_to(files_dir).as_posix()
+        for p in files_dir.rglob("*")
+        if p.is_file() and p.name.lower().endswith(".inf")
+    }
+    if len(listed) == len(unpacked) and set(listed) == unpacked:
+        return None
+    counts = f"{len(listed)} .inf paths listed, {len(unpacked)} .inf files unpacked"
+    missing = sorted(set(listed) - unpacked)
+    extra = sorted(unpacked - set(listed))
+    if missing:
+        return f"{counts}, {len(missing)} missing, first {missing[0]!r}"
+    if extra:
+        return f"{counts}, {len(extra)} not listed, first {extra[0]!r}"
+    return f"{counts}, the list names a path more than once"
 
 
 def is_delta(data: bytes) -> bool:
@@ -247,6 +275,11 @@ def main(argv: list[str]) -> None:
         entries = parse_listing(Path(args[0]).read_text(encoding="utf-8", errors="replace"))
         for path in inf_paths(entries, [int(a) for a in args[1:]]):
             print(path)
+    elif cmd == "check-unpacked" and len(args) == 4:
+        listed = Path(args[0]).read_text(encoding="utf-8").splitlines()
+        problem = unpacked_mismatch(listed, Path(args[1]))
+        if problem:
+            sys.exit(f"virtio_inf.py: {args[2]} image {args[3]}: {problem}")
     elif cmd == "scan" and len(args) == 5:
         cmd_scan(Path(args[0]), Path(args[1]), args[2], args[3], int(args[4]))
     else:
