@@ -1,10 +1,12 @@
-//! The facts that the server stores with each OS image, and the image kind
-//! that they give.
+//! The facts that the server stores with each OS image, the image kind that
+//! they give, and the image that makes a sequence count as Server.
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::fmt;
 
-use crate::action::OsImageRef;
+use crate::action::{Action, BuiltinAction, OsImageRef};
+use crate::sequence::{AuthoredSequence, Group, Node};
 
 /// An edition's installation type, from the `INSTALLATIONTYPE` element of the
 /// image's XML. Only the types of the installed set have a value. The server
@@ -29,6 +31,15 @@ impl InstallationType {
             "Server" => Some(Self::Server),
             "Server Core" => Some(Self::ServerCore),
             _ => None,
+        }
+    }
+
+    /// Whether an edition of this type is a Server image: `Server` or
+    /// `Server Core`.
+    pub fn is_server(self) -> bool {
+        match self {
+            Self::Server | Self::ServerCore => true,
+            Self::Client => false,
         }
     }
 
@@ -102,3 +113,67 @@ impl ImageFacts {
 /// The facts of the images that a sequence's `ApplyOsImage` steps name, by the
 /// name that the step holds.
 pub type Images = BTreeMap<OsImageRef, ImageFacts>;
+
+/// The images that the sequence's kept `ApplyOsImage` steps name, in document
+/// order. A step is kept when it is enabled and inside no disabled group, as
+/// the program keeps it. Conditions pick a step only at run time, so a step
+/// behind a condition counts. An add-on may not return `ApplyOsImage`, so the
+/// authored sequence holds every such step that a deployment can run.
+pub fn kept_images(sequence: &AuthoredSequence) -> Vec<&OsImageRef> {
+    let mut found = Vec::new();
+    collect_kept_images(&sequence.root, &mut found);
+    found
+}
+
+fn collect_kept_images<'a>(group: &'a Group<Action>, found: &mut Vec<&'a OsImageRef>) {
+    if !group.meta.enabled {
+        return;
+    }
+    for child in &group.children {
+        match child {
+            Node::Group(group) => collect_kept_images(group, found),
+            Node::Step(step) if step.meta.enabled => {
+                if let Action::Builtin(BuiltinAction::ApplyOsImage { image }) = &step.action {
+                    found.push(image);
+                }
+            }
+            Node::Step(_) => {}
+        }
+    }
+}
+
+/// The image that makes a sequence count as Server, for the Server rules on
+/// join profiles and `EnableBitLocker`. A sequence counts as Server when a
+/// kept `ApplyOsImage` step names an image whose installation type is
+/// `Server` or `Server Core`. A disabled step, or one inside a disabled group,
+/// does not count.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ServerImage {
+    /// The first such image, in document order.
+    pub image: OsImageRef,
+    pub installation_type: InstallationType,
+}
+
+impl ServerImage {
+    /// The first image of `named` whose facts give a Server installation type,
+    /// or `None` when there is none. An image with no facts has an unknown
+    /// installation type, so it does not count.
+    pub fn find<'a>(
+        named: impl IntoIterator<Item = &'a OsImageRef>,
+        images: &Images,
+    ) -> Option<Self> {
+        named.into_iter().find_map(|image| {
+            let facts = images.get(image)?;
+            facts.installation_type.is_server().then(|| Self {
+                image: image.clone(),
+                installation_type: facts.installation_type,
+            })
+        })
+    }
+
+    /// The image that makes the sequence count as Server, from its
+    /// [`kept_images`], or `None` when the sequence does not count as Server.
+    pub fn of(sequence: &AuthoredSequence, images: &Images) -> Option<Self> {
+        Self::find(kept_images(sequence), images)
+    }
+}

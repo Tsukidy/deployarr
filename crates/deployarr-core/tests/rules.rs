@@ -7,7 +7,9 @@ use deployarr_core::action::{
     ReadinessChecks, ReadinessDefaults,
 };
 use deployarr_core::catalog::Catalog;
-use deployarr_core::image::{ImageFacts, ImageKind, Images, InstallationType};
+use deployarr_core::image::{
+    ImageFacts, ImageKind, Images, InstallationType, ServerImage, kept_images,
+};
 use deployarr_core::plan::{
     Expansions, NodePath, PlanCheck, PlanErrors, PlanIssue, Rule, SaveCheck, SaveIssue, plan,
     validate,
@@ -163,6 +165,10 @@ fn images() -> Images {
         (
             "server-2025-core-x64".parse().expect("a valid image name"),
             image(InstallationType::ServerCore, 26100),
+        ),
+        (
+            "server-2025-std-x64".parse().expect("a valid image name"),
+            image(InstallationType::Server, 26100),
         ),
     ])
 }
@@ -2191,5 +2197,197 @@ fn an_image_with_no_facts_still_lets_the_known_kinds_fail_a_check() {
                 },
             ),
         ]
+    );
+}
+
+// The Server rule for `enable_bitlocker`. A sequence counts as Server when a
+// kept `apply_os_image` step names an image whose installation type is
+// `Server` or `Server Core`, and then it cannot hold an enabled
+// `enable_bitlocker` step.
+
+const SERVER_DESKTOP: &str = "server-2025-std-x64";
+
+/// A sequence with a partition step, node 2, then the `apply_os_image` steps
+/// in `images`, then a restart into the installed OS, node 0x0e, and then the
+/// steps in `rest`.
+fn bitlocker_sequence(images: Vec<Value>, rest: Vec<Value>) -> Value {
+    let mut children = vec![step(0x02, "win_pe", partition())];
+    children.extend(images);
+    children.push(step(0x0e, "win_pe", restart()));
+    children.extend(rest);
+    root(children)
+}
+
+fn image_step(n: u32, name: &str) -> Value {
+    step(n, "win_pe", image(name))
+}
+
+fn bitlocker_step(n: u32) -> Value {
+    step(n, "full_os", enable_bitlocker())
+}
+
+fn server_bitlocker(name: &str, installation_type: InstallationType) -> Rule {
+    Rule::ServerBitLocker {
+        image: name.parse().expect("a valid image name"),
+        installation_type,
+    }
+}
+
+#[test]
+fn an_enabled_enable_bitlocker_step_with_a_server_core_image_fails() {
+    let document = bitlocker_sequence(vec![image_step(0x03, SERVER)], vec![bitlocker_step(0x0f)]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(
+        errors,
+        [error(
+            0x0f,
+            vec![3],
+            server_bitlocker(SERVER, InstallationType::ServerCore),
+        )]
+    );
+    assert_eq!(
+        errors[0].to_string(),
+        format!(
+            "root.children[3], node {}: an `apply_os_image` step names the image `server-2025-core-x64`, whose installation type is `Server Core`, and a sequence for a Server image cannot hold an enabled `enable_bitlocker` step",
+            id_text(0x0f)
+        )
+    );
+}
+
+#[test]
+fn a_disabled_enable_bitlocker_step_with_a_server_image_passes() {
+    let documents = [
+        bitlocker_sequence(
+            vec![image_step(0x03, SERVER)],
+            vec![disabled(bitlocker_step(0x0f))],
+        ),
+        bitlocker_sequence(
+            vec![image_step(0x03, SERVER_DESKTOP)],
+            vec![disabled(group(0x0f, vec![bitlocker_step(0x10)]))],
+        ),
+    ];
+
+    for document in documents {
+        plan_ok(&document);
+    }
+}
+
+#[test]
+fn a_server_image_behind_a_condition_beside_a_client_image_fails() {
+    let document = bitlocker_sequence(
+        vec![
+            when(image_step(0x03, WINDOWS_11), var_exists()),
+            when(image_step(0x04, SERVER_DESKTOP), var_exists()),
+        ],
+        vec![bitlocker_step(0x0f)],
+    );
+
+    let errors = plan_err(&document);
+
+    assert_eq!(
+        errors,
+        [error(
+            0x0f,
+            vec![4],
+            server_bitlocker(SERVER_DESKTOP, InstallationType::Server),
+        )]
+    );
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("whose installation type is `Server`, and"),
+        "{}",
+        errors[0]
+    );
+}
+
+#[test]
+fn every_enabled_enable_bitlocker_step_fails_and_names_the_first_server_image() {
+    let document = bitlocker_sequence(
+        vec![
+            image_step(0x03, WINDOWS_10),
+            image_step(0x04, SERVER_DESKTOP),
+            image_step(0x05, SERVER),
+        ],
+        vec![
+            bitlocker_step(0x0f),
+            group(0x10, vec![bitlocker_step(0x11)]),
+        ],
+    );
+
+    let errors = plan_err(&document);
+
+    let rule = server_bitlocker(SERVER_DESKTOP, InstallationType::Server);
+    assert_eq!(
+        errors,
+        [
+            error(0x0f, vec![5], rule.clone()),
+            error(0x11, vec![6, 0], rule),
+        ]
+    );
+}
+
+#[test]
+fn a_disabled_apply_os_image_step_does_not_make_a_sequence_count_as_server() {
+    let document = bitlocker_sequence(
+        vec![
+            image_step(0x03, WINDOWS_11),
+            disabled(image_step(0x04, SERVER)),
+            disabled(group(0x05, vec![image_step(0x06, SERVER_DESKTOP)])),
+        ],
+        vec![bitlocker_step(0x0f)],
+    );
+
+    plan_ok(&document);
+    assert_eq!(ServerImage::of(&parse(&document), &images()), None);
+}
+
+#[test]
+fn an_enabled_enable_bitlocker_step_with_only_client_images_passes() {
+    let document = bitlocker_sequence(
+        vec![image_step(0x03, WINDOWS_11), image_step(0x04, WINDOWS_10)],
+        vec![bitlocker_step(0x0f)],
+    );
+
+    plan_ok(&document);
+}
+
+#[test]
+fn an_image_with_no_facts_does_not_make_a_sequence_count_as_server() {
+    let document = bitlocker_sequence(
+        vec![image_step(0x03, "unknown-image")],
+        vec![bitlocker_step(0x0f)],
+    );
+
+    plan_ok(&document);
+}
+
+#[test]
+fn server_image_reads_the_kept_apply_os_image_steps_in_document_order() {
+    let document = bitlocker_sequence(
+        vec![
+            disabled(image_step(0x03, SERVER_DESKTOP)),
+            image_step(0x04, WINDOWS_11),
+            group(0x05, vec![when(image_step(0x06, SERVER), var_exists())]),
+            image_step(0x07, SERVER_DESKTOP),
+        ],
+        vec![],
+    );
+    let sequence = parse(&document);
+
+    let kept: Vec<String> = kept_images(&sequence)
+        .into_iter()
+        .map(|image| image.to_string())
+        .collect();
+
+    assert_eq!(kept, [WINDOWS_11, SERVER, SERVER_DESKTOP]);
+    assert_eq!(
+        ServerImage::of(&sequence, &images()),
+        Some(ServerImage {
+            image: SERVER.parse().expect("a valid image name"),
+            installation_type: InstallationType::ServerCore,
+        })
     );
 }
