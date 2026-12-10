@@ -845,8 +845,9 @@ def derive(c):
         sb = ["## the copy check before the run (vmfolder.txt)", (read(os.path.join(out, "vmfolder.txt")) or "").rstrip("\n"),
               f"## virt-fw-vars --print of {vars_fd} after the run"]
         for extra in ([], ["--verbose"]):
-            r = subprocess.run([tool, "--input", vars_fd, "--print", *extra], capture_output=True, text=True)
-            text = r.stdout + r.stderr
+            r = subprocess.run([tool, "--input", vars_fd, "--print", *extra], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+            text = r.stdout
             if extra:
                 sb.append("## subject CN lines (--print --verbose)")
                 text = "\n".join(x for x in text.splitlines() if "subject CN=" in x)
@@ -891,7 +892,7 @@ def derive(c):
     summary = [f"== {c['run']} ({name})"]
     summary += [x for x in times.splitlines() if re.match(r"^(stop-rule|capture_discovers|store_served|run_exit|qemu_exit)", x)]
     summary += [x for x in read(os.path.join(d, "capture-checks.txt")).splitlines()
-                if re.match(r"^(packets|bytes|sha256|tftp_|dhcp_packets)=", x)]
+                if re.match(r"^(packets|bytes|sha256|tftp_\w+|dhcp_packets)=", x)]
     summary.append(f"dumpcap {dropped}")
     summary += table[next(i for i, x in enumerate(table) if x.startswith("rrqs=")):]
     summary.append(f"winpe_dhcp={len(winpe)}")
