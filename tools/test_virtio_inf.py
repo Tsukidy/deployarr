@@ -77,6 +77,56 @@ class InfPathsTest(unittest.TestCase):
         self.assertEqual(virtio_inf.inf_paths([("Windows/INF/a.inf", False)], [1]), ["Windows/INF/a.inf"])
 
 
+class UnpackedTest(unittest.TestCase):
+    LISTED = ["2/Windows/INF/a.inf", "2/Windows/System32/DriverStore/FileRepository/b.inf_x/b.INF"]
+
+    def unpack(self, root: Path, paths: list[str]) -> None:
+        for rel in paths:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(b"[Version]\r\n")
+
+    def test_a_folder_that_holds_each_listed_file_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.unpack(root, self.LISTED)
+            self.assertIsNone(virtio_inf.unpacked_mismatch(self.LISTED, root))
+
+    def test_a_listed_file_that_was_not_unpacked_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.unpack(root, self.LISTED[:1])
+            self.assertEqual(
+                virtio_inf.unpacked_mismatch(self.LISTED, root),
+                "2 .inf paths listed, 1 .inf files unpacked, 1 missing, first "
+                "'2/Windows/System32/DriverStore/FileRepository/b.inf_x/b.INF'",
+            )
+
+    def test_a_listed_path_that_is_a_folder_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.unpack(root, self.LISTED[:1])
+            (root / self.LISTED[1]).mkdir(parents=True)
+            self.assertIn("1 missing", virtio_inf.unpacked_mismatch(self.LISTED, root) or "")
+
+    def test_an_inf_file_the_list_does_not_name_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.unpack(root, [*self.LISTED, "2/Windows/INF/c.Inf", "2/Windows/INF/c.PNF"])
+            self.assertEqual(
+                virtio_inf.unpacked_mismatch(self.LISTED, root),
+                "2 .inf paths listed, 3 .inf files unpacked, 1 not listed, first '2/Windows/INF/c.Inf'",
+            )
+
+    def test_a_path_listed_twice_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.unpack(root, self.LISTED)
+            self.assertEqual(
+                virtio_inf.unpacked_mismatch([*self.LISTED, self.LISTED[0]], root),
+                "3 .inf paths listed, 2 .inf files unpacked, the list names a path more than once",
+            )
+
+
 class DecodeTest(unittest.TestCase):
     def test_reads_each_encoding(self) -> None:
         text = "[M]\r\n%D% = S, PCI\\VEN_1AF4&DEV_1000\r\n"
