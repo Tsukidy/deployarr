@@ -7,6 +7,10 @@
 # $LAB_DIR/<name>. LAB_DIR defaults to ~/deployarr-lab.
 # LAB_NO_TPM=1 starts a UEFI VM with no TPM: no swtpm and no TPM device. Its
 # TPM state stays as it is for the next start. The bios VM has no TPM anyway.
+# LAB_DISK_BYTES=<bytes> sets the size of the VM's disk image, a multiple of
+# 512, when the script creates it. Without it the disk is 64 GiB. The script
+# creates the disk only when none exists, and it stops if an existing disk has
+# another size than LAB_DISK_BYTES.
 set -euo pipefail
 # shellcheck source=lab.conf
 source "$(dirname "$0")/lab.conf"
@@ -39,7 +43,26 @@ else
     echo "No desktop session. The VM's screen is on VNC at 127.0.0.1:$((5900 + vnc))." >&2
 fi
 
-[[ -f $dir/disk.qcow2 ]] || qemu-img create -q -f qcow2 "$dir/disk.qcow2" 64G
+disk=$dir/disk.qcow2
+disk_bytes=${LAB_DISK_BYTES:-}
+if [[ -n $disk_bytes ]] && ! [[ $disk_bytes =~ ^[1-9][0-9]*$ && $((disk_bytes % 512)) == 0 ]]; then
+    echo "LAB_DISK_BYTES must be a whole number of bytes that is a multiple of 512, not $disk_bytes." >&2
+    exit 2
+fi
+if [[ ! -f $disk ]]; then
+    qemu-img create -q -f qcow2 "$disk" "${disk_bytes:-64G}"
+elif [[ -n $disk_bytes ]]; then
+    # -U reads the size even if another process holds the image's lock.
+    have=$(qemu-img info -U --output=json "$disk" |
+        python3 -I -c 'import json, sys; print(json.load(sys.stdin)["virtual-size"])')
+    if [[ $have != "$disk_bytes" ]]; then
+        echo "$disk has $have bytes, not LAB_DISK_BYTES=$disk_bytes. Delete it, then start the VM again." >&2
+        exit 1
+    fi
+fi
+if [[ -n $disk_bytes ]]; then
+    echo "LAB_DISK_BYTES=$disk_bytes, so $name runs with a disk of $disk_bytes bytes." >&2
+fi
 
 args=(
     -name "deployarr-lab-$name"
@@ -47,7 +70,7 @@ args=(
     -uuid "${VM_UUID[$name]}"
     -smbios "type=2,serial=DEPLOYARR-LAB-${name^^}"
     -netdev "tap,id=net0,ifname=${VM_TAP[$name]},script=no,downscript=no"
-    -drive "if=none,id=disk0,format=qcow2,file=$dir/disk.qcow2"
+    -drive "if=none,id=disk0,format=qcow2,file=$disk"
     -device "virtio-blk-pci,drive=disk0,bootindex=2"
     -serial "file:$dir/serial.log"
 )

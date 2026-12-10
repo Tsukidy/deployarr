@@ -322,6 +322,20 @@ LAB_NO_TPM=1 tools/lab/vm.sh uefi
 
 The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi` and `uefi2023`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
 
+`vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture.md#readiness-check)'s unit of 10^9 bytes:
+
+```bash
+rm ~/deployarr-lab/bios/disk.qcow2
+```
+
+```bash
+LAB_DISK_BYTES=32000000000 tools/lab/vm.sh bios
+```
+
+Give the size in bytes, not with a suffix. `qemu-img` reads `32G` as 32 GiB, which is larger than 32 GB. The script accepts only a whole number that is a multiple of 512, and it prints a line with the size. It creates the disk only when none exists, so start the VM with the same variable for the rest of the run. If the disk that exists has another size than `LAB_DISK_BYTES`, the script stops and says so. The variable works for every VM. Deleting the disk image erases the Windows install on it, and leaves the VM's firmware variables and TPM state as they are.
+
+To go back to 64 GiB, stop the VM, delete its disk image again, and start it without `LAB_DISK_BYTES`. Resetting the VM's folder, as the next paragraph says, also brings back the 64 GiB disk.
+
 To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
 
 ## Turn on the uplink
