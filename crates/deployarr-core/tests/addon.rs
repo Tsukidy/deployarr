@@ -2,10 +2,12 @@
 //! steps expand to.
 
 use deployarr_core::action::{
-    Action, ActionKind, BuiltinAction, FileName, SecretSource, StepFile, StepFiles, StepLimits,
+    Action, ActionKind, BuiltinAction, FileName, ReadinessDefaults, SecretSource, StepFile,
+    StepFiles, StepLimits,
 };
 use deployarr_core::addon::{AddOnId, AddOnRef, KindId};
 use deployarr_core::catalog::Catalog;
+use deployarr_core::image::Images;
 use deployarr_core::join::{JoinProfile, JoinStage};
 use deployarr_core::plan::{SaveCheck, Severity, validate};
 use deployarr_core::sequence::{AuthoredSequence, Group, Node, ParseError, Step};
@@ -108,7 +110,12 @@ fn validate_warns_about_a_step_kind_that_no_catalog_knows() {
     let sequence =
         AuthoredSequence::from_json(&document_with_unknown_add_on()).expect("the document parses");
 
-    let findings = validate(&sequence, &Catalog::default());
+    let findings = validate(
+        &sequence,
+        &Catalog::default(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(findings.len(), 1, "{findings:?}");
     let finding = &findings[0];

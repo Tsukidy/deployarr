@@ -102,7 +102,9 @@
 //!   and the engine never reads `startIn`
 //!   ([MDT 8450 binaries reference](../../../docs/research/mdt-8450-binaries.md#instruction-table-and-failure-handling)).
 
+use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::catalog::Catalog;
+use deployarr_core::image::{ImageFacts, Images, InstallationType};
 use deployarr_core::plan::{Expansions, plan, validate};
 use deployarr_core::program::{Instr, OnError, Pc};
 use deployarr_core::sequence::AuthoredSequence;
@@ -332,12 +334,34 @@ fn phase_sets<'a>(group: &'a Value, out: &mut Vec<&'a str>) {
 #[test]
 fn the_port_parses_and_compiles() {
     // The port is stored as an authored sequence. It holds no add-on step, so
-    // it plans with no expansions.
+    // it plans with no expansions. Its one image is Windows 11 24H2, so its
+    // two `check_readiness` steps take the Windows 11 defaults.
     let sequence = AuthoredSequence::from_json(CLIENT).unwrap_or_else(|error| panic!("{error}"));
+    let images = Images::from([(
+        "win11-24h2-pro-x64".parse().expect("a valid image name"),
+        ImageFacts {
+            installation_type: InstallationType::Client,
+            build: 26100,
+        },
+    )]);
 
-    let program = plan(&sequence, &Expansions::new()).unwrap_or_else(|errors| panic!("{errors}"));
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &images,
+        &ReadinessDefaults::default(),
+    )
+    .unwrap_or_else(|errors| panic!("{errors}"));
     // The save-time check finds nothing either.
-    assert_eq!(validate(&sequence, &Catalog::default()), []);
+    assert_eq!(
+        validate(
+            &sequence,
+            &Catalog::default(),
+            &images,
+            &ReadinessDefaults::default()
+        ),
+        []
+    );
 
     // An `Enter` for each of the 18 groups, the root included, and an `Exec`
     // for each of the 53 steps that are not disabled. Client.xml has 56.

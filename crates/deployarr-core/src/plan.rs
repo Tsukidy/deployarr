@@ -28,11 +28,14 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::action::{Action, BuiltinAction, SecretSource, source_name};
+use crate::action::{
+    Action, BuiltinAction, OsImageRef, ReadinessCheck, ReadinessDefaults, SecretSource, source_name,
+};
 use crate::addon::{AddOnRef, AddOnStep};
 use crate::catalog::Catalog;
 use crate::condition::Condition;
 use crate::form::{UNREADABLE_CONFIG, ValueError, config_error, no_config_schema};
+use crate::image::{ImageKind, Images};
 use crate::join::{JoinStage, stage_name};
 use crate::program::Program;
 use crate::sequence::{AuthoredSequence, Group, Node, NodeId, NodeMeta, RunIn, Step};
@@ -130,9 +133,19 @@ pub type Expansions = BTreeMap<NodeId, Vec<Step<Action>>>;
 /// because planning decides whether the add-on migrates the config. The kind's
 /// [`crate::catalog::Availability`] changes nothing. Disabled nodes count,
 /// because they are still part of the sequence that is saved.
-pub fn validate(sequence: &AuthoredSequence, catalog: &Catalog) -> Vec<SaveIssue> {
+///
+/// `images` holds the facts of the images that the `ApplyOsImage` steps name,
+/// and `readiness` the readiness check defaults of each image kind from
+/// server config. [`Rule::ReadinessKinds`], [`Rule::ReadinessNoImage`], and
+/// [`Rule::ReadinessUnknownImage`] read them.
+pub fn validate(
+    sequence: &AuthoredSequence,
+    catalog: &Catalog,
+    images: &Images,
+    readiness: &ReadinessDefaults,
+) -> Vec<SaveIssue> {
     let (tree, mut found) = lower::lower(sequence, &mut lower::Saving { catalog });
-    let (_, rules) = compile::compile(&tree);
+    let (_, rules) = compile::compile(&tree, Readiness { images, readiness });
     found.extend(rules.into_iter().map(Found::from_rule));
     // Both lists are in document order, and a node's path sorts in document
     // order. The sort is stable, so the findings at one node keep their order.
@@ -161,7 +174,17 @@ pub fn validate(sequence: &AuthoredSequence, catalog: &Catalog) -> Vec<SaveIssue
 /// the result breaks. [`PlanCheck`] lists the
 /// checks. Both lists are in document order. An error inside an expansion
 /// names the deferred step, its path, and the child's index.
-pub fn plan(sequence: &AuthoredSequence, expansions: &Expansions) -> Result<Program, PlanErrors> {
+///
+/// `images` and `readiness` are the inputs of [`validate`]. The program fills
+/// each unset check of a `CheckReadiness` step with the default for the kind
+/// of the sequence's images, so every check of the step is set. See
+/// [`validate`] for the rules that read them.
+pub fn plan(
+    sequence: &AuthoredSequence,
+    expansions: &Expansions,
+    images: &Images,
+    readiness: &ReadinessDefaults,
+) -> Result<Program, PlanErrors> {
     let mut deferral = lower::Planning::new(expansions);
     let (tree, found) = lower::lower(sequence, &mut deferral);
     let unused_expansions = deferral.unused();
@@ -171,7 +194,7 @@ pub fn plan(sequence: &AuthoredSequence, expansions: &Expansions) -> Result<Prog
             unused_expansions,
         });
     }
-    let (instrs, rules) = compile::compile(&tree);
+    let (instrs, rules) = compile::compile(&tree, Readiness { images, readiness });
     if !rules.is_empty() {
         return Err(PlanErrors {
             issues: rules
@@ -185,6 +208,32 @@ pub fn plan(sequence: &AuthoredSequence, expansions: &Expansions) -> Result<Prog
         (sequence.id.clone(), sequence.version),
         instrs,
     ))
+}
+
+/// The inputs of the readiness rules: the facts of the images that the
+/// `ApplyOsImage` steps name, and the readiness check defaults of each image
+/// kind.
+///
+/// The rules read the `ApplyOsImage` and `CheckReadiness` steps that the
+/// program keeps. Conditions pick an `ApplyOsImage` step only at run time, so
+/// every kept one counts, wherever it is. A disabled step never runs, so it
+/// does not count. An add-on may return neither action, so [`validate`] sees
+/// the same steps as [`plan`].
+///
+/// When a kept `CheckReadiness` step leaves a check unset:
+///
+/// - With images of one kind, the check takes that kind's default.
+/// - With images of more than one kind, the check fails
+///   [`Rule::ReadinessKinds`] when its default differs between those kinds.
+///   Otherwise it takes the default that they share.
+/// - With no kept `ApplyOsImage` step, the check fails
+///   [`Rule::ReadinessNoImage`].
+/// - Each kept `ApplyOsImage` step whose image has no facts fails
+///   [`Rule::ReadinessUnknownImage`], because its kind is unknown.
+#[derive(Debug, Clone, Copy)]
+struct Readiness<'a> {
+    images: &'a Images,
+    readiness: &'a ReadinessDefaults,
 }
 
 /// What a pass finds at a node. `check` is a [`Rule`], a [`SaveCheck`], or a
@@ -335,6 +384,22 @@ pub enum Rule {
     /// expansion, and its action is one that only an expansion may hold. See
     /// [`BuiltinAction::only_from_addon`]. Disabled steps count.
     AddOnOnlyAction { action: &'static str },
+    /// The step is a `CheckReadiness` that leaves `check` unset, and the
+    /// `ApplyOsImage` steps name images of the `kinds`, whose defaults for the
+    /// check differ. `kinds` holds every kind of those images, in the order of
+    /// [`ImageKind`]. The program drops disabled nodes, so they do not count.
+    ReadinessKinds {
+        check: ReadinessCheck,
+        kinds: Vec<ImageKind>,
+    },
+    /// The step is a `CheckReadiness` that leaves `check` unset, and the
+    /// sequence has no `ApplyOsImage` step whose kind could give the default.
+    /// The program drops disabled nodes, so they do not count.
+    ReadinessNoImage { check: ReadinessCheck },
+    /// The step is an `ApplyOsImage` whose image has no facts, and a
+    /// `CheckReadiness` step leaves a check unset, so the check needs the
+    /// image's kind. The program drops disabled nodes, so they do not count.
+    ReadinessUnknownImage { image: OsImageRef },
 }
 
 impl fmt::Display for Rule {
@@ -385,6 +450,33 @@ impl fmt::Display for Rule {
             Self::AddOnOnlyAction { action } => write!(
                 f,
                 "only an add-on step's expansion may hold `{action}`, so a task sequence cannot hold it as a step of its own"
+            ),
+            Self::ReadinessKinds { check, kinds } => {
+                f.write_str("the `apply_os_image` steps name ")?;
+                for (index, kind) in kinds.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(if index + 1 == kinds.len() {
+                            " and "
+                        } else {
+                            ", "
+                        })?;
+                    }
+                    write!(f, "{kind}")?;
+                }
+                write!(
+                    f,
+                    " images, whose defaults for the `{}` check differ, so this `check_readiness` step must set it",
+                    check.name()
+                )
+            }
+            Self::ReadinessNoImage { check } => write!(
+                f,
+                "the sequence has no `apply_os_image` step whose image kind gives the default, so this `check_readiness` step must set the `{}` check",
+                check.name()
+            ),
+            Self::ReadinessUnknownImage { image } => write!(
+                f,
+                "the server has no facts for the image `{image}`, so a `check_readiness` step that leaves a check unset cannot take the default for its kind"
             ),
         }
     }
