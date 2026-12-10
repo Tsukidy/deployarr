@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::addon::AddOnStep;
 use crate::form::FieldKey;
+use crate::image::ImageKind;
 use crate::join::JoinStage;
 use crate::non_empty::{NonEmpty, NonEmptySeed};
 use crate::sequence::RunIn;
@@ -1261,28 +1262,99 @@ pub enum AppSelection {
     FromList(VarName),
 }
 
-/// The defaults are Microsoft's Windows 11 minimums.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The six checks of a `CheckReadiness` step. Each one is set or unset.
+///
+/// An unset check takes the default for the kind of the image that the
+/// sequence applies. Server config holds those defaults, so a stored sequence
+/// that leaves a check unset follows a later change to a default. The parser
+/// reads an omitted check and a check of `null` as unset, and the serializer
+/// writes an unset check as `null`.
+///
+/// [`crate::plan::plan`] fills each unset check from [`ReadinessDefaults`], so
+/// every check of a `CheckReadiness` step in a [`crate::program::Program`] is
+/// set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReadinessChecks {
-    pub memory: MemoryCheck,
-    pub disk: DiskCheck,
-    pub processor: ProcessorCheck,
-    pub uefi: CheckMode,
-    pub tpm_2_0: CheckMode,
-    pub secure_boot: CheckMode,
+    pub memory: Option<MemoryCheck>,
+    pub disk: Option<DiskCheck>,
+    pub processor: Option<ProcessorCheck>,
+    pub uefi: Option<CheckMode>,
+    pub tpm_2_0: Option<CheckMode>,
+    pub secure_boot: Option<CheckMode>,
 }
 
-impl Default for ReadinessChecks {
-    fn default() -> Self {
-        Self {
-            memory: MemoryCheck::default(),
-            disk: DiskCheck::default(),
-            processor: ProcessorCheck::default(),
-            uefi: CheckMode::Fail,
-            tpm_2_0: CheckMode::Fail,
-            // Windows 11 requires firmware that can run Secure Boot, not Secure Boot turned on.
-            secure_boot: CheckMode::Warn,
+impl ReadinessChecks {
+    /// Whether the step sets the check.
+    pub fn is_set(&self, check: ReadinessCheck) -> bool {
+        match check {
+            ReadinessCheck::Memory => self.memory.is_some(),
+            ReadinessCheck::Disk => self.disk.is_some(),
+            ReadinessCheck::Processor => self.processor.is_some(),
+            ReadinessCheck::Uefi => self.uefi.is_some(),
+            ReadinessCheck::Tpm20 => self.tpm_2_0.is_some(),
+            ReadinessCheck::SecureBoot => self.secure_boot.is_some(),
+        }
+    }
+
+    /// Sets the check to its value in `defaults` when it is unset. A set
+    /// check keeps its value.
+    pub fn fill(&mut self, check: ReadinessCheck, defaults: &KindDefaults) {
+        match check {
+            ReadinessCheck::Memory => {
+                self.memory.get_or_insert_with(|| defaults.memory.clone());
+            }
+            ReadinessCheck::Disk => {
+                self.disk.get_or_insert_with(|| defaults.disk.clone());
+            }
+            ReadinessCheck::Processor => {
+                self.processor
+                    .get_or_insert_with(|| defaults.processor.clone());
+            }
+            ReadinessCheck::Uefi => {
+                self.uefi.get_or_insert(defaults.uefi);
+            }
+            ReadinessCheck::Tpm20 => {
+                self.tpm_2_0.get_or_insert(defaults.tpm_2_0);
+            }
+            ReadinessCheck::SecureBoot => {
+                self.secure_boot.get_or_insert(defaults.secure_boot);
+            }
+        }
+    }
+}
+
+/// One of the six checks of a `CheckReadiness` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReadinessCheck {
+    Memory,
+    Disk,
+    Processor,
+    Uefi,
+    Tpm20,
+    SecureBoot,
+}
+
+impl ReadinessCheck {
+    /// Every check, in the order of the fields of [`ReadinessChecks`].
+    pub const ALL: &'static [Self] = &[
+        Self::Memory,
+        Self::Disk,
+        Self::Processor,
+        Self::Uefi,
+        Self::Tpm20,
+        Self::SecureBoot,
+    ];
+
+    /// The check's field name in the JSON format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Disk => "disk",
+            Self::Processor => "processor",
+            Self::Uefi => "uefi",
+            Self::Tpm20 => "tpm_2_0",
+            Self::SecureBoot => "secure_boot",
         }
     }
 }
@@ -1295,24 +1367,20 @@ pub enum CheckMode {
     Off,
 }
 
+/// A set memory check. It holds both its minimum and its mode, so the parser
+/// rejects one that leaves out either.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryCheck {
+    /// Mebibytes, 2^20 bytes.
     pub min_mib: u32,
     pub mode: CheckMode,
 }
 
-impl Default for MemoryCheck {
-    fn default() -> Self {
-        Self {
-            min_mib: 4096,
-            mode: CheckMode::Fail,
-        }
-    }
-}
-
+/// A set disk check. It holds both its minimum and its mode, so the parser
+/// rejects one that leaves out either.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct DiskCheck {
     /// Decimal gigabytes, 10^9 bytes, the unit disks are sold in. A disk sold
     /// as 64 GB holds less than 64 GiB.
@@ -1320,27 +1388,108 @@ pub struct DiskCheck {
     pub mode: CheckMode,
 }
 
-impl Default for DiskCheck {
-    fn default() -> Self {
-        Self {
-            min_gb: 64,
-            mode: CheckMode::Fail,
-        }
-    }
-}
-
+/// A set processor check. It holds both its minimum and its mode, so the
+/// parser rejects one that leaves out either.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct ProcessorCheck {
+    /// Processor cores.
     pub min_cores: u32,
     pub mode: CheckMode,
 }
 
-impl Default for ProcessorCheck {
+/// The readiness check defaults of one image kind: every check set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindDefaults {
+    pub memory: MemoryCheck,
+    pub disk: DiskCheck,
+    pub processor: ProcessorCheck,
+    pub uefi: CheckMode,
+    pub tpm_2_0: CheckMode,
+    pub secure_boot: CheckMode,
+}
+
+impl KindDefaults {
+    /// Whether the two sets give the check the same value.
+    pub fn same(&self, other: &Self, check: ReadinessCheck) -> bool {
+        match check {
+            ReadinessCheck::Memory => self.memory == other.memory,
+            ReadinessCheck::Disk => self.disk == other.disk,
+            ReadinessCheck::Processor => self.processor == other.processor,
+            ReadinessCheck::Uefi => self.uefi == other.uefi,
+            ReadinessCheck::Tpm20 => self.tpm_2_0 == other.tpm_2_0,
+            ReadinessCheck::SecureBoot => self.secure_boot == other.secure_boot,
+        }
+    }
+}
+
+/// The readiness check defaults for each image kind, as server config holds
+/// them. [`crate::plan::plan`] fills each unset check of a `CheckReadiness`
+/// step from the defaults of the kind of the sequence's images.
+///
+/// `Default` gives the values that the server ships with. Windows 11 takes
+/// Microsoft's Windows 11 minimums. Windows 10 and Server take the highest
+/// minimum inside each kind, with the UEFI and TPM checks set to warn. The
+/// Secure Boot check warns for every kind, because Windows 11 requires
+/// firmware that can run Secure Boot, not Secure Boot turned on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadinessDefaults {
+    pub windows_11: KindDefaults,
+    pub windows_10: KindDefaults,
+    pub server: KindDefaults,
+}
+
+impl ReadinessDefaults {
+    /// The defaults of the kind.
+    pub fn of(&self, kind: ImageKind) -> &KindDefaults {
+        match kind {
+            ImageKind::Windows11 => &self.windows_11,
+            ImageKind::Windows10 => &self.windows_10,
+            ImageKind::Server => &self.server,
+        }
+    }
+}
+
+impl Default for ReadinessDefaults {
     fn default() -> Self {
+        // Windows 10 and Server ship the same defaults.
+        let below_windows_11 = KindDefaults {
+            memory: MemoryCheck {
+                min_mib: 2048,
+                mode: CheckMode::Fail,
+            },
+            disk: DiskCheck {
+                min_gb: 32,
+                mode: CheckMode::Fail,
+            },
+            processor: ProcessorCheck {
+                min_cores: 1,
+                mode: CheckMode::Fail,
+            },
+            uefi: CheckMode::Warn,
+            tpm_2_0: CheckMode::Warn,
+            secure_boot: CheckMode::Warn,
+        };
         Self {
-            min_cores: 2,
-            mode: CheckMode::Fail,
+            windows_11: KindDefaults {
+                memory: MemoryCheck {
+                    min_mib: 4096,
+                    mode: CheckMode::Fail,
+                },
+                disk: DiskCheck {
+                    min_gb: 64,
+                    mode: CheckMode::Fail,
+                },
+                processor: ProcessorCheck {
+                    min_cores: 2,
+                    mode: CheckMode::Fail,
+                },
+                uefi: CheckMode::Fail,
+                tpm_2_0: CheckMode::Fail,
+                secure_boot: CheckMode::Warn,
+            },
+            windows_10: below_windows_11.clone(),
+            server: below_windows_11,
         }
     }
 }
@@ -1454,7 +1603,10 @@ macro_rules! non_empty_id {
 }
 
 non_empty_id!(DiskLayoutId);
-non_empty_id!(OsImageRef);
+non_empty_id!(
+    #[derive(PartialOrd, Ord)]
+    OsImageRef
+);
 non_empty_id!(UnattendTemplateId);
 non_empty_id!(ContentRef);
 non_empty_id!(AppId);
