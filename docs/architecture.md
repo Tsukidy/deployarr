@@ -911,7 +911,7 @@ When no resolver returns a task sequence, the agent shows the PC's identity fact
 
 ### Data sources
 
-The order database is reached only from the server. The agent never holds database credentials. MDT puts them in `CustomSettings.ini` and writes the connection string, password included, to its log.
+The order database is reached only from the server. The agent never holds database credentials. MDT puts them in `CustomSettings.ini`.
 
 A data source is a SQL connection that an add-on declares and an admin fills in on the add-on's settings page. The add-on host owns it. The host stores the address, the account, the password, and the CA certificate, opens the connection, and keeps the pool. The add-on holds only the connection's name. See [SQL connections](#sql-connections).
 
