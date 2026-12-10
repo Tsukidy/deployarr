@@ -157,7 +157,9 @@ pub struct ServerImage {
 impl ServerImage {
     /// The first image of `named` whose facts give a Server installation type,
     /// or `None` when there is none. An image with no facts has an unknown
-    /// installation type, so it does not count.
+    /// installation type, so it does not count. `validate` and `plan` fail the
+    /// kept `ApplyOsImage` step that names it with
+    /// [`crate::plan::Rule::UnknownImage`].
     pub fn find<'a>(
         named: impl IntoIterator<Item = &'a OsImageRef>,
         images: &Images,

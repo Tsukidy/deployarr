@@ -2137,32 +2137,85 @@ fn an_image_behind_a_condition_still_counts() {
     assert_eq!(errors.len(), 5, "{errors:?}");
 }
 
+// The rule on an image with no facts. Each kept `apply_os_image` step whose
+// image has no entry in the images fails, because the server does not hold
+// the image.
+
+const UNKNOWN: &str = "unknown-image";
+
+fn unknown_image() -> Rule {
+    Rule::UnknownImage {
+        image: UNKNOWN.parse().expect("a valid image name"),
+    }
+}
+
 #[test]
 fn an_image_with_no_facts_fails_when_a_check_needs_its_kind() {
-    let document = readiness_sequence(json!({ "uefi": "off" }), &[WINDOWS_11, "unknown-image"]);
+    let document = readiness_sequence(json!({ "uefi": "off" }), &[WINDOWS_11, UNKNOWN]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(errors, [error(0x05, vec![3], unknown_image())]);
+    assert_eq!(
+        errors[0].to_string(),
+        format!(
+            "root.children[3], node {}: the server holds no image `unknown-image`",
+            id_text(0x05)
+        )
+    );
+}
+
+#[test]
+fn an_only_image_with_no_facts_gives_one_error_when_a_check_is_unset() {
+    let document = readiness_sequence(json!({}), &[UNKNOWN]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(errors, [error(0x04, vec![2], unknown_image())]);
+}
+
+#[test]
+fn an_image_with_no_facts_fails_when_a_step_sets_every_check() {
+    let document = readiness_sequence(every_check(), &[UNKNOWN]);
+
+    let errors = plan_err(&document);
+
+    assert_eq!(errors, [error(0x04, vec![2], unknown_image())]);
+}
+
+#[test]
+fn an_image_with_no_facts_fails_with_no_check_readiness_step() {
+    let document = root(vec![
+        step(0x02, "win_pe", partition()),
+        step(0x03, "win_pe", image(WINDOWS_11)),
+        group(0x04, vec![step(0x05, "win_pe", image(UNKNOWN))]),
+        when(step(0x06, "win_pe", image(UNKNOWN)), var_exists()),
+    ]);
 
     let errors = plan_err(&document);
 
     assert_eq!(
         errors,
-        [error(
-            0x05,
-            vec![3],
-            Rule::ReadinessUnknownImage {
-                image: "unknown-image".parse().expect("a valid image name"),
-            },
-        )]
+        [
+            error(0x05, vec![2, 0], unknown_image()),
+            error(0x06, vec![3], unknown_image()),
+        ]
     );
-    assert!(
-        errors[0]
-            .to_string()
-            .contains("the server has no facts for the image `unknown-image`"),
-        "{}",
-        errors[0]
-    );
+}
 
-    // A step that sets every check needs no kind.
-    plan_ok(&readiness_sequence(every_check(), &["unknown-image"]));
+#[test]
+fn a_disabled_apply_os_image_step_with_an_image_with_no_facts_passes() {
+    let document = root(vec![
+        step(0x02, "win_pe", check_readiness(json!({}))),
+        step(0x03, "win_pe", partition()),
+        step(0x04, "win_pe", image(WINDOWS_11)),
+        disabled(step(0x05, "win_pe", image(UNKNOWN))),
+        disabled(group(0x06, vec![step(0x07, "win_pe", image(UNKNOWN))])),
+    ]);
+
+    let program = plan_ok(&document);
+
+    assert_eq!(planned_checks(&program, 0x02), windows_11_defaults());
 }
 
 #[test]
@@ -2174,7 +2227,7 @@ fn an_image_with_no_facts_still_lets_the_known_kinds_fail_a_check() {
         .as_object_mut()
         .expect("the checks are an object")
         .remove("memory");
-    let document = readiness_sequence(checks, &[WINDOWS_11, WINDOWS_10, "unknown-image"]);
+    let document = readiness_sequence(checks, &[WINDOWS_11, WINDOWS_10, UNKNOWN]);
 
     let errors = plan_err(&document);
 
@@ -2189,13 +2242,7 @@ fn an_image_with_no_facts_still_lets_the_known_kinds_fail_a_check() {
                     kinds: vec![ImageKind::Windows11, ImageKind::Windows10],
                 },
             ),
-            error(
-                0x06,
-                vec![4],
-                Rule::ReadinessUnknownImage {
-                    image: "unknown-image".parse().expect("a valid image name"),
-                },
-            ),
+            error(0x06, vec![4], unknown_image()),
         ]
     );
 }
@@ -2356,12 +2403,11 @@ fn an_enabled_enable_bitlocker_step_with_only_client_images_passes() {
 
 #[test]
 fn an_image_with_no_facts_does_not_make_a_sequence_count_as_server() {
-    let document = bitlocker_sequence(
-        vec![image_step(0x03, "unknown-image")],
-        vec![bitlocker_step(0x0f)],
-    );
+    let document = bitlocker_sequence(vec![image_step(0x03, UNKNOWN)], vec![bitlocker_step(0x0f)]);
 
-    plan_ok(&document);
+    let errors = plan_err(&document);
+
+    assert_eq!(errors, [error(0x03, vec![1], unknown_image())]);
 }
 
 #[test]

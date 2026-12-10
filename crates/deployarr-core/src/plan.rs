@@ -136,9 +136,11 @@ pub type Expansions = BTreeMap<NodeId, Vec<Step<Action>>>;
 ///
 /// `images` holds the facts of the images that the `ApplyOsImage` steps name,
 /// and `readiness` the readiness check defaults of each image kind from
-/// server config. [`Rule::ReadinessKinds`], [`Rule::ReadinessNoImage`], and
-/// [`Rule::ReadinessUnknownImage`] read them, and [`Rule::ServerBitLocker`]
-/// reads `images`.
+/// server config. [`Rule::ReadinessKinds`] and [`Rule::ReadinessNoImage`]
+/// read them, and [`Rule::UnknownImage`] and [`Rule::ServerBitLocker`] read
+/// `images`. Each kept `ApplyOsImage` step whose image has no facts fails
+/// [`Rule::UnknownImage`], so the server rejects a sequence that names an
+/// image it does not hold.
 pub fn validate(
     sequence: &AuthoredSequence,
     catalog: &Catalog,
@@ -211,9 +213,14 @@ pub fn plan(
     ))
 }
 
-/// The inputs of the readiness rules and of [`Rule::ServerBitLocker`]: the
-/// facts of the images that the `ApplyOsImage` steps name, and the readiness
-/// check defaults of each image kind.
+/// The inputs of [`Rule::UnknownImage`], the readiness rules, and
+/// [`Rule::ServerBitLocker`]: the facts of the images that the `ApplyOsImage`
+/// steps name, and the readiness check defaults of each image kind.
+///
+/// Each kept `ApplyOsImage` step whose image has no facts fails
+/// [`Rule::UnknownImage`], whatever the `CheckReadiness` steps set, and also
+/// when the sequence has no `CheckReadiness` step. It reads the steps that the
+/// program keeps, like the readiness rules.
 ///
 /// The readiness rules read the `ApplyOsImage` and `CheckReadiness` steps
 /// that the program keeps. Conditions pick an `ApplyOsImage` step only at run
@@ -232,8 +239,10 @@ pub fn plan(
 ///   Otherwise it takes the default that they share.
 /// - With no kept `ApplyOsImage` step, the check fails
 ///   [`Rule::ReadinessNoImage`].
-/// - Each kept `ApplyOsImage` step whose image has no facts fails
-///   [`Rule::ReadinessUnknownImage`], because its kind is unknown.
+/// - An image with no facts has an unknown kind, so no unset check takes a
+///   default. Its step already fails [`Rule::UnknownImage`], so the readiness
+///   rules add no error of their own for it. The kinds that are known can
+///   still fail a check with [`Rule::ReadinessKinds`].
 #[derive(Debug, Clone, Copy)]
 struct ImageInputs<'a> {
     images: &'a Images,
@@ -400,10 +409,11 @@ pub enum Rule {
     /// sequence has no `ApplyOsImage` step whose kind could give the default.
     /// The program drops disabled nodes, so they do not count.
     ReadinessNoImage { check: ReadinessCheck },
-    /// The step is an `ApplyOsImage` whose image has no facts, and a
-    /// `CheckReadiness` step leaves a check unset, so the check needs the
-    /// image's kind. The program drops disabled nodes, so they do not count.
-    ReadinessUnknownImage { image: OsImageRef },
+    /// The step is an `ApplyOsImage` whose image has no facts in the images
+    /// that [`validate`] and [`plan`] take, so the server does not hold it.
+    /// It fails whatever the `CheckReadiness` steps set. The program drops
+    /// disabled nodes, so they do not count.
+    UnknownImage { image: OsImageRef },
     /// The step is an `EnableBitLocker`, and the sequence counts as Server:
     /// an `ApplyOsImage` step names `image`, whose installation type is
     /// `installation_type`, `Server` or `Server Core`. `image` is the first
@@ -488,10 +498,7 @@ impl fmt::Display for Rule {
                 "the sequence has no `apply_os_image` step whose image kind gives the default, so this `check_readiness` step must set the `{}` check",
                 check.name()
             ),
-            Self::ReadinessUnknownImage { image } => write!(
-                f,
-                "the server has no facts for the image `{image}`, so a `check_readiness` step that leaves a check unset cannot take the default for its kind"
-            ),
+            Self::UnknownImage { image } => write!(f, "the server holds no image `{image}`"),
             Self::ServerBitLocker {
                 image,
                 installation_type,
