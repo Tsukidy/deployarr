@@ -21,7 +21,7 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 - 16 GB of memory and 100 GB of free disk. The check runs the three VMs at once, with 4 GB each.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
-- About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO.
+- About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO. The [virtio drivers](#the-virtio-drivers) add a 0.9 GB ISO.
 
 By default the lab bridge has no uplink. The VMs reach only the host, and nothing on your network reaches the VMs. This stays true for IPv4 when the host forwards IPv4 for another reason. `up` adds rules that stop the host from forwarding IPv4 between the bridge and another interface. [Step 4](#4-start-the-lab-network) describes them. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step turns on the uplink. [Turn on the uplink](#turn-on-the-uplink) says how.
 
@@ -231,6 +231,57 @@ The [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) also deploys
 | `sources\install.wim` | Build 26100, service build 1742, 4 editions. Index 2 is Windows Server 2025 Standard Evaluation with Desktop Experience, with the installation type `Server` and the edition ID `ServerStandardEval`. |
 
 The SHA-256 comes from a download of the file that `https://go.microsoft.com/fwlink/?linkid=2293312` resolved to on 2026-12-09. The `install.wim` values come from the script in [Windows images](../tools/re/README.md#windows-images), run the same day.
+
+### The virtio drivers
+
+The lab VMs have virtio disk and network devices. [Test lab](roadmap.md#test-lab) says where their drivers come from. Until the [M6 check](roadmap.md#m6-drivers), the M1 to M5 runs take them from the lab driver folder that the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) names. This step fills that folder. The PXE experiments do not use it.
+
+The drivers come from the virtio-win project. Its [README](https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md) links a stable ISO and says "The `stable` builds of virtio-win roughly correlate to what was shipped with the most recent Red Hat Enterprise Linux release." On 2026-12-10, the README's stable ISO link redirected to version 0.1.302, which the lab uses.
+
+1. Download the ISO of that version from the project's archive:
+
+	```bash
+	curl -L -o ~/Downloads/virtio-win-0.1.302.iso https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso
+	```
+
+2. Check the ISO. The project publishes no hash for it. The `CHECKSUM` file in the same folder lists MD5 sums of the RPM files only (checked on 2026-12-10). So compare its SHA-256 with the table below:
+
+	```bash
+	sha256sum ~/Downloads/virtio-win-0.1.302.iso
+	```
+
+3. Copy the driver packages that the lab needs into the lab driver folder:
+
+	```bash
+	mkdir -p ~/deployarr-lab/drivers
+	7z x -y -o"$HOME/deployarr-lab/drivers" ~/Downloads/virtio-win-0.1.302.iso 'viostor/w10/amd64/*' 'viostor/w11/amd64/*' 'viostor/2k25/amd64/*' 'NetKVM/w11/amd64/*' 'NetKVM/2k25/amd64/*'
+	```
+
+4. Check who signed each package's catalog. Each one prints `CN = Microsoft Windows Hardware Compatibility Publisher`:
+
+	```bash
+	for cat in ~/deployarr-lab/drivers/*/*/amd64/*.cat; do echo "$cat"; openssl pkcs7 -inform DER -in "$cat" -print_certs -noout | grep subject=; done
+	```
+
+A later version can have a different hash. Then the table does not apply. Report the new file's name and SHA-256 with the result.
+
+| Item | Value |
+| --- | --- |
+| File | `virtio-win-0.1.302.iso`, 877,373,440 bytes |
+| SHA-256 | `303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d` |
+| Driver version | Each INF below has `DriverVer = 07/22/2026,100.103.104.30200`. |
+
+| Folder | INF class | Device | For |
+| --- | --- | --- | --- |
+| `viostor/w11/amd64` | SCSIAdapter | virtio disk | WinPE and Windows 11 |
+| `viostor/w10/amd64` | SCSIAdapter | virtio disk | Windows 10 22H2 |
+| `viostor/2k25/amd64` | SCSIAdapter | virtio disk | Windows Server 2025 |
+| `NetKVM/w11/amd64` | Net | virtio-net | WinPE and Windows 11 on the UEFI VMs |
+| `NetKVM/2k25/amd64` | Net | virtio-net | Windows Server 2025 on the UEFI VMs |
+
+The For column follows the folder names. That WinPE 10.0.26100 takes the `w11` packages is inferred from its build. Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the signer were read from the files above on 2026-12-10.
+
+The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). It does not say whether that covers WinPE or Windows Server 2025. No lab run has loaded these drivers yet.
 
 ## 7. Report the result
 
