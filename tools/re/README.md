@@ -11,6 +11,8 @@ This page is for every agent that downloads, unpacks, or decompiles a research s
 | MDT 8450 and 8456 scripts and templates | `Source/MDT.8450` and `Source/MDT.8456` in [keithga/DeployShared](https://github.com/keithga/DeployShared) | none, pinned to git commit `460f6f9f60e7ac43bedeb20e6ff17e1dbdd30310` |
 | ConfigMgr 2509 installer (`ConfigMgr_2509.exe`) | `https://go.microsoft.com/fwlink/?linkid=2350307&clcid=0x409&culture=en-us&country=us` | `4cb0380e2b1c43f1e0b2da266beddd1b975dd72537f8d8113c702eadf1e6e313` |
 | WinPE add-on for ADK 10.1.26100.9457 (`adkwinpesetup.exe`) | `https://go.microsoft.com/fwlink/?linkid=2289981` | `d4de67acc83de253ccc941dd0590808d83726bdd8ea768a374a7beaff7949d6a` |
+| Windows 10 Enterprise 2015 LTSB evaluation ISO, English (`10240.16384.150709-1700.TH1_CLIENTENTERPRISE_S_EVAL_X64FRE_EN-US.ISO`) | `https://download.microsoft.com/download/6/2/4/624ECF83-38A6-4D64-8758-FABC099503DC/10240.16384.150709-1700.TH1_CLIENTENTERPRISE_S_EVAL_X64FRE_EN-US.ISO` | `94695bc18179d9f9111b36805111594b7537c965d45f72b319485e95d438f571` |
+| Windows Server 2016 evaluation ISO, English (`Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO`) | `https://go.microsoft.com/fwlink/p/?LinkID=2195174` | `1ce702a578a3cb1ac3d14873980838590f06d5b7101c5daaccbac9d73f1fb50f` |
 
 The research on `iswalnum` reads `msvcr120.dll` from the MDT 8450 installer ([MDT 8450 sources](../../docs/research/mdt-8450-binaries.md#sources)). The research on the `PROCESS` environment reads the `WinPE-Scripting` package from the WinPE add-on, as [The WinPE-Scripting package](#the-winpe-scripting-package) says. Neither is a new source.
 
@@ -166,6 +168,30 @@ The script checks no hash of a whole file. To tell when Microsoft changed a file
 | `linkid=2293312` | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso` | 6014152704 | none |
 
 Its values matched the table. Image 1 of each ESD, `Windows Setup Media`, has no `WINDOWS` element, so the script prints `-` for its values. The script also prints the Windows Server 2016 `boot.wim`, which the table leaves out. It gave `WindowsPE`, `WindowsPE`, 9, and 10.0.14393 for both of its images.
+
+## Full OS
+
+`tools/re/full-os/reproduce.sh` rebuilds the full-OS module lists for the oldest releases in [Supported Windows releases](../../docs/architecture.md#supported-windows-releases). Pass `10240`, `14393`, or both. With no release, it does both:
+
+| Release | ISO | Research page |
+| --- | --- | --- |
+| `10240` | Windows 10 Enterprise 2015 LTSB evaluation, English | [Windows 10 Enterprise 2015 LTSB evaluation ISO 10240.16384 reference](../../docs/research/windows-10-ltsb-2015-eval-10240.16384.md) |
+| `14393` | Windows Server 2016 evaluation, English | [Windows Server 2016 evaluation ISO 14393 refresh reference](../../docs/research/windows-server-2016-eval-14393-refresh.md) |
+
+For each release, the script downloads the whole ISO to `"$SCRATCH/full-os/dl"` and checks its size and SHA-256 against the values in the script. The hash covers the whole file, unlike the range requests of [Windows images](#windows-images). An ISO already there with the right hash is not downloaded again. The script unpacks `sources/install.wim` with `7z`, lists the WIM, and unpacks each image's `Windows/System32/apisetschema.dll`. It reads the image values from the XML data that the WIM header points to, because `7z` does not print that XML for a WIM with more than one image. It needs bash 4.4 or later, `curl`, `7z`, `sha256sum`, and Python 3.10 or later with no extra packages. It reuses the schema parser in `tools/re/winpe/winpe_dlls.py`. A run of both releases took 19 GB in its work folder:
+
+```bash
+bash tools/re/full-os/reproduce.sh "$SCRATCH/full-os"
+```
+
+It writes four files for each release to `"$SCRATCH/full-os/out"`, each named after the research page:
+
+- `<page>-x64-dlls.txt`, the module and API set names that every image in the WIM has
+- `<page>-apisets.tsv`, every API set of each image and whether it resolves there
+- `<page>-image-differences.tsv`, the names that only some images have
+- `<page>-summary.txt`, the link, the URL it resolved to, the sizes, hashes, `ETag`, and `Last-Modified` header, each image's values from the XML, and the counts
+
+Copy each `<page>-x64-dlls.txt` to `docs/research/`. For each image N, the summary's `image_N_apiset_hashed_length_ends_at_last_hyphen` and `image_N_apiset_hash_values_of_hashed_name` counts tell whether the cut at the last hyphen holds for its schema. If they are lower than `image_N_apiset_entry_count`, the import check needs another rule for that list. Record that on the research page. `tools/test_full_os_dlls.py` tests the helper `full_os_dlls.py`, and CI runs it with the other tool tests.
 
 ## Pitfalls
 
