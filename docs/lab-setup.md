@@ -244,6 +244,8 @@ Never attach the Windows files or a capture that holds file data.
 
 ## Run an experiment
 
+[Run an experiment with the harness](#run-an-experiment-with-the-harness) says how `tools/lab/experiment.sh` runs all three from a config file. The steps below run them by hand.
+
 An experiment runs the PXE prototype, a capture, and a VM, each in its own terminal. Start them in that order. On the lab host, the `uefi` VM sent its first DHCP Discover 1.4 seconds after `vm.sh` started, so the prototype and the capture must already run.
 
 Run the PXE prototype with one of the TFTP folders. Its [README](../tools/pxe-prototype/README.md) gives the command for each experiment. In the lab, the address is `10.41.0.1`, the interface is `br-lab`, and the root is `~/deployarr-lab/tftp/2011` or `~/deployarr-lab/tftp/2023`. For example:
@@ -337,6 +339,101 @@ Give the size in bytes, not with a suffix. `qemu-img` reads `32G` as 32 GiB, whi
 To go back to 64 GiB, stop the VM, delete its disk image again, and start it without `LAB_DISK_BYTES`. Resetting the VM's folder, as the next paragraph says, also brings back the 64 GiB disk.
 
 To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
+
+### Run an experiment with the harness
+
+`tools/lab/experiment.sh` runs one experiment from a config file. It starts the PXE prototype, the capture, and a VM under a time limit, takes screendumps, and stops the VM when a stop rule fires. Then it derives the results that the research pages cite. A ticket gives its own values in the config file, so it copies no run script of an earlier ticket.
+
+Each ticket has a run folder, `~/deployarr-lab/runs/<ticket>`, and a git worktree on a branch whose name holds the ticket number. Create the run folder, and write the config file in it, such as `~/deployarr-lab/runs/<ticket>/experiment.conf`:
+
+```ini
+[experiment]
+ticket = 570
+run_folder = ~/deployarr-lab/runs/570
+worktree = ~/deployarr-wt/lab-570-run-harness
+name = standard-boot-menu
+lab_pin = <commit ID>
+
+[run uefi2023-standard-menu-control]
+vm = uefi2023
+chain = single
+base = 2023
+store = stores/uefi-standard-menu.bcd
+store_sha256 = 80c2217156be146cb0a2050710e5564523cc6adbd87f92ab734189471fdb8228
+loader_wait = 30
+no_loader_cap = 240
+hard_cap = 300
+```
+
+The `[experiment]` section sets the values that every run of the ticket shares:
+
+| Parameter | What it sets |
+| --- | --- |
+| `ticket` | The issue number. `run_folder` must be `~/deployarr-lab/runs/<ticket>`, and the worktree's branch name must hold the number. |
+| `run_folder` | The ticket's run folder. Every file a run writes goes in `<run_folder>/<run>/`. |
+| `worktree` | The top of the ticket's git worktree. `copy` copies the committed files into its `docs/research/pxe-lab/captures/`. |
+| `name` | The research page's name. It starts the name of every committed file, such as `<name>-<run>.pcapng`. |
+| `lab_pin` | The full commit ID that `tools/lab/` and `tools/pxe-prototype/` must match in the checkout that runs the harness |
+
+Each `[run <run>]` section sets one run. A run name holds lowercase letters, digits, and hyphens:
+
+| Parameter | What it sets |
+| --- | --- |
+| `vm` | The VM, `uefi`, `uefi2023`, or `bios`, as `lab.conf` names them |
+| `chain` | The prototype's `--chain`, `single` or `two-stage` |
+| `base` and `store` | The lab root under `~/deployarr-lab/tftp/`, such as `2023`, and the run's store. The `root` command builds the run's TFTP root from them. |
+| `root` | Instead of `base` and `store`, a TFTP root that the ticket built itself in the run folder |
+| `store_sha256` | The SHA-256 of the store that the root serves at `boot/uefi.bcd` or `boot/bios.bcd` |
+| `loader_wait` | Seconds to run on after the first `UnlockToken` request, the OS loader's first request |
+| `no_loader_cap` | Seconds after the VM start to stop when no `UnlockToken` request came |
+| `hard_cap` | Seconds after the VM start to stop in any case. QEMU's time limit is 120 seconds more, the capture's 300 seconds more, and the prototype's 360 seconds more. |
+| `quiet_after` and `quiet_wait` | Optional, both or neither. Once the VM asks for this file name, stop after `quiet_wait` seconds with no new prototype log line. |
+| `hold_screen` | Optional. The name of the hold screen in `selected.txt`, `hold` by default, such as `menu` for a boot menu |
+
+A relative path is relative to the run folder. `store` must be in the run folder or the worktree, and `root` in the run folder, after links are followed. The config file must be in one of them too. A missing parameter, an unknown one, a bad value, or a path outside stops the harness before it starts any process. It exits with code 2 and names the value.
+
+Build the run's root. Each file of the root is a hard link to the lab root, except the store, which is a copy with one link. `<run_folder>/roots/<run>-build.txt` records each link and ends `ROOT-OK`:
+
+```bash
+tools/lab/experiment.sh root ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+```
+
+Bring the lab network up with the uplink off, as [Start the lab network](#4-start-the-lab-network) says. Then run the experiment as your user, not with `sudo`. It uses `sudo -n` for the prototype, `dumpcap`, and `network.sh status`:
+
+```bash
+tools/lab/experiment.sh run ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+```
+
+Before it starts anything, `run` checks the config again. It checks the root's links and store, that the checkout has no local change in `tools/lab/` or `tools/pxe-prototype/` and matches `lab_pin`, and that the run's folder does not exist. Then it takes two locks, `<run_folder>/.run.lock` and `~/deployarr-lab/runs/.lab-run.lock`, and runs the idle check, which `tools/lab/experiment.sh idle` prints on its own. A held lock or a busy lab stops it with code 4. It exits with code 0 when the run finished, whatever the boot did, and with code 3 on a lab fault. Its cleanup stops every process it started.
+
+Then derive the results. For a run that the page uses, copy its committed files into the worktree. Neither step needs the lab:
+
+```bash
+tools/lab/experiment.sh derive ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+```
+
+```bash
+tools/lab/experiment.sh copy ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+```
+
+`derive` writes the reduced capture, its DHCP decode, and the selected screendumps to `<run_folder>/commit/`. It fails when a file's SHA-256 is in `~/deployarr-lab/tftp/manifest.txt` or in the root. `copy` copies them only after `derive` passed, and checks the capture again in the worktree.
+
+The run's folder holds these files:
+
+| File | What it holds |
+| --- | --- |
+| `times.txt` | Each step's time, with `epoch=` and `uptime=`. Also the stop rule that fired as `stop-rule=`, the host's boot ID before and after the VM, `journal_boot_markers=`, `qemu_exit=`, `capture_discovers=`, `store_served=`, and `run_exit=` |
+| `env.txt` | The config, the kernel, the package versions, the firmware hashes, the checkout's and the worktree's commits, and the size and SHA-256 of each file of the root but `boot.wim` |
+| `tools.sha256` | The SHA-256 of each file of `tools/lab/` and `tools/pxe-prototype/` that the run used |
+| `preflight.txt` | The idle check before the run |
+| `prototype.log`, `capture.pcapng`, `dumpcap.log`, `dnsmasq.log`, `serial.log` | The prototype's log, the full capture, and the logs of `dumpcap`, `dnsmasq`, and the VM's serial port |
+| `shots/` | A screendump about every second, one more when a log line names a font, a `.mui` file, a `\resources\` path, `missing.sdi`, or `UnlockToken`, and a last one before the stop. `shots/shots.tsv` lists each with its reason. |
+| `qmp-events.log`, `journal-boots.txt` | Every QMP event, with the `SHUTDOWN` event's `reason`, and the journal's boot list, for [the early-end rule](research/pxe-lab/standard-boot-menu.md#the-early-end-rule) |
+| `vmfolder.txt`, `<vm>/` | The check that a UEFI VM's `vars.fd` is a fresh copy of its template, and the VM's own folder |
+| `*-proc.txt`, `qemu-cmdline.txt`, `leftovers.txt` | The command line of each process the run started, and any process that still ran after it |
+| `derived/` | From `derive`: `requests.txt`, `rrq-seq.txt`, `capture-checks.txt`, `tftp-rrq.tsv`, `dhcp-client.tsv`, `winpe-dhcp.txt`, `frames.txt`, `selected.txt`, `pngcheck.txt`, `early-end.txt`, `secure-boot.txt` for a UEFI VM, `root-files.sha256`, `commit-checks.txt`, `summary.txt`, and `derive-ok` when every check passed |
+
+`python3 -I tools/lab/experiment.py judge <run folder>` applies the early-end rule to one run. `python3 -I tools/lab/experiment.py same <run folder> <repeat run folder>` compares a run with its repeat. `tools/lab/frames.py` prints the screendumps' text bands and compares two frames.
 
 ## Turn on the uplink
 
