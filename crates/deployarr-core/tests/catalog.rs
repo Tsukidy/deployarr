@@ -3,9 +3,11 @@
 
 use std::collections::BTreeSet;
 
+use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::addon::AddOnRef;
 use deployarr_core::catalog::{Availability, Catalog, requirements};
 use deployarr_core::end_state::EndState;
+use deployarr_core::image::Images;
 use deployarr_core::lookup::ResolverInput;
 use deployarr_core::plan::{SaveCheck, validate};
 use deployarr_core::sequence::{AuthoredSequence, RunIn};
@@ -142,10 +144,23 @@ fn validate_reads_the_step_kinds_of_the_catalog() {
     };
 
     let known = AuthoredSequence::from_json(&document("acme.autopilot")).expect("it parses");
-    assert_eq!(validate(&known, &catalog), []);
+    assert_eq!(
+        validate(
+            &known,
+            &catalog,
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
+        []
+    );
 
     let unknown = AuthoredSequence::from_json(&document("acme.gone")).expect("it parses");
-    let findings = validate(&unknown, &catalog);
+    let findings = validate(
+        &unknown,
+        &catalog,
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
     assert!(matches!(
         findings.as_slice(),
         [finding] if finding.check == SaveCheck::UnknownStepKind { kind: kind("acme.gone", "register") }

@@ -17,6 +17,7 @@ pub mod condition;
 pub mod end_state;
 pub mod evaluate;
 pub mod form;
+pub mod image;
 pub mod join;
 pub mod lifecycle;
 pub mod lookup;

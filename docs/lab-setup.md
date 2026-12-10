@@ -21,7 +21,7 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 - 16 GB of memory and 100 GB of free disk. The check runs the three VMs at once, with 4 GB each.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
-- About 10 GB of downloads. The Windows ISO is 9 GB of it.
+- About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO.
 
 By default the lab bridge has no uplink. The VMs reach only the host, and nothing on your network reaches the VMs. This stays true for IPv4 when the host forwards IPv4 for another reason. `up` adds rules that stop the host from forwarding IPv4 between the bridge and another interface. [Step 4](#4-start-the-lab-network) describes them. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step turns on the uplink. [Turn on the uplink](#turn-on-the-uplink) says how.
 
@@ -145,7 +145,7 @@ The check takes about a minute. It starts a packet capture and the [PXE prototyp
 - The PXE prototype answers each VM on port 4011.
 - Each UEFI VM refuses the unsigned program with `Access Denied`, so Secure Boot is on.
 
-The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the logs, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
 
 `network.txt` shows whether the uplink was on, the value of `net.ipv4.ip_forward`, and the DHCP options of the running dnsmasq. With the uplink off, a line that starts with `The host forwards no IPv4` follows, and then the rules of `ip deployarr_lab_isolate`, as in [step 4](#4-start-the-lab-network). If that table is missing, one line says so in their place and names the full path of `network.sh`. With the uplink on, the uplink's rules follow, with their counters and the name of the host's interface to its default route. The file also holds the IPv4 and link-local IPv6 addresses of `br-lab`, the MAC addresses of the tap devices and of `veth-lab-dhcp`, and the process ID of dnsmasq. If `status` fails, the check prints a warning, keeps what `status` printed, and goes on. The result does not change.
 
@@ -201,6 +201,36 @@ Both folders have the same layout:
 | `boot/uefi.bcd`, `boot/bios.bcd` | The default stores, which the prototype serves unless told otherwise |
 | `boot/uefi-nopath.bcd`, `boot/bios-nopath.bcd` | The stores with no loader `path`, for #29 |
 | `boot/uefi-maxtftp.bcd`, `boot/bios-maxtftp.bcd` | The stores with a TFTP block size of 32768 and a window size of 32, for #30 |
+
+### The Windows 10 and Windows Server images
+
+The [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) also deploys a Windows 10 image and a Windows Server image. [Test lab](roadmap.md#test-lab) names them. The PXE experiments do not use them. As with the Windows 11 ISO, an agent on the lab host fetches only a link that a person gives it, and the repository never holds the images.
+
+1. Download the Windows 10 ISO from Microsoft's [Windows 10 download page](https://www.microsoft.com/software-download/windows10ISO). A person opens the page in a browser. Choose Windows 10 (multi-edition ISO), then English, not English International, then the 64-bit download. Either let the browser download the ISO, or copy the download link for the lab host to fetch.
+2. Check the Windows 10 ISO. Its SHA-256 must match the English 64-bit line under Verify your download on the same page:
+
+	```bash
+	sha256sum ~/Downloads/<Windows 10 ISO>.iso
+	```
+
+	The agent does not read the expected value from Microsoft's page. The person who gets the ISO copies the English 64-bit line and gives it to the agent.
+
+3. Download the Windows Server 2025 evaluation ISO from Microsoft's [Evaluation Center](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025). A person opens the page in a browser. The page says "Register, then download and install." Choose the ISO download in English, 64-bit edition. Either let the browser download the ISO, or copy the download link for the lab host to fetch.
+4. Check the Windows Server ISO. The Evaluation Center page gives no hash (checked on 2026-12-09), so compare its SHA-256 with the table below:
+
+	```bash
+	sha256sum ~/Downloads/<Windows Server ISO>.iso
+	```
+
+	A later download can have a different file name and hash. Then the table does not apply. Report the new file's name and SHA-256 with the result.
+
+| Item | Value |
+| --- | --- |
+| File | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso`, 6,014,152,704 bytes |
+| SHA-256 | `d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d` |
+| `sources\install.wim` | Build 26100, service build 1742, 4 editions. Index 2 is Windows Server 2025 Standard Evaluation with Desktop Experience, with the installation type `Server` and the edition ID `ServerStandardEval`. |
+
+The SHA-256 comes from a download of the file that `https://go.microsoft.com/fwlink/?linkid=2293312` resolved to on 2026-12-09. The `install.wim` values come from the script in [Windows images](../tools/re/README.md#windows-images), run the same day.
 
 ## 7. Report the result
 
