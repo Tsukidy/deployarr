@@ -83,7 +83,7 @@ When you change the state, remove the old state label in the same call. An issue
 
 ### Close an issue
 
-Post the explanation as a comment first. Then close it. Before you close an issue as not planned, follow [Before a not-planned close](#before-a-not-planned-close).
+Post the explanation as a comment first. Then close it. Before you post the explanation for a not-planned close, follow [Before a not-planned close](#before-a-not-planned-close).
 
 - MCP: `issue_write` with `method: update`, `state: closed`, and `state_reason` set to `completed`, `not_planned`, or `duplicate`. With `duplicate`, also set `duplicate_of` to the number of the kept issue.
 - `gh`: `gh issue close <number> --reason completed`, `gh issue close <number> --reason "not planned"`, or `gh issue close <number> --duplicate-of <kept number>` for a duplicate. On an issue that is already closed, `gh issue close --comment` drops the comment and still succeeds.
@@ -117,12 +117,12 @@ A ticket is unblocked when every issue in its section is closed.
 
 A ticket whose blocker is still listed and was closed as not planned should not happen, as [Take a ticket](#take-a-ticket) says. So before a session closes an issue as not planned, it checks the tickets that wait on it. This holds for every not-planned close by a session, including the close in Take a ticket and the `wontfix` close in [Triage](triage-labels.md#triage).
 
-1. Find the open issues that list the issue under `## Blocked by`. Search as in [Tools](#tools), with `is:open` and the issue's number in place of `<words>`. Read the `## Blocked by` section of each result.
+1. Find the open issues that list the issue under `## Blocked by`. Search as in [Tools](#tools), with `is:open` and the issue's number in place of `<words>`. Read the `## Blocked by` section of each result. Decide for every waiting ticket before you edit any.
 2. For each waiting ticket that should still happen, remove the line in one body edit. Write `None (can start immediately).` if no line is left. A ticket that replaces the issue, or that the owner wants done, should still happen. Name each such ticket in the closing comment.
 3. Keep the line only when the waiting ticket should not happen either. The next session that takes it closes it as not planned, as Take a ticket says.
-4. When the owner's answers do not settle whether a waiting ticket should still happen, ask the owner in the session. Post the answer on the waiting ticket as an `Owner input:` comment, then do what the owner said. With no owner in the session, leave the issue open, and get the owner's answer as [Take a ticket](#take-a-ticket) says for an owner who is not in the session.
+4. When the owner's answers do not settle whether a waiting ticket should still happen, ask the owner in the session. Post the answer on the waiting ticket as an `Owner input:` comment, then do what the owner said. With no owner in the session, edit no waiting ticket, leave the issue open, and get the owner's answer as [Take a ticket](#take-a-ticket) says for an owner who is not in the session.
 
-A ticket ruled out of a wayfinder map follows [Rule a ticket out of scope](#rule-a-ticket-out-of-scope), which already does these steps. A question that the owner closes as not planned is the owner's close, not a session's. Its waiting tickets keep the line and should not happen, as [Write tickets](agent-brief.md#write-tickets) says.
+A ticket ruled out of a wayfinder map follows [Rule a ticket out of scope](#rule-a-ticket-out-of-scope), which has its own steps for the tickets that wait on it, in place of these. A question that the owner closes as not planned is the owner's close, not a session's. Its waiting tickets keep the line and should not happen, as [Write tickets](agent-brief.md#write-tickets) says.
 
 ## Frontier
 
