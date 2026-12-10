@@ -101,7 +101,11 @@ The `ccr/ready_for_review` path in [REST fallback](#rest-fallback) works only th
 
 A ticket lists the tickets it waits on in a `## Blocked by` section of its body, one `- #<number>` line each, or `None (can start immediately).` The section is the source of truth.
 
+The section names issues only, never a pull request. Each line is a bare `- #<number>` with no other text. A note about a blocker, such as the pull request that closed it or why it blocks, goes in the body above the section.
+
 The GitHub MCP tools cannot create GitHub's native blocking links. The Blocked by workflow does it instead. When an issue is opened, edited, or reopened, the workflow reads the section and makes the issue's native "blocked by" links match it. It adds missing links and removes links the section no longer lists. An issue with no `## Blocked by` section keeps its links unchanged.
+
+The workflow counts every `#<number>` in the section as a blocker, except one in code or in an HTML comment. A note that names another issue adds a wrong link. A number that is a pull request fails the run with the error `it is a pull request, not an issue`.
 
 To change a ticket's blockers, edit its section. A link added in the GitHub UI disappears at the next edit of the body unless the section lists it.
 
