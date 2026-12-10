@@ -193,6 +193,32 @@ It writes four files for each release to `"$SCRATCH/full-os/out"`, each named af
 
 Copy each `<page>-x64-dlls.txt` to `docs/research/`. For each image N, the summary's `image_N_apiset_hashed_length_ends_at_last_hyphen` and `image_N_apiset_hash_values_of_hashed_name` counts tell whether the cut at the last hyphen holds for its schema. If they are lower than `image_N_apiset_entry_count`, the import check needs another rule for that list. Record that on the research page. `tools/test_full_os_dlls.py` tests the helper `full_os_dlls.py`, and CI runs it with the other tool tests.
 
+## Virtio INF search
+
+`tools/re/virtio-inf/reproduce.sh` searches the INF files of Windows images for virtio device IDs, which start with `PCI\VEN_1AF4`. Pass the sources to read. With no source, it reads all four, one at a time:
+
+| Source | File | Check | Images read | Research page |
+| --- | --- | --- | --- | --- |
+| `server2025` | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso` from `https://go.microsoft.com/fwlink/?linkid=2293312` | 6,014,152,704 bytes, SHA-256 `d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d` | `sources/boot.wim` index 1 and 2, `sources/install.wim` index 2 | [Windows Server 2025 evaluation ISO 26100.1742 virtio INF reference](../../docs/research/windows-server-2025-eval-26100.1742.md) |
+| `win11-24h2` | The `CLIENTCONSUMER_RET` en-us x64 ESD in the catalog at `https://go.microsoft.com/fwlink/?linkid=2156292` | The size and SHA-1 that the catalog gives | Each `WindowsPE` image, Home, and Pro | [Windows 11 24H2 consumer ESD 26100.4349 virtio INF reference](../../docs/research/windows-11-24h2-consumer-esd-26100.4349.md) |
+| `win10-22h2` | The `CLIENTCONSUMER_RET` en-us x64 ESD in the catalog at `https://go.microsoft.com/fwlink/?linkid=841361` | The size and SHA-1 that the catalog gives | Each `WindowsPE` image, Home, and Pro | [Windows 10 22H2 consumer ESD 19045.3803 virtio INF reference](../../docs/research/windows-10-22h2-consumer-esd-19045.3803.md) |
+| `winpe` | The ADK WinPE add-on's x64 `winpe.wim`, through `tools/re/winpe/reproduce.sh` | SHA-256 `fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197` | Index 1 | [Virtio drivers](../../docs/research/winpe-10.1.26100.9457.md#virtio-drivers) in the WinPE reference |
+
+The script picks images by the `EDITIONID` and `INSTALLATIONTYPE` in each WIM's XML, and stops when a choice matches no image. Home is `Core` and Pro is `Professional`, both with installation type `Client`. For each image, it lists the WIM with `7z`, unpacks every file that ends in `.inf`, wherever it is in the image, and reads each one. A file with a UTF-16 or UTF-8 byte order mark is read in that encoding. A file without one is read as UTF-16 when zero bytes fill more than half of its odd bytes, and as 8-bit text otherwise. A file whose first four bytes, or the four after them, are `PA30` or `PA31` holds a delta, not INF text. The script counts deltas and does not read them. It also counts the deltas whose file name matches no INF file that it read in the same image. The search ignores letter case. It counts the INF files in `Windows\INF`, in `Windows\System32\DriverStore\FileRepository`, and elsewhere. It also looks for `VEN_1AF4` with any bus prefix and for `SUBSYS_xxxx1AF4`, and it counts the INF files that name the e1000 ID `PCI\VEN_8086&DEV_100E` as a control. A control count above zero shows that the search decoded the files.
+
+It needs bash 4.4 or later, `curl`, `7z`, `sha1sum`, `sha256sum`, and Python 3.10 or later with no extra packages. The `winpe` source also needs `msiinfo`, as [WinPE](#winpe) says. The ISO and the WIM files unpacked from it take about 12 GB at once. An ESD takes its own size, about 5 GB, because the script unpacks the INF files from it directly. The script deletes them when it finishes a source. Set `KEEP_DOWNLOADS=1` to keep them:
+
+```bash
+bash tools/re/virtio-inf/reproduce.sh "$SCRATCH/virtio-inf"
+```
+
+It writes two files for each source to `"$SCRATCH/virtio-inf/out"`, each named after the research page:
+
+- `<page>-virtio.tsv`, each INF that names a `PCI\VEN_1AF4` ID, with the IDs, and each line of another INF that only the wider search matches
+- `<page>-summary.txt`, the link, the URL it resolved to, the size, the SHA-256, the `ETag` and `Last-Modified` headers, each image's values from the XML, and the counts for each image read
+
+A run of all four sources on 2026-12-10 took 10 minutes and 26 seconds. It leaves the INF files in `"$SCRATCH/virtio-inf/inf/<page>"`, one folder for each image. The `.tsv` file holds a header line and nothing else when no INF matches. `tools/test_virtio_inf.py` tests the helper `virtio_inf.py`, and CI runs it with the other tool tests.
+
 ## Pitfalls
 
 - Each `rea` command that uses Ghidra analyzes the binary from scratch, even with `--snapshot`. One query took about 45 to 60 seconds on `TsManager.exe`, and a full export of `TsCore.dll` took about 8 minutes. Export each binary once with `decompile-all`, then search the files.
