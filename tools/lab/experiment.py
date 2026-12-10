@@ -15,6 +15,8 @@ Usage: python3 -I experiment.py <command> ...
                              Check that a run and its repeat ended the same.
   qmp <socket> <log>         Log every QMP event of a VM. experiment.sh only.
   mon <socket> <command...>  Send one HMP command. experiment.sh only.
+  procs                      List the lab processes: QEMU, dumpcap, swtpm, the
+                             PXE prototype, and the lab check. Exit 1 when one runs.
 
 docs/lab-setup.md, section Run an experiment, describes the config file and
 the run folder. In short, the config is an INI file:
@@ -1017,6 +1019,59 @@ def copy_run(c):
     return done(True)
 
 
+# ---------- Lab processes ----------
+
+def process_kind(argv, comm):
+    """The lab process that a process is, from its name and argument vector, or None.
+
+    Only the program and its own arguments count, never a word anywhere in a
+    command line, so a shell, an editor, or a grep that names check.sh,
+    dumpcap, swtpm, or pxe_prototype.py is not a lab process."""
+    if not argv:
+        return None
+    prog = os.path.basename(argv[0])
+    if prog.startswith("qemu-system"):
+        name = argv[argv.index("-name") + 1] if "-name" in argv[:-1] else ""
+        return "a lab VM runs" if name.startswith("deployarr-lab-") else "a QEMU runs"
+    if comm == "dumpcap":
+        return "a dumpcap runs"
+    if comm == "swtpm":
+        return "a swtpm runs"
+    script = next((a for a in argv[1:] if not a.startswith("-")), "")
+    if prog.startswith("python") and os.path.basename(script) == "pxe_prototype.py":
+        return "a PXE prototype runs"
+    if prog in ("bash", "sh") and os.path.basename(script) == "check.sh":
+        return "a lab check runs"
+    return None
+
+
+def lab_processes(proc="/proc"):
+    """(pid, kind, argv) of each lab process under proc."""
+    out = []
+    for pid in sorted((d for d in os.listdir(proc) if d.isdigit()), key=int):
+        try:
+            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0")[:-1]]
+            with open(os.path.join(proc, pid, "comm"), encoding="utf-8", errors="replace") as f:
+                comm = f.read().strip()
+        except OSError:
+            continue
+        kind = process_kind(argv, comm)
+        if kind:
+            out.append((int(pid), kind, argv))
+    return out
+
+
+def procs(proc="/proc"):
+    """Print each lab process, then one BUSY line per kind. Exit 1 when any runs."""
+    found = lab_processes(proc)
+    for pid, kind, argv in found:
+        print(f"{pid} {' '.join(argv)}")
+    for kind in dict.fromkeys(k for _, k, _ in found):
+        print(f"BUSY {kind}")
+    return 1 if found else 0
+
+
 # ---------- QEMU sockets ----------
 
 def qmp(path, out):
@@ -1102,6 +1157,8 @@ def main(argv):
         if len(a) == 3 and a[0] == "same":
             print("\n".join(same(a[1], a[2])))
             return 0
+        if len(a) == 1 and a[0] == "procs":
+            return procs()
         if len(a) == 3 and a[0] == "qmp":
             return qmp(a[1], a[2])
         if len(a) >= 3 and a[0] == "mon":

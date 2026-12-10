@@ -42,20 +42,16 @@ idle() {
     us=${t#*.}
     read -r up _ </proc/uptime
     printf '## idle check %(%FT%T)T.%sZ epoch=%s uptime=%s\n' "${t%.*}" "${us:0:3}" "$t" "$up"
-    # Each pattern holds a bracket, so it never matches a shell whose own
-    # command line holds the pattern.
-    echo "## pgrep -af 'qemu-syste[m].*deployarr-lab-'"
-    pgrep -af 'qemu-syste[m].*deployarr-lab-' && busy+=("a lab VM runs")
-    echo "## pgrep -af '^qemu-syste[m]'"
-    pgrep -af '^qemu-syste[m]' && busy+=("a QEMU runs")
-    echo "## pgrep -a -x dumpcap"
-    pgrep -a -x dumpcap && busy+=("a dumpcap runs")
-    echo "## pgrep -a -x swtpm"
-    pgrep -a -x swtpm && busy+=("a swtpm runs")
-    echo "## pgrep -af 'pxe_prototyp[e]\\.py'"
-    pgrep -af 'pxe_prototyp[e]\.py' && busy+=("a PXE prototype runs")
-    echo "## pgrep -af 'tools/lab/chec[k]\\.sh'"
-    pgrep -af 'tools/lab/chec[k]\.sh' && busy+=("a lab check runs")
+    # By process name and argument vector, so a shell or an editor whose
+    # command line names a lab program does not make the lab busy.
+    echo "## experiment.py procs"
+    out=$(py procs 2>&1)
+    rc=$?
+    printf '%s\n' "$out"
+    ((rc <= 1)) || busy+=("experiment.py procs failed with exit $rc")
+    while IFS= read -r line; do
+        busy+=("${line#BUSY }")
+    done < <(grep '^BUSY ' <<<"$out")
     echo "## sudo -n ss -ulpn 'sport = :67 or sport = :69 or sport = :4011'"
     out=$(sudo -n ss -ulpn 'sport = :67 or sport = :69 or sport = :4011' 2>&1)
     rc=$?
@@ -371,10 +367,7 @@ cleanup() {
     fi
     {
         echo "## after the run"
-        pgrep -af 'qemu-syste[m].*deployarr-lab-'
-        pgrep -a -x dumpcap
-        pgrep -a -x swtpm
-        pgrep -af 'pxe_prototyp[e]\.py'
+        py procs
         echo "## end"
     } >"$out/leftovers.txt" 2>&1
     stamp end

@@ -589,6 +589,64 @@ class HashListTest(unittest.TestCase):
                 experiment.hash_lists_match([f], [listed, Path(d, "empty")])
 
 
+class ProcessTest(unittest.TestCase):
+    """The idle and leftover checks match lab processes by name and argument vector."""
+
+    LAB = {
+        "qemu-system-x86_64": (["qemu-system-x86_64", "-accel", "kvm", "-name", "deployarr-lab-uefi2023"],
+                               "a lab VM runs"),
+        "qemu-system-x86": (["/usr/bin/qemu-system-x86_64", "-name", "other"], "a QEMU runs"),
+        "dumpcap": (["dumpcap", "-i", "br-lab", "-w", "-"], "a dumpcap runs"),
+        "swtpm": (["swtpm", "socket", "--tpm2"], "a swtpm runs"),
+        "python3": (["python3", "-B", "/x/tools/pxe-prototype/pxe_prototype.py", "--root", "r"],
+                    "a PXE prototype runs"),
+        "bash": (["bash", "tools/lab/check.sh"], "a lab check runs"),
+    }
+    # Command lines that name a lab program but run something else. A pgrep -f
+    # pattern on the command line matches each of them.
+    NOT_LAB = {
+        "bash": ["bash", "-c", "tail -f dumpcap.log; grep pxe_prototype.py x; echo tools/lab/check.sh swtpm"],
+        "less": ["less", "tools/lab/check.sh"],
+        "grep": ["grep", "-r", "qemu-system.*deployarr-lab-", "."],
+        "python3": ["python3", "-I", "tools/lab/experiment.py", "check", "pxe_prototype.py"],
+        "sudo": ["sudo", "-n", "timeout", "660", "python3", "-B", "pxe_prototype.py"],
+        "vim": ["vim", "dumpcap", "swtpm"],
+        "qemu-img": ["qemu-img", "create", "-f", "qcow2", "deployarr-lab-x"],
+    }
+
+    def proc(self, root, entries):
+        for pid, (comm, argv) in enumerate(entries, start=100):
+            d = Path(root) / str(pid)
+            d.mkdir()
+            (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+            (d / "comm").write_text(comm + "\n")
+        (Path(root) / "self").mkdir()
+
+    def test_each_lab_process_is_found(self):
+        for comm, (argv, kind) in self.LAB.items():
+            with self.subTest(comm=comm):
+                self.assertEqual(experiment.process_kind(argv, comm), kind)
+
+    def test_a_command_line_that_names_a_lab_program_is_not_busy(self):
+        for comm, argv in self.NOT_LAB.items():
+            with self.subTest(comm=comm):
+                self.assertIsNone(experiment.process_kind(argv, comm))
+
+    def test_procs_on_a_proc_tree(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.proc(root, list(self.NOT_LAB.items()))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(experiment.procs(root), 0)
+            self.assertEqual(out.getvalue(), "")
+        with tempfile.TemporaryDirectory() as root:
+            self.proc(root, list(self.NOT_LAB.items()) + [("dumpcap", self.LAB["dumpcap"][0])])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(experiment.procs(root), 1)
+            self.assertEqual(out.getvalue().splitlines(), ["107 dumpcap -i br-lab -w -", "BUSY a dumpcap runs"])
+
+
 class NoPastTicketTest(unittest.TestCase):
     def test_the_harness_names_no_ticket_run_folder_or_worktree(self):
         pattern = re.compile(r"#[0-9]{2,}|runs/[0-9]|deployarr-wt/|worktrees/|lab-[0-9]+-")
