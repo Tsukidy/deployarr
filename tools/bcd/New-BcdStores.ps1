@@ -73,7 +73,7 @@ function New-BcdStore {
     Invoke-Bcdedit '/store', $store, '/set', '{bootmgr}', 'timeout', '30'
     Invoke-Bcdedit '/store', $store, '/set', '{bootmgr}', 'fontpath', '\boot\fonts'
 
-    Invoke-Bcdedit '/store', $store, '/create', '{ramdiskoptions}', '/d', 'deployarr ramdisk options'
+    Invoke-Bcdedit '/store', $store, '/create', '{ramdiskoptions}', '/d', 'deployarr WinPE'
     Invoke-Bcdedit '/store', $store, '/set', '{ramdiskoptions}', 'ramdisksdidevice', 'boot'
     Invoke-Bcdedit '/store', $store, '/set', '{ramdiskoptions}', 'ramdisksdipath', '\boot\boot.sdi'
     if ($SetBlockSize) {

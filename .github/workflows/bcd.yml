@@ -108,7 +108,7 @@ jobs:
             } @()
 
             $ramdisk = @{
-              description      = 'deployarr ramdisk options'
+              description      = 'deployarr WinPE'
               ramdisksdidevice = 'boot'
               ramdisksdipath   = '\\boot\\boot\.sdi'
             }
