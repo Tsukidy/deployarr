@@ -7,9 +7,11 @@
 //! three rules about add-on steps, join slots, and the actions that only an
 //! expansion may hold.
 
+use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::addon::AddOnRef;
 use deployarr_core::catalog::Catalog;
 use deployarr_core::form::{ValueError, ValueProblem};
+use deployarr_core::image::Images;
 use deployarr_core::join::{JoinProfile, JoinProfileIssue, JoinStage, validate_join_profile};
 use deployarr_core::plan::{
     Expansions, NodePath, PlanCheck, PlanIssue, Rule, SaveCheck, SaveIssue, Severity, deferred,
@@ -181,7 +183,12 @@ fn plan_with_empty_expansions(sequence: &AuthoredSequence) -> Vec<PlanIssue> {
         .iter()
         .map(|found| (found.node.id, Vec::new()))
         .collect();
-    match plan(sequence, &expansions) {
+    match plan(
+        sequence,
+        &expansions,
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    ) {
         Ok(_) => Vec::new(),
         Err(errors) => {
             assert_eq!(errors.unused_expansions(), []);
@@ -220,7 +227,12 @@ fn a_run_in_that_the_action_does_not_allow_beside_an_add_on_step_is_an_error() {
         step(3, "full_os", apply_image()),
     ]);
 
-    let findings = validate(&sequence, &known("full_os"));
+    let findings = validate(
+        &sequence,
+        &known("full_os"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -282,7 +294,12 @@ fn an_add_on_step_or_join_slot_that_shares_an_id_gets_the_duplicate_id_error() {
     ];
 
     for (sequence, expected) in cases {
-        let findings = validate(&sequence, &known("full_os"));
+        let findings = validate(
+            &sequence,
+            &known("full_os"),
+            &Images::new(),
+            &ReadinessDefaults::default(),
+        );
 
         assert_eq!(findings, [expected]);
         assert!(
@@ -306,7 +323,12 @@ fn a_win_pe_step_with_an_installed_msi_condition_beside_an_add_on_step_is_an_err
         when(step(3, "win_pe", command()), installed_msi()),
     ]);
 
-    let findings = validate(&sequence, &known("full_os"));
+    let findings = validate(
+        &sequence,
+        &known("full_os"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -332,7 +354,12 @@ fn a_win_pe_restart_before_the_first_partition_beside_an_add_on_step_is_an_error
         step(4, "win_pe", partition()),
     ]);
 
-    let findings = validate(&sequence, &known("win_pe"));
+    let findings = validate(
+        &sequence,
+        &known("win_pe"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -358,7 +385,12 @@ fn an_add_on_steps_own_wmi_condition_before_the_first_restart_into_the_os_is_an_
         wmi_group(4),
     ]);
 
-    let findings = validate(&sequence, &known("either"));
+    let findings = validate(
+        &sequence,
+        &known("either"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     // The `win_pe` join slot gets one finding for its condition. The group
     // comes after an add-on step, so planning checks it.
@@ -394,7 +426,12 @@ fn a_wmi_group_before_the_first_add_on_step_is_an_error_at_save() {
     ]);
 
     assert_eq!(
-        validate(&sequence, &known("either")),
+        validate(
+            &sequence,
+            &known("either"),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
         [finding(2, vec![0], SaveCheck::Rule(before_installed_os()))]
     );
     // An empty expansion holds no restart, so `plan` reports the later group
@@ -418,7 +455,12 @@ fn a_disabled_add_on_step_defers_nothing() {
     for earlier in cases {
         let sequence = sequence(vec![earlier.clone(), wmi_group(3)]);
 
-        let findings = validate(&sequence, &known("either"));
+        let findings = validate(
+            &sequence,
+            &known("either"),
+            &Images::new(),
+            &ReadinessDefaults::default(),
+        );
 
         assert_eq!(
             findings,
@@ -441,7 +483,12 @@ fn an_unknown_step_kind_alone_is_one_warning() {
         step(4, "full_os", join_slot("full_os")),
     ]);
 
-    let findings = validate(&sequence, &Catalog::default());
+    let findings = validate(
+        &sequence,
+        &Catalog::default(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -469,7 +516,12 @@ fn findings_come_in_document_order_with_the_steps_own_findings_first() {
         step(3, "full_os", add_on()),
     ]);
 
-    let findings = validate(&sequence, &Catalog::default());
+    let findings = validate(
+        &sequence,
+        &Catalog::default(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     let unknown = SaveCheck::UnknownStepKind { kind: register() };
     assert_eq!(
@@ -607,14 +659,27 @@ fn a_config_that_its_schema_accepts_gives_no_finding() {
         register_step(3, "full_os", 2, json!({"group_tag": "lab", "timeout": 30})),
     ]);
 
-    assert_eq!(validate(&sequence, &catalog("enabled")), []);
+    assert_eq!(
+        validate(
+            &sequence,
+            &catalog("enabled"),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
+        []
+    );
 }
 
 #[test]
 fn a_config_that_lacks_a_required_field_is_an_error_at_the_field() {
     let sequence = sequence(vec![register_step(2, "full_os", 2, json!({"timeout": 30}))]);
 
-    let findings = validate(&sequence, &catalog("enabled"));
+    let findings = validate(
+        &sequence,
+        &catalog("enabled"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -645,7 +710,12 @@ fn a_config_key_that_the_schema_does_not_declare_is_an_error_at_the_key() {
     )]);
 
     assert_eq!(
-        validate(&sequence, &catalog("enabled")),
+        validate(
+            &sequence,
+            &catalog("enabled"),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
         [finding(
             2,
             vec![0],
@@ -664,7 +734,12 @@ fn each_problem_in_a_config_is_its_own_error() {
     )]);
 
     assert_eq!(
-        validate(&sequence, &catalog("enabled")),
+        validate(
+            &sequence,
+            &catalog("enabled"),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
         [
             finding(2, vec![0], config_error("/extra", ValueProblem::UnknownKey)),
             finding(
@@ -692,7 +767,12 @@ fn a_disabled_step_with_a_bad_config_gets_the_same_error() {
         (sequence(vec![disabled(group(2, vec![bad()]))]), vec![0, 0]),
     ] {
         assert_eq!(
-            validate(&sequence, &catalog("enabled")),
+            validate(
+                &sequence,
+                &catalog("enabled"),
+                &Images::new(),
+                &ReadinessDefaults::default()
+            ),
             [finding(3, path, error.clone())]
         );
     }
@@ -707,7 +787,12 @@ fn a_step_whose_run_in_differs_from_its_kinds_is_an_error_that_names_both() {
         json!({"group_tag": "lab"}),
     )]);
 
-    let findings = validate(&sequence, &catalog("enabled"));
+    let findings = validate(
+        &sequence,
+        &catalog("enabled"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -744,7 +829,12 @@ fn a_config_version_with_no_schema_is_one_warning() {
             json!({"tag": "lab"}),
         )]);
 
-        let findings = validate(&sequence, &catalog("enabled"));
+        let findings = validate(
+            &sequence,
+            &catalog("enabled"),
+            &Images::new(),
+            &ReadinessDefaults::default(),
+        );
 
         assert_eq!(
             findings,
@@ -783,7 +873,12 @@ fn a_config_version_newer_than_the_kinds_current_one_is_checked_against_its_sche
     )]);
 
     assert_eq!(
-        validate(&sequence, &catalog),
+        validate(
+            &sequence,
+            &catalog,
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
         [finding(
             2,
             vec![0],
@@ -811,7 +906,12 @@ fn a_step_kind_that_no_catalog_knows_is_still_one_warning() {
         }),
     )]);
 
-    let findings = validate(&sequence, &catalog("enabled"));
+    let findings = validate(
+        &sequence,
+        &catalog("enabled"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -832,7 +932,12 @@ fn the_kinds_availability_does_not_change_the_findings() {
         register_step(4, "full_os", 9, json!({})),
     ]);
 
-    let enabled = validate(&sequence, &catalog("enabled"));
+    let enabled = validate(
+        &sequence,
+        &catalog("enabled"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(enabled.len(), 3, "{enabled:?}");
     for availability in [
@@ -843,7 +948,12 @@ fn the_kinds_availability_does_not_change_the_findings() {
         "not_installed",
     ] {
         assert_eq!(
-            validate(&sequence, &catalog(availability)),
+            validate(
+                &sequence,
+                &catalog(availability),
+                &Images::new(),
+                &ReadinessDefaults::default()
+            ),
             enabled,
             "{availability}"
         );
@@ -861,7 +971,12 @@ fn a_steps_own_findings_come_before_the_compilers_at_one_node() {
     ]);
 
     assert_eq!(
-        validate(&sequence, &catalog("enabled")),
+        validate(
+            &sequence,
+            &catalog("enabled"),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
         [
             finding(
                 2,
@@ -900,7 +1015,12 @@ fn validate_leaves_the_config_text_unchanged() {
     let config = r#"{"timeout":12345678901234567890123,"group_tag":"lab"}"#;
     let sequence = sequence_with_config_text(2, config);
 
-    let findings = validate(&sequence, &catalog("enabled"));
+    let findings = validate(
+        &sequence,
+        &catalog("enabled"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -924,7 +1044,12 @@ fn a_config_that_the_check_cannot_read_is_an_error() {
     // The saved text holds a number that a `serde_json::Value` cannot hold.
     let sequence = sequence_with_config_text(2, r#"{"group_tag":"lab","timeout":1e400}"#);
 
-    let findings = validate(&sequence, &catalog("enabled"));
+    let findings = validate(
+        &sequence,
+        &catalog("enabled"),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(findings, [finding(2, vec![0], SaveCheck::UnreadableConfig)]);
     assert_eq!(findings[0].severity(), Severity::Error);

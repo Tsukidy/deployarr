@@ -3,8 +3,9 @@
 //! join slots, and the actions that only an expansion may hold, and the
 //! agreement of `validate` with `plan`.
 
-use deployarr_core::action::{Action, BuiltinAction, SecretSource};
+use deployarr_core::action::{Action, BuiltinAction, ReadinessDefaults, SecretSource};
 use deployarr_core::catalog::Catalog;
+use deployarr_core::image::Images;
 use deployarr_core::join::JoinStage;
 use deployarr_core::plan::{
     DeferredKind, Expansions, NodePath, PlanCheck, PlanErrors, PlanIssue, Rule, SaveCheck,
@@ -188,12 +189,23 @@ fn planned() -> (AuthoredSequence, Expansions) {
 
 #[track_caller]
 fn plan_ok(sequence: &AuthoredSequence, expansions: &Expansions) -> Program {
-    plan(sequence, expansions).unwrap_or_else(|errors| panic!("{errors}"))
+    plan(
+        sequence,
+        expansions,
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .unwrap_or_else(|errors| panic!("{errors}"))
 }
 
 #[track_caller]
 fn plan_err(sequence: &AuthoredSequence, expansions: &Expansions) -> PlanErrors {
-    match plan(sequence, expansions) {
+    match plan(
+        sequence,
+        expansions,
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    ) {
         Ok(program) => panic!("expected errors, planned {program:?}"),
         Err(errors) => errors,
     }
@@ -836,7 +848,12 @@ fn a_win_pe_add_on_step_or_join_slot_with_a_full_os_condition_breaks_one_rule() 
     // The step gets one issue for its condition, though it comes before any
     // restart into the installed OS.
     assert_eq!(
-        validate(&sequence, &known("win_pe")),
+        validate(
+            &sequence,
+            &known("win_pe"),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        ),
         [
             save_error(2, vec![0], wmi.clone()),
             save_error(3, vec![1], msi.clone()),
@@ -872,7 +889,12 @@ fn a_join_slot_whose_run_in_does_not_fit_its_stage_breaks_a_rule() {
         let dropped = sequence(vec![disabled(step(3, run_in, join_slot(stage)))]);
 
         for (sequence, expansions) in [(enabled, expansions), (dropped, Expansions::new())] {
-            let findings = validate(&sequence, &Catalog::default());
+            let findings = validate(
+                &sequence,
+                &Catalog::default(),
+                &Images::new(),
+                &ReadinessDefaults::default(),
+            );
             if fits {
                 assert_eq!(findings, [], "{stage} {run_in}");
                 plan_ok(&sequence, &expansions);
@@ -897,7 +919,13 @@ fn a_join_slot_whose_run_in_does_not_fit_its_stage_breaks_a_rule() {
     }
     let sequence = sequence(vec![step(3, "win_pe", join_slot("full_os"))]);
     assert_eq!(
-        validate(&sequence, &Catalog::default())[0].to_string(),
+        validate(
+            &sequence,
+            &Catalog::default(),
+            &Images::new(),
+            &ReadinessDefaults::default()
+        )[0]
+        .to_string(),
         format!(
             "root.children[0], node {}: error: a join slot with `stage` `full_os` runs only with `run_in` `full_os`, and this step has `win_pe`",
             id_text(3)
@@ -919,7 +947,12 @@ fn an_authored_server_call_or_provisioning_package_breaks_a_rule() {
         action: "add_provisioning_package",
     };
 
-    let findings = validate(&sequence, &Catalog::default());
+    let findings = validate(
+        &sequence,
+        &Catalog::default(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    );
 
     assert_eq!(
         findings,
@@ -1055,13 +1088,23 @@ fn every_error_that_validate_reports_also_fails_plan() {
     let mut checked = 0;
 
     for sequence in fixtures() {
-        let errors: Vec<SaveIssue> = validate(&sequence, &Catalog::default())
-            .into_iter()
-            .filter(|found| found.severity() == Severity::Error)
-            .collect();
+        let errors: Vec<SaveIssue> = validate(
+            &sequence,
+            &Catalog::default(),
+            &Images::new(),
+            &ReadinessDefaults::default(),
+        )
+        .into_iter()
+        .filter(|found| found.severity() == Severity::Error)
+        .collect();
         for (name, children) in &samples {
             let expansions = expand_each(&sequence, children);
-            let planned = plan(&sequence, &expansions);
+            let planned = plan(
+                &sequence,
+                &expansions,
+                &Images::new(),
+                &ReadinessDefaults::default(),
+            );
             if !errors.is_empty() {
                 checked += 1;
                 assert!(
@@ -1086,7 +1129,16 @@ fn a_wmi_group_after_a_deferred_step_waits_for_planning() {
         let sequence = sequence(vec![deferred.clone(), wmi_group(3)]);
 
         // The step's expansion might hold a restart into the installed OS.
-        assert_eq!(validate(&sequence, &known("either")), [], "{deferred}");
+        assert_eq!(
+            validate(
+                &sequence,
+                &known("either"),
+                &Images::new(),
+                &ReadinessDefaults::default()
+            ),
+            [],
+            "{deferred}"
+        );
 
         let restarts = expand_each(&sequence, |run_in| {
             vec![child(0x100, run_in_name(run_in), restart_into_os())]

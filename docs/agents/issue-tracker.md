@@ -35,7 +35,7 @@ gh api -X PATCH repos/Tsukidy/deployarr/issues/N --input edit.json
 gh api -X POST repos/Tsukidy/deployarr/issues/EPIC/sub_issues -F sub_issue_id=ID
 # Open a draft pull request. The JSON sets title, head, base, body, and "draft": true.
 gh api -X POST repos/Tsukidy/deployarr/pulls --input pr.json
-# Mark a draft pull request ready for review
+# Mark a draft pull request ready for review. Only the cloud session's proxy serves this path.
 gh api -X POST repos/Tsukidy/deployarr/pulls/N/ccr/ready_for_review
 ```
 
@@ -89,6 +89,13 @@ Post the explanation as a comment first. Then close it.
 - `gh`: `gh issue close <number> --reason completed`, `gh issue close <number> --reason "not planned"`, or `gh issue close <number> --duplicate-of <kept number>` for a duplicate. On an issue that is already closed, `gh issue close --comment` drops the comment and still succeeds.
 
 A pull request that says `Closes #<number>` closes its issue as completed when it merges. Use it only when the merge completes the issue. Otherwise write `Refs #<number>`. A `wontfix` issue is closed by hand, as not planned, as a duplicate, or as completed, never by a pull request.
+
+### Mark a pull request ready for review
+
+- MCP: `update_pull_request` with `draft: false`. Set `draft: true` to convert it back to a draft.
+- `gh`: `gh pr ready <number> -R Tsukidy/deployarr`. Add `--undo` to convert it back to a draft.
+
+The `ccr/ready_for_review` path in [REST fallback](#rest-fallback) works only through a cloud session's proxy. GitHub's REST API has no endpoint that marks a draft pull request ready, so a local session that calls the path gets HTTP 404.
 
 ## Blocking
 
