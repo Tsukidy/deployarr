@@ -34,8 +34,13 @@ from full_os_dlls import parse_listing, wim_xml  # noqa: E402
 INF_PATH = re.compile(r"^(?:([0-9]+)/)?(.+\.inf)$", re.I)
 INF_FOLDER = re.compile(r"^Windows/INF/", re.I)
 DRIVER_STORE = re.compile(r"^Windows/System32/DriverStore/FileRepository/", re.I)
-# The hardware and compatible IDs of a virtio PCI device start with PCI\VEN_1AF4.
+# The hardware IDs and the vendor-specific compatible IDs of a virtio PCI device
+# start with PCI\VEN_1AF4.
 VIRTIO_ID = re.compile(r"PCI\\VEN_1AF4[^\s,;\"]*", re.I)
+# The class-code compatible IDs, PCI\CC_ccss and PCI\CC_ccsspp, carry no vendor. QEMU
+# gives virtio-blk-pci class 0x0100 and virtio-net-pci class 0x0200, so this matches
+# PCI\CC_0100 and PCI\CC_0200 with any programming interface.
+CLASS_ID = re.compile(r"PCI\\CC_0[12]00(?:[0-9A-F]{2})?(?![0-9A-F])[^\s,;\"]*", re.I)
 # A wider net: the vendor ID with any bus prefix, or 1AF4 as the subsystem vendor.
 VIRTIO_WIDE = re.compile(r"VEN_1AF4|SUBSYS_[0-9A-F]{4}1AF4", re.I)
 # A control: the Intel 82540EM (e1000) ID, which QEMU's e1000 device reports.
@@ -186,6 +191,8 @@ def scan(files_dir: Path, index: int) -> tuple[dict[str, int], dict[str, int], l
         ids = sorted({x.upper() for x in VIRTIO_ID.findall(text)})
         for hw in ids:
             matches.append((rel, "pci_ven_1af4", hw))
+        for cc in sorted({x.upper() for x in CLASS_ID.findall(text)}):
+            matches.append((rel, "pci_cc_class", cc))
         if not ids:
             for line in text.splitlines():
                 if VIRTIO_WIDE.search(line):
@@ -207,6 +214,7 @@ def cmd_scan(files_dir: Path, out: Path, name: str, label: str, index: int) -> N
     key = f"{label}_image_{index}"
     hits = {p for p, k, _ in matches if k == "pci_ven_1af4"}
     wide = {p for p, k, _ in matches if k == "wide"}
+    classes = {p for p, k, _ in matches if k == "pci_cc_class"}
     with (out / f"{name}-summary.txt").open("a", encoding="utf-8", newline="\n") as f:
         f.write(f"{key}_inf_files: {sum(n for k, n in counts.items() if k != 'control')}\n")
         for folder in ("inf", "driverstore", "other"):
@@ -218,6 +226,7 @@ def cmd_scan(files_dir: Path, out: Path, name: str, label: str, index: int) -> N
         f.write(f"{key}_deltas_whose_name_no_read_inf_has: {encodings['delta_unmatched']}\n")
         f.write(f"{key}_infs_naming_pci_ven_1af4: {len(hits)}\n")
         f.write(f"{key}_infs_with_only_a_wide_match: {len(wide)}\n")
+        f.write(f"{key}_infs_naming_pci_cc_0100_or_0200: {len(classes)}\n")
         f.write(f"{key}_infs_naming_control_pci_ven_8086_dev_100e: {counts.get('control', 0)}\n")
 
 

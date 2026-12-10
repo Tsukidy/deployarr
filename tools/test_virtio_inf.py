@@ -124,6 +124,28 @@ class ScanTest(unittest.TestCase):
             ],
         )
 
+    def test_finds_the_virtio_class_codes_and_no_other(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "Windows/INF/disk.inf": b"%D% = S, PCI\\CC_010000\r\n%D% = S, PCI\\CC_010601\r\n",
+                "Windows/INF/net.inf": b"\xff\xfe" + "%D% = S, pci\\cc_0200&DT_0000\r\n".encode("utf-16-le"),
+                "Windows/INF/prog.inf": b"%D% = S, PCI\\CC_020001\r\n",
+                "Windows/INF/other.inf": b"%D% = S, PCI\\CC_01000\r\n%D% = S, PCI\\CC_0100011\r\n",
+            }
+            for rel, data in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            _, _, matches = virtio_inf.scan(root, 1)
+        self.assertEqual(
+            matches,
+            [
+                ("Windows/INF/disk.inf", "pci_cc_class", "PCI\\CC_010000"),
+                ("Windows/INF/net.inf", "pci_cc_class", "PCI\\CC_0200&DT_0000"),
+                ("Windows/INF/prog.inf", "pci_cc_class", "PCI\\CC_020001"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
