@@ -443,6 +443,91 @@ A host firewall can drop the forwarded traffic, and the lab's table cannot overr
 
 To look for another firewall that drops forwarded traffic, look for a `hook forward` chain with `policy drop` in `sudo nft list ruleset`, or for `:FORWARD DROP` in `sudo iptables-save`.
 
+## Install Windows 11 on the M1 VM
+
+The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) and the [M2 check](roadmap.md#m2-server-core) run in the `uefi` VM, with Windows 11 that a person installs with Windows Setup. [Test lab](roadmap.md#test-lab) says why it is the `uefi` VM. Nobody has run these steps in the lab yet. Each step marked "inferred, not run" waits for the lab run that #633 tracks.
+
+You need:
+
+- The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates.
+- The Windows 11 ISO from [step 6](#6-get-the-windows-files), with its SHA-256 checked.
+- The virtio-win ISO from [The virtio drivers](#the-virtio-drivers), with its SHA-256 checked. Setup reads the drivers from this ISO, which holds the virtio packages of the lab driver folder.
+- No PXE server on the bridge, such as the PXE prototype, the [lab check](#5-check-the-lab), or deployarr. `vm.sh` puts the network device ahead of the disk in the boot order, so with a PXE server running, the VM boots from the network instead of from Windows.
+
+### Start Setup
+
+1. Start the `uefi` VM with both ISOs as CD drives. Use the paths of your downloads:
+
+	```bash
+	tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/Downloads/Windows11_Client_x64_en-us_26300_9457.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0,bootindex=0 \
+	    -drive if=none,id=cd1,media=cdrom,readonly=on,file="$HOME/Downloads/virtio-win-0.1.302.iso" \
+	    -device ide-cd,drive=cd1,bus=ide.1
+	```
+
+2. Open the VM's screen at once, as [Run an experiment](#run-an-experiment) says. The Windows CD asks you to press a key to boot from it, and waits only a few seconds (inferred, not run). Press a key. If the prompt passes, the VM tries the network and then the empty disk. Press Ctrl-C in the terminal to stop the VM, and start it again.
+
+`vm.sh` passes every argument after the VM's name to QEMU, after its own arguments. The `uefi` VM uses the `q35` machine type, whose built-in SATA (AHCI) controller has the buses `ide.0` to `ide.5`. `bootindex=0` puts the Windows CD ahead of the network device, which `vm.sh` gives `bootindex=1`, and the disk, which it gives `bootindex=2`. The virtio-win CD has no `bootindex`. In a cloud session for #627, QEMU 8.2.2 from Ubuntu 24.04, run under TCG with SeaBIOS and no OVMF, accepted these arguments on `q35`. Its `info qtree` showed the Windows CD on `ide.0` and the virtio-win CD on `ide.1`. SeaBIOS read the boot order as the Windows CD, the network device, and then the disk. That the lab's QEMU 10.2.1 and OVMF follow the same order is inferred, not run.
+
+### Run Setup
+
+Each step in this list is inferred, not run.
+
+1. Choose the language and the keyboard, and then the option to install Windows 11.
+2. On the page that asks for a product key, choose I don't have a product key. Lab VMs install Windows with no product key, as [Test lab](roadmap.md#test-lab) says.
+3. Choose Windows 11 Pro. The M1 and M2 checks name no edition, and Pro is one of the two editions that [Test lab](roadmap.md#test-lab) lists.
+4. Accept the license terms.
+5. The page that asks where to install Windows lists no disk, because Setup has no driver for the virtio disk. Choose Load driver, then Browse, and choose the folder `viostor\w11\amd64` on the virtio-win CD. Install the driver that Setup lists. The 64 GiB disk then shows as unallocated space.
+6. Choose the disk, and let Setup install Windows.
+7. Setup restarts the VM. Each time the Windows CD asks for a key, press none. The VM then tries the network device, which fails with no PXE server on the bridge, and starts Windows from the disk.
+
+The `viostor` package is attestation-signed, and Secure Boot is on in the `uefi` VM. Whether Setup loads it is unknown. The lab run of #633 records the answer.
+
+### Get through the out-of-box experience
+
+This step is unknown. Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require internet connectivity and a Microsoft account during initial device setup" ([Windows 11 specifications](https://www.microsoft.com/en-us/windows/windows-11-specifications), quoted in [Ready-to-use OOBE settings](architecture.md#ready-to-use-oobe-settings)). The VM has no network here, because Windows has no driver for its virtio network device yet, and the lab bridge has no uplink.
+
+The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). Nobody knows yet whether the M1 and M2 checks can run in audit mode, or how the VM leaves audit mode without a network. The lab run of #633 records the way that works.
+
+### Install NetKVM
+
+Once Windows shows a desktop, install the `NetKVM` driver, so that the M2 agent reaches the server. Open Command Prompt as administrator, and run this command with the virtio-win CD's drive letter in place of `E:` (inferred, not run):
+
+```bat
+pnputil /add-driver E:\NetKVM\w11\amd64\*.inf /install
+```
+
+Microsoft's [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) gives `PNPUTIL /add-driver <filename.inf | *.inf> [/subdirs] [/install] [/reboot]`, where `/install` installs the driver on any matching device. As with `viostor`, whether Windows loads the attestation-signed `NetKVM` package with Secure Boot on is unknown until the run of #633.
+
+### Start the VM after the install
+
+Shut down Windows. Then start the VM without the ISOs:
+
+```bash
+tools/lab/vm.sh uefi
+```
+
+With no PXE server on the bridge, the network boot fails, and the VM starts Windows from the disk (inferred, not run).
+
+### Where the install lives
+
+The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry for Windows to the firmware variables (inferred).
+
+These lab steps erase the install:
+
+- Resetting the VM's folder, as [Run an experiment](#run-an-experiment) says.
+- Deleting the disk image to change its size with `LAB_DISK_BYTES`, or to go back to 64 GiB.
+- A deployment to the `uefi` VM from M3 on, which applies a new image to its disk (inferred).
+
+To keep the install apart from other runs on the `uefi` VM, give it its own folder. Set `LAB_DIR` on every `vm.sh` command on this page, for example:
+
+```bash
+LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
+```
+
+`vm.sh` then keeps the disk image, the firmware variables, and the TPM state in `~/deployarr-lab-m1/uefi`, which the steps above do not touch unless they run with the same `LAB_DIR`. The VM keeps the `uefi` VM's MAC address, SMBIOS UUID, baseboard serial, and tap device. So it cannot run at the same time as the `uefi` VM, and a server sees the two as one PC (inferred).
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
