@@ -7,7 +7,8 @@
 # Each source is server2025, win11-24h2, win10-22h2, or winpe. With no source, the
 # script does all four, one at a time. For each source it downloads the file into
 # <workdir>/dl and checks its size and hash, unpacks the WIM files, and unpacks only
-# the .inf files of the chosen images into <workdir>/inf/<page>. It writes to
+# the .inf files of the chosen images into <workdir>/inf/<page>. It stops when 7-Zip
+# unpacks a different set of .inf files for an image than it listed. It writes to
 # <workdir>/out:
 #   <page>-virtio.tsv     every INF that names a PCI\VEN_1AF4 ID or a virtio class-code
 #                         ID, and wider matches
@@ -82,6 +83,7 @@ scan_wim() {
     py inf-paths "$listing" "$index" > "$dir.list"
     [ -s "$dir.list" ] || die "$label image $index holds no .inf file"
     7z x -y -spd -scsUTF-8 -o"$dir" "$wim" @"$dir.list" >/dev/null
+    py check-unpacked "$dir.list" "$dir" "$label" "$index"
     py scan "$dir" "$work/out" "$page" "$label" "$index"
   done
 }
