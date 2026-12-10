@@ -18,8 +18,9 @@ use crate::sequence::{NodeId, NodeMeta, RunIn};
 /// program. It returns every rule that the tree breaks, in document order.
 ///
 /// A disabled node is still checked against every rule but the ones about
-/// program order, the readiness rules, and the Server rule for
-/// `EnableBitLocker`, because it is still part of the sequence that is saved.
+/// program order, the rule on an image with no facts, the readiness rules, and
+/// the Server rule for `EnableBitLocker`, because it is still part of the
+/// sequence that is saved.
 ///
 /// When it finds nothing, each `CheckReadiness` step of the instructions sets
 /// every check.
@@ -40,6 +41,7 @@ pub(super) fn compile(root: &Group<'_>, inputs: ImageInputs<'_>) -> (Vec<Instr>,
             on_failure: OnError::FailDeployment,
         },
     );
+    compiler.unknown_images(inputs.images);
     compiler.server_bitlocker(inputs.images);
     compiler.readiness(inputs);
     // The image rules run after the tree, so their findings come last. A
@@ -383,6 +385,21 @@ impl Compiler {
         }
     }
 
+    /// The rule on an image with no facts. Each kept `ApplyOsImage` step
+    /// whose image has no entry in `images` fails, whatever the
+    /// `CheckReadiness` steps set. See [`ImageInputs`].
+    fn unknown_images(&mut self, images: &Images) {
+        let unknown: Vec<_> = self
+            .images
+            .iter()
+            .filter(|(_, image)| images.get(image).is_none())
+            .cloned()
+            .collect();
+        for (at, image) in unknown {
+            self.fail(&at, Rule::UnknownImage { image });
+        }
+    }
+
     /// The Server rule for `EnableBitLocker`. When the kept `ApplyOsImage`
     /// steps make the sequence count as Server, each kept `EnableBitLocker`
     /// step fails. See [`ImageInputs`].
@@ -424,22 +441,20 @@ impl Compiler {
             return;
         }
         let mut kinds = BTreeSet::new();
-        let mut unknown = Vec::new();
-        for (at, image) in &self.images {
+        let mut any_unknown = false;
+        for (_, image) in &self.images {
             match readiness.images.get(image) {
                 Some(facts) => {
                     kinds.insert(facts.kind());
                 }
-                None => unknown.push((at.clone(), image.clone())),
+                None => any_unknown = true,
             }
         }
         // An image with no facts has an unknown kind, so no unset check can
-        // be filled. The kinds that are known can still prove that a check
-        // has no one default, so the per-check loop still reports that.
-        let any_unknown = !unknown.is_empty();
-        for (at, image) in unknown {
-            self.fail(&at, Rule::ReadinessUnknownImage { image });
-        }
+        // be filled. Its step already fails `Rule::UnknownImage`, so this
+        // pass adds no error for it. The kinds that are known can still
+        // prove that a check has no one default, so the per-check loop still
+        // reports that.
         let kinds: Vec<_> = kinds.into_iter().collect();
         let defaults: Vec<_> = kinds
             .iter()

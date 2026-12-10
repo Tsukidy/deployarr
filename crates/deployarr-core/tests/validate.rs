@@ -11,7 +11,7 @@ use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::addon::AddOnRef;
 use deployarr_core::catalog::Catalog;
 use deployarr_core::form::{ValueError, ValueProblem};
-use deployarr_core::image::Images;
+use deployarr_core::image::{ImageFacts, Images, InstallationType};
 use deployarr_core::join::{JoinProfile, JoinProfileIssue, JoinStage, validate_join_profile};
 use deployarr_core::plan::{
     Expansions, NodePath, PlanCheck, PlanIssue, Rule, SaveCheck, SaveIssue, Severity, deferred,
@@ -136,6 +136,18 @@ fn apply_image() -> Value {
     json!({ "apply_os_image": { "image": "win11-24h2-pro-x64" } })
 }
 
+/// The facts of the image that `apply_image` names, so that its step does not
+/// fail `Rule::UnknownImage`.
+fn images() -> Images {
+    Images::from([(
+        "win11-24h2-pro-x64".parse().expect("a valid image name"),
+        ImageFacts {
+            installation_type: InstallationType::Client,
+            build: 26100,
+        },
+    )])
+}
+
 fn restart() -> Value {
     json!({ "restart": { "into": "installed_os" } })
 }
@@ -186,7 +198,7 @@ fn plan_with_empty_expansions(sequence: &AuthoredSequence) -> Vec<PlanIssue> {
     match plan(
         sequence,
         &expansions,
-        &Images::new(),
+        &images(),
         &ReadinessDefaults::default(),
     ) {
         Ok(_) => Vec::new(),
@@ -230,7 +242,7 @@ fn a_run_in_that_the_action_does_not_allow_beside_an_add_on_step_is_an_error() {
     let findings = validate(
         &sequence,
         &known("full_os"),
-        &Images::new(),
+        &images(),
         &ReadinessDefaults::default(),
     );
 
@@ -519,7 +531,7 @@ fn findings_come_in_document_order_with_the_steps_own_findings_first() {
     let findings = validate(
         &sequence,
         &Catalog::default(),
-        &Images::new(),
+        &images(),
         &ReadinessDefaults::default(),
     );
 
