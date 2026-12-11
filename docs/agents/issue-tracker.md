@@ -151,7 +151,7 @@ The frontier is the set of tickets an agent can start now. A ticket is on the fr
 - unblocked, because every issue in that section is closed
 - held by no session, by the rule in [Claim](#claim)
 
-To find it, list the open `ready-for-agent` issues. Check the unassigned ones first, because an assigned issue is almost always held. For each candidate, read its body for blockers and its comments for a holder. Take the first free one in its epic's sub-issue order. Take tickets that have no epic in issue number order.
+To find it, list the open `ready-for-agent` issues. Check the unassigned ones first, because an assigned issue is almost always held. For each candidate, read its body for blockers and its comments for a holder. Take the first free one in the [order of work](../plan.md#order-of-work) that the plan gives. Within an epic, take the tickets in the epic's sub-issue order. Take tickets that have no epic, and that the plan does not name, in issue number order.
 
 When your prompt names a label, such as `bookkeeping`, the frontier holds only the tickets that carry it.
 
