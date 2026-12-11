@@ -27,4 +27,4 @@ In a session whose prompt names no label, when no ticket of the current focus is
 
 ## Move the focus
 
-The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.
+The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed, or to the ticket this pull request closes. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.
