@@ -23,4 +23,8 @@ The current focus is M1.
 
 ## When the focus has no free ticket
 
-When no ticket of the current focus is on your frontier and the next milestone has no tickets, a session with the owner present asks the owner whether to break the next milestone into tickets, before it takes other work.
+In a session whose prompt names no label, when no ticket of the current focus is on your frontier and the next milestone has no tickets, a session with the owner present asks the owner whether to break the next milestone into tickets, before it takes other work.
+
+## Move the focus
+
+The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.
