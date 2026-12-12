@@ -65,3 +65,12 @@ jobs:
       - name: Check the agent's imports against base WinPE and the oldest full OS releases
         if: matrix.agent
         run: cargo xtask agent-imports target/release/deployarr-agent.exe
+      # The lab runs of the M1 and M2 checks take the agent from this artifact,
+      # so the exe in the lab is the one whose imports the step above checked.
+      - name: Upload deployarr-agent
+        if: matrix.agent
+        uses: actions/upload-artifact@v7
+        with:
+          name: deployarr-agent
+          path: target/release/deployarr-agent.exe
+          if-no-files-found: error
