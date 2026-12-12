@@ -7,6 +7,7 @@ name = "deployarr-agent"
 version = "0.0.0"
 dependencies = [
  "deployarr-core",
+ "deployarr-engine",
  "time",
  "uuid",
  "windows",
