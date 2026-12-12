@@ -217,16 +217,25 @@ fn var_set_refuses_a_name_that_starts_with_an_underscore() {
     let dir = TestDir::create();
     let mut vars = Vars::new();
     vars.set_by_agent(name("_DeployarrTest"), "before", Sensitivity::Plain);
-    let command = cmd(&[format!(
-        "{} 2> \"{}\"",
-        agent("var set _DeployarrTest after"),
-        dir.file("error.txt")
-    )]);
+    let command = cmd(&[
+        // A name that starts with `_` can be read.
+        format!(
+            "{} > \"{}\"",
+            agent("var get _DeployarrTest"),
+            dir.file("got.txt")
+        ),
+        format!(
+            "{} 2> \"{}\"",
+            agent("var set _DeployarrTest after"),
+            dir.file("error.txt")
+        ),
+    ]);
     let mut state = start(&command, vars);
 
     // `var set` exits with code 1, which fails the step.
     assert_eq!(run_step(&mut state, &mut Agent::default()), failed_with(1));
 
+    assert_eq!(dir.read("got.txt"), "before\n");
     let error = dir.read("error.txt");
     assert!(
         error.contains("only the agent can set `_DeployarrTest`"),
