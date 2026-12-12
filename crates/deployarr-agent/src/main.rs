@@ -9,7 +9,14 @@ compile_error!(
 );
 
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
-fn main() {}
+fn main() -> std::process::ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match args.split_first() {
+        // `deployarr-agent var get` and `var set`, which a step's process runs.
+        Some((command, rest)) if command == "var" => deployarr_agent::var::run_cli(rest),
+        _ => std::process::ExitCode::SUCCESS,
+    }
+}
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc")))]
 fn main() {

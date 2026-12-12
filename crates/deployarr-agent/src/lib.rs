@@ -8,3 +8,5 @@
 pub mod probe;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod process;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod var;

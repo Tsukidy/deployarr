@@ -185,6 +185,7 @@ fn run_command_returns_the_exit_code() {
             &format!("cmd.exe /d /c exit {code}"),
             None,
             &StepLimits::default(),
+            None,
         )
         .expect("cmd.exe runs");
         assert_eq!(ended, Exit::Code(code));
@@ -200,7 +201,7 @@ fn run_command_runs_in_its_working_folder() {
     let folder = dir.path().to_str().expect("the temp folder is valid UTF-8");
     let limits = StepLimits::default();
     assert_eq!(
-        run_command(command, Some(folder), &limits),
+        run_command(command, Some(folder), &limits, None),
         Ok(Exit::Code(0))
     );
     let other = TestDir::create();
@@ -209,7 +210,7 @@ fn run_command_runs_in_its_working_folder() {
         .to_str()
         .expect("the temp folder is valid UTF-8");
     assert_eq!(
-        run_command(command, Some(other), &limits),
+        run_command(command, Some(other), &limits, None),
         Ok(Exit::Code(7))
     );
 }
@@ -217,8 +218,13 @@ fn run_command_runs_in_its_working_folder() {
 #[test]
 fn run_command_times_out() {
     let started = Instant::now();
-    let ended = run_command("cmd.exe /d /c ping -n 60 127.0.0.1 >nul", None, &limit(1))
-        .expect("cmd.exe runs");
+    let ended = run_command(
+        "cmd.exe /d /c ping -n 60 127.0.0.1 >nul",
+        None,
+        &limit(1),
+        None,
+    )
+    .expect("cmd.exe runs");
     assert_eq!(ended, Exit::TimedOut);
     let elapsed = started.elapsed();
     assert!(
@@ -249,7 +255,7 @@ fn a_timeout_ends_the_whole_process_tree() {
     std::fs::write(&script_path, script).expect("write the script");
 
     let started = Instant::now();
-    let ended = run_powershell(&script_path, &[], &limit(30)).expect("powershell.exe runs");
+    let ended = run_powershell(&script_path, &[], &limit(30), None).expect("powershell.exe runs");
     assert_eq!(ended, Exit::TimedOut);
     assert_eq!(
         ended.outcome(&ExitCodes::default()),
@@ -301,8 +307,8 @@ fn run_powershell_passes_each_argument_unchanged() {
     .map(String::from)
     .to_vec();
 
-    let ended =
-        run_powershell(&script_path, &args, &StepLimits::default()).expect("powershell.exe runs");
+    let ended = run_powershell(&script_path, &args, &StepLimits::default(), None)
+        .expect("powershell.exe runs");
     assert_eq!(ended, Exit::Code(3010));
     let received = std::fs::read_to_string(dir.file("args.txt")).expect("the script ran");
     let received: Vec<&str> = received.split('\0').collect();
@@ -311,7 +317,7 @@ fn run_powershell_passes_each_argument_unchanged() {
 
 #[test]
 fn a_nul_in_the_command_line_fails_before_it_starts() {
-    let error = run_command("cmd.exe /d /c exit 0\0", None, &StepLimits::default())
+    let error = run_command("cmd.exe /d /c exit 0\0", None, &StepLimits::default(), None)
         .expect_err("a NUL fails");
     assert_eq!(error.stage, Stage::Prepare);
     assert_eq!(error.code(), ERROR_INVALID_PARAMETER.to_hresult().0);
@@ -323,6 +329,7 @@ fn a_missing_program_fails_to_start() {
         "deployarr-no-such-program.exe",
         None,
         &StepLimits::default(),
+        None,
     )
     .expect_err("the program does not exist");
     assert_eq!(error.stage, Stage::StartProcess);

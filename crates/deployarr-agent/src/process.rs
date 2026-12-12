@@ -8,13 +8,18 @@
 //! exit code and closes the job. A process that the step left running goes
 //! on running.
 //!
+//! Given a [`crate::var`] channel, the runner adds its address to the step's
+//! environment, so the step's processes can read and set variables.
+//!
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` and
 //! `docs/architecture/agent.md#agent` hold the rules.
 //!
 //! No error holds the command line, an argument, or a path, because that
 //! text can hold a secret.
 
+use std::ffi::OsString;
 use std::fmt;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -32,11 +37,13 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, INFINITE, OpenProcess,
-    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess, INFINITE,
+    OpenProcess, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, WIN32_ERROR};
+
+use crate::var::{ADDRESS_VAR, Address};
 
 #[cfg(test)]
 mod tests;
@@ -141,6 +148,9 @@ impl std::error::Error for RunError {}
 /// Runs a `RunCommand` step's substituted command line in `working_dir`, or
 /// in the agent's working folder when it is `None`.
 ///
+/// The process gets the agent's environment. With a `channel`, it also gets
+/// the channel's address in [`ADDRESS_VAR`].
+///
 /// `CreateProcessW` gets the command line unchanged, with no application
 /// name. So Windows finds the program the way `CreateProcessW` does, and no
 /// shell reads the line. A command that needs `cmd.exe` starts it.
@@ -153,10 +163,11 @@ pub fn run_command(
     command: &str,
     working_dir: Option<&str>,
     limits: &StepLimits,
+    channel: Option<&Address>,
 ) -> Result<Exit, RunError> {
     let command_line = wide(command)?;
     let working_dir = working_dir.map(wide).transpose()?;
-    run(None, command_line, working_dir.as_deref(), limits)
+    run(None, command_line, working_dir.as_deref(), limits, channel)
 }
 
 /// Runs a `RunPowerShell` step: `powershell.exe -NoProfile -ExecutionPolicy
@@ -166,7 +177,9 @@ pub fn run_command(
 /// `script` is a local file that holds the script. The runner starts
 /// `powershell.exe` from the system folder that `GetSystemDirectoryW` names,
 /// and quotes the script path and each argument so that the C runtime's
-/// rules read each one back unchanged.
+/// rules read each one back unchanged. The process gets the agent's
+/// environment. With a `channel`, it also gets the channel's address in
+/// [`ADDRESS_VAR`].
 ///
 /// # Errors
 ///
@@ -177,6 +190,7 @@ pub fn run_powershell(
     script: &Path,
     args: &[String],
     limits: &StepLimits,
+    channel: Option<&Address>,
 ) -> Result<Exit, RunError> {
     let script = script
         .to_str()
@@ -194,7 +208,7 @@ pub fn run_powershell(
         push_arg(&mut command, arg);
     }
     let application = wide(&powershell)?;
-    run(Some(&application), wide(&command)?, None, limits)
+    run(Some(&application), wide(&command)?, None, limits, channel)
 }
 
 /// Appends `arg` in double quotes, by the rules that the C runtime and
@@ -256,6 +270,37 @@ fn wide(text: &str) -> Result<Vec<u16>, RunError> {
     Ok(text.encode_utf16().chain([0]).collect())
 }
 
+/// The environment block for a step's process: the agent's own variables,
+/// with [`ADDRESS_VAR`] set to the channel's address in place of any value it
+/// had.
+///
+/// The block is sorted by name without regard to case, as Windows keeps its
+/// own. Each entry is `name=value` and a NUL, and one more NUL ends the
+/// block.
+fn environment(channel: &Address) -> Vec<u16> {
+    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(ADDRESS_VAR))
+        .collect();
+    vars.push((ADDRESS_VAR.into(), channel.as_str().into()));
+    vars.sort_by_cached_key(|(name, _)| {
+        name.encode_wide()
+            .map(|unit| match u8::try_from(unit) {
+                Ok(byte) => u16::from(byte.to_ascii_uppercase()),
+                Err(_) => unit,
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut block = Vec::new();
+    for (name, value) in &vars {
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 fn prepare_error(code: WIN32_ERROR) -> RunError {
     RunError {
         stage: Stage::Prepare,
@@ -274,7 +319,9 @@ fn run(
     mut command_line: Vec<u16>,
     working_dir: Option<&[u16]>,
     limits: &StepLimits,
+    channel: Option<&Address>,
 ) -> Result<Exit, RunError> {
+    let environment = channel.map(environment);
     let job = Job::create()?;
     let startup = STARTUPINFOW {
         cb: u32::try_from(size_of::<STARTUPINFOW>()).expect("STARTUPINFOW fits in a u32"),
@@ -282,8 +329,9 @@ fn run(
     };
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: each string is NUL-terminated and outlives the call, and
-    // `command_line` is writable, as `CreateProcessW` needs. `startup` and
-    // `info` are valid for the call.
+    // `command_line` is writable, as `CreateProcessW` needs. The environment
+    // block ends with two NULs and outlives the call. `startup` and `info`
+    // are valid for the call.
     unsafe {
         CreateProcessW(
             application.map_or(PCWSTR::null(), |units| PCWSTR(units.as_ptr())),
@@ -291,8 +339,10 @@ fn run(
             None,
             None,
             false,
-            CREATE_SUSPENDED,
-            None,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+            environment
+                .as_ref()
+                .map(|block| block.as_ptr().cast::<std::ffi::c_void>()),
             working_dir.map_or(PCWSTR::null(), |units| PCWSTR(units.as_ptr())),
             &raw const startup,
             &raw mut info,
