@@ -453,6 +453,9 @@ pub struct RunState {
 - The exit codes in `ExitCodes.reboot`, 3010 and 1641 by default, mean success and then a reboot. This is a deliberate difference from MDT, whose engine never reboots because of an exit code.
 - The agent saves state before every reboot, including a re-run. MDT's engine skips that save for a re-run, so the step's variable changes are lost. After saving, the agent writes a marker that the reboot clears: a volatile registry key in Windows, or a file on `X:` in WinPE. It refuses to resume while the marker exists. MDT's engine uses a volatile key the same way.
 - The agent runs each command in a Windows job object. When `max_runtime_secs` passes, it ends the whole process tree and fails the step. MDT's templates set no time limit, so a hung step waits forever.
+  - The agent starts the step's process suspended, puts it in a new job object, and then lets it run. So every process that the step starts is in the job from its first instruction.
+  - The step ends when its own process exits, and that exit code decides the result. A process that the step started and left running keeps running.
+  - When `max_runtime_secs` passes first, the agent ends every process in the job and waits until none is left. The step fails with code 1460, `ERROR_TIMEOUT`, whatever its `ExitCodes` say.
 - The agent streams each step start, step result, and log line to the server. The server is the record of what happened, and the local journal covers network outages.
 
 The engine is a pure state machine over an `Executor` trait, so it is tested on Linux with a fake executor. The key test crashes the agent at every step boundary and checks that each resumed run ends in the same state as a run with no crash.
