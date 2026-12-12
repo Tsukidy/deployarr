@@ -303,7 +303,7 @@ In each run, the first two requests were `boot\x64\bootmgfw.efi`, and the first 
 - `qemu_exit=0` alone does not show a guest power-off. QEMU also exits 0 after HMP `quit`, as in runs 1 to 6, and after a signal from another process. After a signal it prints `terminating on signal`, which would be in `vm.out`. Run 7's `vm.out` has no such line, and neither has any other run's (`grep -c 'terminating on signal' runs/346/*/vm.out` gives 0 for each). A `quit` from another client on the run's own `mon.sock` would leave no line, and the files cannot rule it out (`plans/346/plan.md`, section Run 7 outcome).
 - `qemu-cmdline.txt` has neither `-no-reboot` nor `-no-shutdown`, so a guest reset would have started PXE again. None came.
 - `vmstate.txt` gives `uefi2023/tpm/tpm2-00.permall` the modification time 18:59:47.543, inside the window. This only shows that QEMU and `swtpm` ended in the window. Runs 1, 3, and 5, which the run script ended with HMP `quit`, also wrote the file at their stop, at 18:42:32.871, 18:48:13.066, and 18:54:12.710 (their `vmstate.txt`). So the write is not evidence of a guest power-off.
-- From the exit code, the `vm.out` with no signal line, and the missing reset and DISCOVER, a guest power-off is inferred. Its cause is not known. `serial.log` ends with OVMF's `BdsDxe: starting Boot0003`, and shows nothing after the boot manager took over.
+- From the exit code, the `vm.out` with no signal line, and the missing reset and DISCOVER, a guest power-off is inferred. Its cause is not known. `serial.log` ends with OVMF's `BdsDxe: starting Boot0003`, and shows nothing after the boot manager took over. [The boot error screen's shutdown timer in the PXE lab](error-screen-shutdown.md#result) tests the cause.
 
 #### Run 7 outcome
 
