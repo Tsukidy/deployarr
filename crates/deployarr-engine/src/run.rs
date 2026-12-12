@@ -7,9 +7,12 @@ use deployarr_core::program::{Instr, OnError, Pc};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_core::template::Template;
+use deployarr_core::variable::VarName;
 
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
+use crate::save::{JournalEntry, SaveError, append, save};
 use crate::state::{InFlight, RunState, StepFailure, StepOutcome, StepResult};
+use crate::storage::Storage;
 
 /// Why the run stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +25,13 @@ pub enum Stop {
     Failed(Failure),
     /// A step asked for a reboot. The state already points at the instruction
     /// to run after it: the next one with `rerun` false, the same one with
-    /// `rerun` true. The caller reboots and calls [`run`] again.
+    /// `rerun` true. The state file already holds that state. The caller
+    /// reboots, loads the state, and calls [`run`] again.
     Reboot { rerun: bool },
+    /// A save failed, so the run stops before the next step and before any
+    /// reboot. The state file holds the state of the last save that
+    /// succeeded.
+    SaveFailed(SaveError),
 }
 
 /// The group or step that failed the deployment.
@@ -56,58 +64,71 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// Runs instructions until the run finishes, fails, or must reboot.
-pub fn run(state: &mut RunState, executor: &mut dyn Executor, probe: &dyn Probe) -> Stop {
+/// Runs instructions until the run finishes, fails, must reboot, or cannot
+/// save.
+///
+/// To start a run, the caller passes the state that [`crate::load`] returns,
+/// or a new [`RunState`] when there is no state file. After a reboot, the
+/// caller loads the state again and calls `run`.
+pub fn run(
+    state: &mut RunState,
+    executor: &mut dyn Executor,
+    probe: &dyn Probe,
+    storage: &mut dyn Storage,
+) -> Stop {
     loop {
-        if let Some(stop) = advance(state, executor, probe) {
+        if let Some(stop) = advance(state, executor, probe, storage) {
             return stop;
         }
     }
 }
 
-/// Runs the instruction at `state.pc`.
+/// Runs the instruction at `state.pc`, and saves the state.
 ///
 /// Returns `None` when the run goes on with the instruction that `state.pc`
 /// now names, and the reason when the run stops. At [`Program::end`] it
 /// returns [`Stop::Finished`] and changes nothing.
+///
+/// Before a step that the executor runs, it sets `in_flight` and saves the
+/// state. After the instruction, it saves the state again, so a reboot always
+/// follows a save. When `in_flight` is already set, a crash or a power loss
+/// interrupted that step. A `RunCommand` or `RunPowerShell` step then fails
+/// unless its `rerun_if_interrupted` is set. Any other step runs again.
+///
+/// After [`Stop::SaveFailed`], the state in memory can be ahead of the state
+/// file. The caller stops, and the next start loads the state file.
 ///
 /// [`Program::end`]: deployarr_core::program::Program::end
 pub fn advance(
     state: &mut RunState,
     executor: &mut dyn Executor,
     probe: &dyn Probe,
+    storage: &mut dyn Storage,
 ) -> Option<Stop> {
-    let RunState {
-        program,
-        pc,
-        vars,
-        in_flight,
-        last,
-        progress,
-        ..
-    } = state;
-    let Some(instr) = program.instrs().get(pc.0) else {
+    let Some(instr) = state.program.instrs().get(state.pc.0) else {
         return Some(Stop::Finished);
     };
-    let next = Pc(pc.0 + 1);
-    match instr {
+    let next = Pc(state.pc.0 + 1);
+    // The result of a step that this instruction records, for the journal.
+    let mut recorded = None;
+    let stop = match instr {
         Instr::Enter {
             node,
             condition,
             skip_to,
             on_error,
-        } => match holds(condition.as_ref(), vars, probe) {
+        } => match holds(condition.as_ref(), &state.vars, probe) {
             Ok(true) => {
-                *pc = next;
+                state.pc = next;
                 None
             }
             Ok(false) => {
-                *pc = *skip_to;
+                state.pc = *skip_to;
                 None
             }
             // A group is not a step, so its error leaves `last` unchanged.
             Err(error) => follow(
-                pc,
+                &mut state.pc,
                 *on_error,
                 Failure {
                     node: *node,
@@ -123,34 +144,115 @@ pub fn advance(
             ..
         } => {
             let node = *node;
-            let outcome = match holds(condition.as_ref(), vars, probe) {
-                Ok(true) => step(node, action, vars, in_flight, executor, probe),
-                Ok(false) => {
-                    *pc = next;
-                    return None;
+            let on_error = *on_error;
+            let outcome = if state.in_flight.take().is_some() && !reruns(action) {
+                Err(StepFailure::Interrupted)
+            } else {
+                match holds(condition.as_ref(), &state.vars, probe) {
+                    Ok(true) => match prepare(action, &state.vars, probe) {
+                        Ok(Prepared::SetVariable { name, value }) => {
+                            if let Err(error) = append(storage, &JournalEntry::StepStarted { node })
+                            {
+                                return Some(Stop::SaveFailed(error));
+                            }
+                            state
+                                .vars
+                                .set(name, value, Sensitivity::Plain, SetSource::Step(node))
+                                .expect("a `SettableVarName` never starts with `_`");
+                            Ok(ExecOutcome::Succeeded)
+                        }
+                        Ok(Prepared::Exec(exec)) => {
+                            state.in_flight = Some(InFlight { node });
+                            if let Err(error) = save(storage, state)
+                                .and_then(|()| append(storage, &JournalEntry::StepStarted { node }))
+                            {
+                                return Some(Stop::SaveFailed(error));
+                            }
+                            let outcome = executor.execute(
+                                node,
+                                exec,
+                                &mut StepVars::new(&mut state.vars, node),
+                            );
+                            state.in_flight = None;
+                            Ok(outcome)
+                        }
+                        Err(failure) => Err(failure),
+                    },
+                    Ok(false) => {
+                        state.pc = next;
+                        return finish(state, storage, None, None);
+                    }
+                    Err(error) => Err(StepFailure::Condition(error)),
                 }
-                Err(error) => Err(StepFailure::Condition(error)),
             };
-            let reboot = match outcome {
-                // The step runs again after the reboot, so it has no result yet.
-                Ok(Some(ExecOutcome::Reboot { rerun: true })) => {
-                    return Some(Stop::Reboot { rerun: true });
+            let reboot = matches!(outcome, Ok(ExecOutcome::Reboot { rerun: false }));
+            let failure = match outcome {
+                // The step runs again after the reboot, so it has no result
+                // yet, and it keeps its progress.
+                Ok(ExecOutcome::Reboot { rerun: true }) => {
+                    return finish(state, storage, None, Some(Stop::Reboot { rerun: true }));
                 }
-                Ok(Some(ExecOutcome::Reboot { rerun: false })) => true,
-                Ok(Some(ExecOutcome::Succeeded) | None) => false,
-                Ok(Some(ExecOutcome::Failed { code })) => {
-                    return fail_step(pc, last, progress, node, *on_error, StepFailure::Code(code));
-                }
-                Err(failure) => return fail_step(pc, last, progress, node, *on_error, failure),
+                Ok(ExecOutcome::Succeeded | ExecOutcome::Reboot { rerun: false }) => None,
+                Ok(ExecOutcome::Failed { code }) => Some(StepFailure::Code(code)),
+                Err(failure) => Some(failure),
             };
-            *last = Some(StepResult {
+            let result = StepResult {
                 node,
-                outcome: StepOutcome::Succeeded,
-            });
-            *progress = None;
-            *pc = next;
-            reboot.then_some(Stop::Reboot { rerun: false })
+                outcome: failure
+                    .clone()
+                    .map_or(StepOutcome::Succeeded, StepOutcome::Failed),
+            };
+            state.last = Some(result.clone());
+            state.progress = None;
+            recorded = Some(result);
+            match failure {
+                None => {
+                    state.pc = next;
+                    reboot.then_some(Stop::Reboot { rerun: false })
+                }
+                Some(failure) => follow(
+                    &mut state.pc,
+                    on_error,
+                    Failure {
+                        node,
+                        cause: FailureCause::Step(failure),
+                    },
+                ),
+            }
         }
+    };
+    finish(state, storage, recorded, stop)
+}
+
+/// Saves the state after an instruction, and journals the step result it
+/// recorded. A save that fails replaces the reason the run stops, so the run
+/// stops before the next step and before a reboot.
+fn finish(
+    state: &RunState,
+    storage: &mut dyn Storage,
+    recorded: Option<StepResult>,
+    stop: Option<Stop>,
+) -> Option<Stop> {
+    let saved = save(storage, state).and_then(|()| match recorded {
+        Some(result) => append(storage, &JournalEntry::StepResult(result)),
+        None => Ok(()),
+    });
+    match saved {
+        Ok(()) => stop,
+        Err(error) => Some(Stop::SaveFailed(error)),
+    }
+}
+
+/// Whether a step that a crash interrupted runs again. A `RunCommand` or
+/// `RunPowerShell` step runs again only with `rerun_if_interrupted`, because
+/// a command is not assumed to be safe to repeat. A typed action converges
+/// when it runs again.
+fn reruns(action: &BuiltinAction) -> bool {
+    match action {
+        BuiltinAction::RunCommand { limits, .. } | BuiltinAction::RunPowerShell { limits, .. } => {
+            limits.rerun_if_interrupted
+        }
+        _ => true,
     }
 }
 
@@ -163,16 +265,21 @@ fn holds(
     condition.map_or(Ok(true), |condition| evaluate(condition, vars, probe))
 }
 
-/// Runs a step whose condition holds. `None` means the engine ran it itself.
-fn step(
-    node: NodeId,
-    action: &BuiltinAction,
-    vars: &mut Vars,
-    in_flight: &mut Option<InFlight>,
-    executor: &mut dyn Executor,
+/// A step whose condition holds, with its templates substituted.
+enum Prepared<'a> {
+    /// The engine runs it itself.
+    SetVariable { name: VarName, value: String },
+    /// The executor runs it.
+    Exec(ExecAction<'a>),
+}
+
+/// Substitutes a step's templates.
+fn prepare<'a>(
+    action: &'a BuiltinAction,
+    vars: &Vars,
     probe: &dyn Probe,
-) -> Result<Option<ExecOutcome>, StepFailure> {
-    let substitute = |template: &Template, vars: &Vars| {
+) -> Result<Prepared<'a>, StepFailure> {
+    let substitute = |template: &Template| {
         template
             .substitute(vars, |name| probe.env_var(name))
             .map_err(|error| StepFailure::Substitute {
@@ -182,15 +289,10 @@ fn step(
     };
     let exec = match action {
         BuiltinAction::SetVariable { name, value } => {
-            let value = substitute(value, vars)?;
-            vars.set(
-                name.as_var_name().clone(),
-                value,
-                Sensitivity::Plain,
-                SetSource::Step(node),
-            )
-            .expect("a `SettableVarName` never starts with `_`");
-            return Ok(None);
+            return Ok(Prepared::SetVariable {
+                name: name.as_var_name().clone(),
+                value: substitute(value)?,
+            });
         }
         BuiltinAction::RunCommand {
             command,
@@ -199,11 +301,8 @@ fn step(
             limits,
             files,
         } => ExecAction::RunCommand {
-            command: substitute(command, vars)?,
-            working_dir: working_dir
-                .as_ref()
-                .map(|dir| substitute(dir, vars))
-                .transpose()?,
+            command: substitute(command)?,
+            working_dir: working_dir.as_ref().map(substitute).transpose()?,
             exit,
             limits,
             files,
@@ -216,10 +315,7 @@ fn step(
             files,
         } => ExecAction::RunPowerShell {
             script,
-            args: args
-                .iter()
-                .map(|arg| substitute(arg, vars))
-                .collect::<Result<_, _>>()?,
+            args: args.iter().map(substitute).collect::<Result<_, _>>()?,
             exit,
             limits,
             files,
@@ -265,34 +361,7 @@ fn step(
             ExecAction::AddProvisioningPackage { package, limits }
         }
     };
-    *in_flight = Some(InFlight { node });
-    let outcome = executor.execute(node, exec, &mut StepVars::new(vars, node));
-    *in_flight = None;
-    Ok(Some(outcome))
-}
-
-/// Records a step's failure and follows its `on_error`.
-fn fail_step(
-    pc: &mut Pc,
-    last: &mut Option<StepResult>,
-    progress: &mut Option<crate::state::StepProgress>,
-    node: NodeId,
-    on_error: OnError,
-    failure: StepFailure,
-) -> Option<Stop> {
-    *last = Some(StepResult {
-        node,
-        outcome: StepOutcome::Failed(failure.clone()),
-    });
-    *progress = None;
-    follow(
-        pc,
-        on_error,
-        Failure {
-            node,
-            cause: FailureCause::Step(failure),
-        },
-    )
+    Ok(Prepared::Exec(exec))
 }
 
 /// Moves the program counter where `on_error` says, or fails the deployment.

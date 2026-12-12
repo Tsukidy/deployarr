@@ -6,17 +6,28 @@ use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Vars;
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// A deployment's stable ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// It is written as the UUID's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct DeploymentId(pub Uuid);
 
 /// Everything a run needs to go on from where it is.
 ///
 /// [`crate::advance`] moves it one instruction at a time. Two runs of the same
 /// program with the same variables, executor, and probe end in equal states.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The engine saves it to the state file after each instruction, and before a
+/// step that the executor runs, with [`crate::save`]. It is written as a JSON
+/// object with the fields below. `program` and `vars` take the saved forms
+/// that `deployarr-core` gives them. The state file therefore holds secret
+/// values as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunState {
     pub deployment: DeploymentId,
     /// The program, frozen when the deployment starts.
@@ -24,8 +35,10 @@ pub struct RunState {
     /// The next instruction to run. [`Program::end`] when the run is done.
     pub pc: Pc,
     pub vars: Vars,
-    /// The step that the executor is running. The engine sets it before it
-    /// hands a step to the executor and clears it when the executor returns.
+    /// The step that the executor is running. The engine sets it and saves
+    /// the state before it hands a step to the executor, and clears it when it
+    /// records what the executor returned. A saved state with it set means the
+    /// step was interrupted.
     pub in_flight: Option<InFlight>,
     /// The result of the last step that ran, like MDT's
     /// `_SMSTSLastActionSucceeded`. A skipped step and a group whose condition
@@ -58,24 +71,31 @@ impl RunState {
 }
 
 /// The step that the executor is running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InFlight {
     pub node: NodeId,
 }
 
 /// An action's own progress across its reruns, such as the pass count of
 /// `InstallUpdates`. The action chooses what the bytes hold.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// It is written as an array of the bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct StepProgress(pub Vec<u8>);
 
 /// The result of a step that ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepResult {
     pub node: NodeId,
     pub outcome: StepOutcome,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// It is written as `"succeeded"` or `{"failed": ...}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StepOutcome {
     /// The step succeeded. A `Reboot { rerun: false }` counts as success.
     Succeeded,
@@ -85,8 +105,10 @@ pub enum StepOutcome {
 /// Why a step failed.
 ///
 /// No variant holds substituted text, so an error message cannot leak a
-/// secret.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// secret. It is written in serde's externally tagged form, such as
+/// `{"code": 5}` or `"interrupted"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum StepFailure {
     /// The step's condition failed to evaluate. An error is never false.
     Condition(ConditionError),
@@ -97,6 +119,10 @@ pub enum StepFailure {
     },
     /// The executor failed the step with this code.
     Code(i32),
+    /// A `RunCommand` or `RunPowerShell` step was interrupted by a crash or a
+    /// power loss, and its `rerun_if_interrupted` is not set. The engine does
+    /// not assume that the command is safe to run again.
+    Interrupted,
 }
 
 impl fmt::Display for StepFailure {
@@ -107,6 +133,10 @@ impl fmt::Display for StepFailure {
                 write!(f, "cannot substitute `{}`: {error}", template.as_str())
             }
             Self::Code(code) => write!(f, "the step failed with code {code}"),
+            Self::Interrupted => write!(
+                f,
+                "the step was interrupted, and it does not set `rerun_if_interrupted`"
+            ),
         }
     }
 }

@@ -4,6 +4,8 @@ use alloc::borrow::ToOwned;
 use alloc::string::String;
 use core::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::store::{Value, Vars};
 use crate::template::Template;
 use crate::variable::VarName;
@@ -76,7 +78,12 @@ impl Template {
 /// Why a [`Template`] could not be substituted.
 ///
 /// No variant holds a value, so an error message cannot leak a secret.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The engine saves it in the run state, as the result of the step that it
+/// failed. It is written in serde's externally tagged form, such as
+/// `{"undefined": {"name": "OSDComputerName"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubstituteError {
     /// The `%` at this byte offset has no closing `%`.
     Unterminated { offset: usize },

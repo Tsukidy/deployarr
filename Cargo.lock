@@ -32,6 +32,7 @@ name = "deployarr-engine"
 version = "0.0.0"
 dependencies = [
  "deployarr-core",
+ "serde",
  "serde_json",
  "time",
  "uuid",
