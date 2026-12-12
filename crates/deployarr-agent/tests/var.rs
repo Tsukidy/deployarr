@@ -21,10 +21,10 @@ use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::variable::VarName;
-use deployarr_engine::fake::FakeProbe;
+use deployarr_engine::fake::{FakeProbe, FakeStorage};
 use deployarr_engine::{
-    DeploymentId, ExecAction, ExecOutcome, Executor, Failure, FailureCause, RunState, StepFailure,
-    StepVars, Stop, run,
+    DeploymentId, Event, ExecAction, ExecOutcome, Executor, Failure, FailureCause, RunState,
+    StepFailure, StepVars, Stop, run,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -172,7 +172,14 @@ impl Executor for Agent {
 
 /// Runs the step and returns how the run stopped.
 fn run_step(state: &mut RunState, agent: &mut Agent) -> Stop {
-    run(state, agent, &FakeProbe::new())
+    let mut events: Vec<Event> = Vec::new();
+    run(
+        state,
+        agent,
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    )
 }
 
 fn failed_with(code: i32) -> Stop {

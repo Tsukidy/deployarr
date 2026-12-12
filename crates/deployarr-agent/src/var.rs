@@ -154,9 +154,9 @@ impl std::error::Error for ChannelError {}
 ///
 /// `step` starts the step's process with the address in [`ADDRESS_VAR`],
 /// such as through [`crate::process::run_command`], and returns when the
-/// step's own process exits. The channel answers on another thread while
-/// `step` runs, so `var get` and `var set` see and change `vars` at once.
-/// A value that `var set` sets records the step as its source.
+/// step's own process exits. It runs on another thread, while the channel
+/// answers on this one, so `var get` and `var set` see and change `vars` at
+/// once. A value that `var set` sets records the step as its source.
 ///
 /// Once this returns, the pipe is closed, and a client that uses the old
 /// address fails. A process that the step left running can no longer read or
@@ -167,22 +167,28 @@ impl std::error::Error for ChannelError {}
 /// A [`ChannelError`] when the channel cannot open, and then `step` does not
 /// run. Also when a Windows call fails while the channel answers. Then
 /// `step` has run, but a `var get` or `var set` that it made may have failed.
-pub fn serve<R>(
+pub fn serve<R: Send>(
     vars: &mut StepVars<'_>,
-    step: impl FnOnce(&Address) -> R,
+    step: impl FnOnce(&Address) -> R + Send,
 ) -> Result<R, ChannelError> {
     let address = Address::unique();
-    let server = Server::open(&address)?;
+    let stop = event().map_err(|error| ChannelError {
+        stage: Stage::Open,
+        error,
+    })?;
+    let server = Server::open(&address, &stop)?;
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| server.run(vars));
-        let result = {
-            // Stops the server even when `step` panics, so the scope's join
-            // ends.
-            let _stop = StopOnDrop(&server.stop);
+        let stepping = scope.spawn(|| {
+            // Stops the server even when `step` panics.
+            let _stop = StopOnDrop(&stop);
             step(&address)
-        };
-        match running.join() {
-            Ok(served) => served.map(|()| result),
+        });
+        // The server closes the pipe when it stops, even when it fails while
+        // the step still runs. Then a client fails at once instead of
+        // waiting for an answer that never comes.
+        let served = server.run(vars);
+        match stepping.join() {
+            Ok(result) => served.map(|()| result),
             Err(panic) => std::panic::resume_unwind(panic),
         }
     })
@@ -200,12 +206,12 @@ impl Drop for StopOnDrop<'_> {
 }
 
 /// The server end of one channel.
-struct Server {
+struct Server<'a> {
     pipe: OwnedHandle,
     /// The event that each overlapped call on the pipe signals.
     io: OwnedHandle,
     /// The event that [`StopOnDrop`] sets when the step ends.
-    stop: OwnedHandle,
+    stop: &'a OwnedHandle,
 }
 
 /// Why the server stopped answering one client.
@@ -225,8 +231,8 @@ enum Request {
     Set { name: Vec<u8>, value: Vec<u8> },
 }
 
-impl Server {
-    fn open(address: &Address) -> Result<Self, ChannelError> {
+impl<'a> Server<'a> {
+    fn open(address: &Address, stop: &'a OwnedHandle) -> Result<Self, ChannelError> {
         let fail = |error| ChannelError {
             stage: Stage::Open,
             error,
@@ -260,12 +266,13 @@ impl Server {
         Ok(Self {
             pipe,
             io: event().map_err(fail)?,
-            stop: event().map_err(fail)?,
+            stop,
         })
     }
 
-    /// Answers clients one at a time until the stop event is set.
-    fn run(&self, vars: &mut StepVars<'_>) -> Result<(), ChannelError> {
+    /// Answers clients one at a time until the stop event is set, and then
+    /// closes the pipe.
+    fn run(self, vars: &mut StepVars<'_>) -> Result<(), ChannelError> {
         loop {
             match self.connect().and_then(|()| self.answer(vars)) {
                 Ok(()) | Err(Halt::Client) => {}
@@ -415,7 +422,7 @@ impl Server {
         }
         // SAFETY: both events are open.
         let waited = unsafe {
-            WaitForMultipleObjects(&[handle(&self.io), handle(&self.stop)], false, INFINITE)
+            WaitForMultipleObjects(&[handle(&self.io), handle(self.stop)], false, INFINITE)
         };
         let wait_error = windows::core::Error::from_thread();
         if waited != WAIT_OBJECT_0 {
