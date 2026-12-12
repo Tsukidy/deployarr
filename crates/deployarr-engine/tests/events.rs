@@ -11,7 +11,7 @@ use deployarr_core::program::Program;
 use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::variable::VarName;
-use deployarr_engine::fake::{FakeExecutor, FakeProbe, FakeStorage, Script};
+use deployarr_engine::fake::{FakeExecutor, FakeProbe, FakeServer, FakeStorage, Script};
 use deployarr_engine::{
     CmTrace, DeploymentId, Event, EventSink, ExecOutcome, RunState, Severity, StepEnd, Stop, run,
 };
@@ -153,6 +153,7 @@ fn a_step_logs_its_command_template_and_not_the_secret() {
     let stop = run(
         &mut state,
         &mut executor,
+        &mut FakeServer::new(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut Tee(&mut events, &mut log),
@@ -268,6 +269,7 @@ fn no_event_and_no_log_line_holds_a_secret() {
     let stop = run(
         &mut state,
         &mut executor,
+        &mut FakeServer::new(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut Tee(&mut events, &mut log),

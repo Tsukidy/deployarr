@@ -6,8 +6,11 @@ use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Vars;
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
+use deployarr_core::variable::VarName;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::server::ServerError;
 
 /// A deployment's stable ID.
 ///
@@ -104,9 +107,9 @@ pub enum StepOutcome {
 
 /// Why a step failed.
 ///
-/// No variant holds substituted text, so an error message cannot leak a
-/// secret. It is written in serde's externally tagged form, such as
-/// `{"code": 5}` or `"interrupted"`.
+/// No variant holds substituted text or a variable's value, so an error
+/// message cannot leak a secret. It is written in serde's externally tagged
+/// form, such as `{"code": 5}` or `"interrupted"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum StepFailure {
@@ -123,6 +126,11 @@ pub enum StepFailure {
     /// power loss, and its `rerun_if_interrupted` is not set. The engine does
     /// not assume that the command is safe to run again.
     Interrupted,
+    /// A `ServerCall` step names a variable marked secret, so the engine sent
+    /// nothing.
+    SecretSend { name: VarName },
+    /// A `ServerCall` got no answer from the server.
+    Server(ServerError),
 }
 
 impl fmt::Display for StepFailure {
@@ -137,6 +145,11 @@ impl fmt::Display for StepFailure {
                 f,
                 "the step was interrupted, and it does not set `rerun_if_interrupted`"
             ),
+            Self::SecretSend { name } => write!(
+                f,
+                "the step sends `{name}`, which is marked secret, so nothing was sent"
+            ),
+            Self::Server(error) => write!(f, "the server call failed: {error}"),
         }
     }
 }
