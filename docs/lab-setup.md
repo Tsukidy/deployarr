@@ -32,10 +32,12 @@ sudo apt-get update
 ```
 
 ```bash
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools p7zip-full osslsigncode python3-venv git
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools p7zip-full osslsigncode python3-venv git xorriso
 ```
 
 The list has `dnsmasq-base` and not `dnsmasq`. The `dnsmasq` package adds a system service that holds UDP port 67 on every interface.
+
+`xorriso` makes the ISO that carries the agent to the M1 VM, as [Put the agent and its task sequence on the M1 VM](#put-the-agent-and-its-task-sequence-on-the-m1-vm) says.
 
 `tools/lab/network.sh` sets its firewall rules with `nft`, from the `nftables` package. Without `nft`, `up` stops with `The lab network needs nft. Install the nftables package.` before it changes anything.
 
@@ -527,6 +529,77 @@ LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
 ```
 
 `vm.sh` then keeps the disk image, the firmware variables, and the TPM state in `~/deployarr-lab-m1/uefi`, which the steps above do not touch unless they run with the same `LAB_DIR`. The VM keeps the `uefi` VM's MAC address, SMBIOS UUID, baseboard serial, and tap device. So it cannot run at the same time as the `uefi` VM, and a server sees the two as one PC (inferred).
+
+## Put the agent and its task sequence on the M1 VM
+
+The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) runs `deployarr-agent` in the `uefi` VM with a task sequence from a local file. These steps put the agent's exe and the sequence file on the VM's disk. They work with the uplink off, and they do not use the VM's network, so they do not need `NetKVM`. Nobody has run them in the lab yet, so each step is inferred, not run, until a lab run of the M1 check uses them.
+
+You need:
+
+- Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm).
+- The task sequence for the run, as one JSON document in the [JSON format](architecture.md#json-format).
+- The commit under test, pushed to GitHub, with a successful run of the Rust workflow.
+
+### Get the agent build
+
+The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.github/workflows/rust.yml`) builds `deployarr-agent.exe` in release mode, checks its imports with `cargo xtask agent-imports`, and uploads it as the `deployarr-agent` artifact. So the exe in the lab is the one whose imports CI checked, and the lab host needs no Windows toolchain. The BCD stores of [step 6](#6-get-the-windows-files) also come from a CI artifact.
+
+1. Find the successful Rust run of the commit under test. Put the full commit hash in place of `<commit>` (inferred, not run):
+
+	```bash
+	run_id=$(gh run list --repo Tsukidy/deployarr --workflow rust.yml --commit <commit> --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+	echo "$run_id"
+	```
+
+	The command prints the run's ID. An empty line means the commit has no successful run yet. A run from a pull request carries the hash of the pull request's last commit.
+
+2. Download the artifact into a folder outside the repository (inferred, not run):
+
+	```bash
+	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-agent --dir ~/deployarr-m1-media
+	```
+
+	`~/deployarr-m1-media/deployarr-agent.exe` then holds the agent. `gh run download` extracts the artifact's zip file into the folder (inferred, not run).
+
+### Make the media
+
+1. Copy the task sequence into the same folder. Use the path of your file (inferred, not run):
+
+	```bash
+	cp <sequence>.json ~/deployarr-m1-media/sequence.json
+	```
+
+2. Make an ISO from the folder, with Joliet names so that Windows reads the long file names (inferred, not run in the lab):
+
+	```bash
+	xorriso -as mkisofs -o ~/deployarr-m1-media.iso -V DEPLOYARR_M1 -J -joliet-long -r ~/deployarr-m1-media
+	```
+
+	`xorriso` is the tool that [Boot image](architecture.md#boot-image) names for deployarr's ISO. In a cloud session for #634, `xorriso` 1.5.6 made an ISO from a folder with a stand-in `deployarr-agent.exe` and `sequence.json`, and its Joliet tree held both names. That the lab's `xorriso` from Ubuntu 26.04 does the same is inferred, not run. The ISO has no boot image, so the VM cannot boot from it.
+
+Run both steps again after you change the sequence or download a new agent. In the same cloud session, a second run of the `xorriso` command replaced the existing ISO file, and the new ISO held the changed sequence.
+
+### Attach the media and copy the files
+
+1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install when the install used one (inferred, not run):
+
+	```bash
+	tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0
+	```
+
+	The CD has no `bootindex`, so the boot order stays as [Start the VM after the install](#start-the-vm-after-the-install) leaves it. The VM tries the network device, then starts Windows from the disk (inferred, not run).
+
+2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of `D:` (inferred, not run):
+
+	```bat
+	xcopy D:\ C:\deployarr-m1\ /i /y
+	```
+
+	The run and its three reboots then read the files from the disk, not from the CD. Microsoft's [xcopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/xcopy) page says "By default, xcopy removes the read-only attribute" (checked on 2026-12-12). So the copies can change, even though the files on the CD are read-only.
+
+`C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence. How the agent installs itself as a service and learns the sequence file's path is for the M1 tickets to define.
 
 ## Troubleshooting
 
