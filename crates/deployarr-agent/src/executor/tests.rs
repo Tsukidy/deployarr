@@ -1,0 +1,172 @@
+//! Tests that run steps through the engine with [`WindowsExecutor`] on the
+//! Windows that runs them. CI runs them on its Windows job.
+
+use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::image::Images;
+use deployarr_core::plan::{Expansions, plan};
+use deployarr_core::sequence::AuthoredSequence;
+use deployarr_core::store::Vars;
+use deployarr_engine::fake::{FakeProbe, FakeStorage};
+use deployarr_engine::{
+    DeploymentId, Event, RunState, Severity, StepFailure, StepOutcome, StepResult, Stop, run,
+};
+use serde_json::Value as Json;
+use uuid::Uuid;
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
+use super::WindowsExecutor;
+use crate::content::ContentFolder;
+use crate::testing::{TestDir, id, powershell, sequence, set_variable};
+
+/// The code of a step whose `ContentRef` names no file in the content folder.
+const NOT_FOUND: i32 = ERROR_FILE_NOT_FOUND.to_hresult().0;
+
+/// A test folder with a `content` folder in it.
+fn folder() -> TestDir {
+    let dir = TestDir::create("executor");
+    std::fs::create_dir(dir.file(ContentFolder::NAME)).expect("create the content folder");
+    dir
+}
+
+/// Runs the steps with the content in `dir`'s `content` folder, and returns
+/// how the run stopped, its final state, and its events.
+fn run_steps(dir: &TestDir, children: Vec<Json>) -> (Stop, RunState, Vec<Event>) {
+    let sequence = AuthoredSequence::from_json(&sequence(children)).expect("the sequence parses");
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .expect("the sequence plans");
+    let mut state = RunState::new(DeploymentId(Uuid::nil()), program, Vars::new());
+    let mut executor = WindowsExecutor::new(
+        ContentFolder::new(dir.file(ContentFolder::NAME)),
+        dir.file("scripts"),
+    );
+    let mut events = Vec::new();
+    let stop = run(
+        &mut state,
+        &mut executor,
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    (stop, state, events)
+}
+
+/// The error lines that the run logged.
+fn errors(events: &[Event]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Log {
+                severity: Severity::Error,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_powershell_step_runs_its_script_from_the_content_folder() {
+    let dir = folder();
+    std::fs::write(
+        dir.file("content").join("write.ps1"),
+        "param($Text, $Out)\r\nSet-Content -LiteralPath $Out -Value $Text -NoNewline\r\n",
+    )
+    .expect("write the script");
+    let out = dir.file("out.txt");
+    let out = out.to_str().expect("the temp folder is valid UTF-8");
+    let (stop, state, events) = run_steps(
+        &dir,
+        vec![
+            set_variable(2, "Greeting", "hello"),
+            powershell(3, "write.ps1", &["%Greeting% world", out]),
+        ],
+    );
+    assert_eq!(stop, Stop::Finished, "{events:#?}");
+    assert_eq!(
+        std::fs::read_to_string(out).expect("the script wrote its file"),
+        "hello world"
+    );
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(3),
+            outcome: StepOutcome::Succeeded,
+        })
+    );
+    // The agent deletes the script's file after the step.
+    let left: Vec<_> = std::fs::read_dir(dir.file("scripts"))
+        .expect("the scripts folder exists")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_content_ref_that_names_no_file_fails_its_step_and_the_error_names_it() {
+    let dir = folder();
+    let (stop, state, events) = run_steps(&dir, vec![powershell(2, "missing.ps1", &[])]);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Failed(StepFailure::Code(NOT_FOUND)),
+        })
+    );
+    let errors = errors(&events);
+    assert!(
+        errors.iter().any(|text| text.contains("`missing.ps1`")),
+        "{errors:?}"
+    );
+}
+
+/// A `ContentRef` that leaves the content folder fails as one that names no
+/// file does, even though the file it names exists, and the script never
+/// runs.
+#[test]
+fn a_content_ref_with_dot_dot_or_an_absolute_path_fails_the_same_way() {
+    let dir = folder();
+    let marker = dir.file("ran.txt");
+    std::fs::write(
+        dir.file("outside.ps1"),
+        format!(
+            "Set-Content -LiteralPath {} -Value ran\r\n",
+            dir.quoted("ran.txt")
+        ),
+    )
+    .expect("write the script outside the content folder");
+    std::fs::create_dir(dir.file("content").join("sub")).expect("create a subfolder");
+    let absolute = dir.file("outside.ps1");
+    let absolute = absolute.to_str().expect("the temp folder is valid UTF-8");
+    for script in [
+        r"..\outside.ps1",
+        "../outside.ps1",
+        r"sub\..\..\outside.ps1",
+        absolute,
+        &absolute[2..],
+    ] {
+        let (stop, state, events) = run_steps(&dir, vec![powershell(2, script, &[])]);
+        assert!(matches!(stop, Stop::Failed(_)), "{script}: {stop:?}");
+        assert_eq!(
+            state.last,
+            Some(StepResult {
+                node: id(2),
+                outcome: StepOutcome::Failed(StepFailure::Code(NOT_FOUND)),
+            }),
+            "{script}"
+        );
+        let errors = errors(&events);
+        assert!(
+            errors
+                .iter()
+                .any(|text| text.contains(&format!("`{script}`"))),
+            "{script}: {errors:?}"
+        );
+        assert!(!marker.exists(), "{script} ran");
+    }
+}

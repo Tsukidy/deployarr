@@ -8,6 +8,7 @@ version = "0.0.0"
 dependencies = [
  "deployarr-core",
  "deployarr-engine",
+ "serde_json",
  "time",
  "uuid",
  "windows",
