@@ -63,8 +63,9 @@ SKIP_DIRS = {".git", "target", "node_modules"}
 # pull requests that links the reviews and agents page fits. For #523 the
 # owner raised it to 14,900, so that the REST fallback rule in CLAUDE.md fits.
 # For #599 the owner raised it to 15,150, so that the full-OS row in the Where
-# things are table fits.
-AGENT_FILES_BUDGET = 15150
+# things are table fits. For #662 the owner raised it by 103 bytes, the size of
+# the context map row in the Where things are table, to 15,253.
+AGENT_FILES_BUDGET = 15253
 REQUIRED_AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
 IMPORT_HOPS = 4
 # An @path import. A backslash before a space keeps the space in the path.
