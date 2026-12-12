@@ -11,6 +11,7 @@ Each page holds one part of the design. Read a page by outline first and then by
 - [Deployment flow](architecture/deployment-flow.md) walks through one deployment from PXE boot to the finished PC.
 - [Core data shapes](architecture/core-data-shapes.md) sketches the task sequence model in `deployarr-core`, with its parameter types and JSON format.
 - [Task sequence engine](architecture/task-sequence-engine.md) covers how a task sequence compiles to a program, its conditions, its state on disk, and its variables.
+- [MDT importer](architecture/mdt-importer.md) covers how the MDT importer turns MDT's conditions into deployarr's.
 - [Order lookup](architecture/order-lookup.md) covers the identity facts, the lookup chain, the data sources, and wipe safety.
 - [Agent](architecture/agent.md) covers the agent program, the facts it gathers, and its handoff from WinPE to the new OS.
 - [End state](architecture/end-state.md) covers the two end states, their OOBE settings, the built-in Administrator account, and the answer files.
