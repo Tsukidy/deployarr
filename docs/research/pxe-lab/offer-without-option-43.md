@@ -1,6 +1,6 @@
 # OFFER without option 43 in the PXE lab
 
-This page records whether OVMF and SeaBIOS accept a proxyDHCP OFFER that carries no option 43, the OFFER that [DHCP](../../architecture.md#dhcp) specifies. It answers risk 5 of [Risks to settle with a prototype first](../../architecture.md#risks-to-settle-with-a-prototype-first), for [#31](https://github.com/Tsukidy/deployarr/issues/31). The runs are from 2026-11-17, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
+This page records whether OVMF and SeaBIOS accept a proxyDHCP OFFER that carries no option 43, the OFFER that [DHCP](../../architecture/pxe.md#dhcp) specifies. It answers risk 5 of [Risks to settle with a prototype first](../../architecture/pxe.md#risks-to-settle-with-a-prototype-first), for [#31](https://github.com/Tsukidy/deployarr/issues/31). The runs are from 2026-11-17, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
 
 ## Result
 
@@ -28,7 +28,7 @@ The prototype sends the same OFFER on both VMs, frame 3 of each capture. These a
 | Options | 53 = 2 (OFFER), 54 = 10.41.0.1, 97 = `4c414200-0000-4000-8000-000000000011`, 60 = `PXEClient`, then 255 | 53 = 2 (OFFER), 54 = 10.41.0.1, 97 = `4c414200-0000-4000-8000-000000000021`, 60 = `PXEClient`, then 255 |
 | DHCP payload | 300 bytes, zeros after option 255 | 300 bytes, zeros after option 255 |
 
-This matches the OFFER in [DHCP](../../architecture.md#dhcp). The OFFER there also echoes option 82, which no lab request carries.
+This matches the OFFER in [DHCP](../../architecture/pxe.md#dhcp). The OFFER there also echoes option 82, which no lab request carries.
 
 ## Setup
 
@@ -196,12 +196,12 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/offer-without-option-43-
 ## Not covered
 
 - A DHCP server on another address. In the lab, dnsmasq and the prototype both answer from `10.41.0.1`, so the runs do not show whether a firmware sends its port 4011 request to the proxy OFFER's `siaddr` or option 54, or to the DHCP server. [#139](https://github.com/Tsukidy/deployarr/issues/139) moves dnsmasq off the lab host's network stack.
-- An OFFER without option 97. The `bios` VM's DISCOVER carries option 97, and every OFFER in the runs carries option 97. On the lab's versions, its iPXE ROM sends option 97 with or without the VM's `smbios-entry-point-type=32` ([iPXE option 97 in the PXE lab](ipxe-option-97.md#result)). [DHCP](../../architecture.md#dhcp) gives a request with no option 97 an OFFER without one.
+- An OFFER without option 97. The `bios` VM's DISCOVER carries option 97, and every OFFER in the runs carries option 97. On the lab's versions, its iPXE ROM sends option 97 with or without the VM's `smbios-entry-point-type=32` ([iPXE option 97 in the PXE lab](ipxe-option-97.md#result)). [DHCP](../../architecture/pxe.md#dhcp) gives a request with no option 97 an OFFER without one.
 - The `uefi2023` VM. [#32](https://github.com/Tsukidy/deployarr/issues/32) runs it.
 - The two-stage chain. Its OFFER is the same, and the boots of #28 also passed through it, as [Two-stage boot chain in the PXE lab](two-stage-chain.md) records.
 - Relayed requests, a request that carries option 82, and physical PCs and other firmware.
 
 ## What changes in deployarr
 
-- Nothing for the OFFER. The OFFER in [DHCP](../../architecture.md#dhcp) for a request with option 97, with no option 43, no boot file, and option 60 `PXEClient`, leads OVMF and the iPXE ROM to the port 4011 exchange, and both boot. Risk 5 can close.
-- In the control, OVMF took no address from dnsmasq without a PXE offer, and other UEFI firmware may act the same (inferred). If deployarr stays silent for a PC, as [DHCP](../../architecture.md#dhcp) says it does for a finished PC on UEFI, OVMF ends PXE with `PXE-E16` and moves on to its next boot option. That is the behavior that rule expects.
+- Nothing for the OFFER. The OFFER in [DHCP](../../architecture/pxe.md#dhcp) for a request with option 97, with no option 43, no boot file, and option 60 `PXEClient`, leads OVMF and the iPXE ROM to the port 4011 exchange, and both boot. Risk 5 can close.
+- In the control, OVMF took no address from dnsmasq without a PXE offer, and other UEFI firmware may act the same (inferred). If deployarr stays silent for a PC, as [DHCP](../../architecture/pxe.md#dhcp) says it does for a finished PC on UEFI, OVMF ends PXE with `PXE-E16` and moves on to its next boot option. That is the behavior that rule expects.

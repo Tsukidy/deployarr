@@ -35,7 +35,7 @@
 //!   restarts into the installed OS (inferred).
 //! - `apply_drivers` and `apply_unattend` act on the applied image, so the
 //!   compiler rejects either one before the first `apply_os_image`
-//!   ([Compile the tree into a flat program](../../../docs/architecture.md#compile-the-tree-into-a-flat-program)).
+//!   ([Compile the tree into a flat program](../../../docs/architecture/task-sequence-engine.md#compile-the-tree-into-a-flat-program)).
 //!   MDT stages drivers and fills in its answer file in Preinstall, before
 //!   the image, and `LTIApply.wsf` applies both after the image
 //!   ([MDT 8456 reference](../../../docs/research/mdt-8456.md#drivers)). So
@@ -49,7 +49,7 @@
 //!   Postinstall, becomes `apply_drivers` with `auto`, the mode that matches
 //!   the `DriverInjectionMode=AUTO` of the one at line 275
 //!   (`Templates/Client.xml:275-281`,
-//!   [Drivers](../../../docs/architecture.md#selection)). The one at line 275,
+//!   [Drivers](../../../docs/architecture/drivers.md#selection)). The one at line 275,
 //!   in Preinstall, is a placeholder. In Lite Touch, `ZTIDrivers.wsf` copies
 //!   drivers in Preinstall. In Postinstall it copies none and changes only XP
 //!   answer files (`scripts/ZTIDrivers.wsf:171-176, 196-218, 266-268`).
@@ -61,7 +61,7 @@
 //!   feature. User state migration, the refresh scenario, image capture,
 //!   offline update and language packages, and local Group Policy packs are
 //!   in the architecture's
-//!   ["Not in the first release"](../../../docs/architecture.md#not-in-the-first-release).
+//!   ["Not in the first release"](../../../docs/architecture/not-in-the-first-release.md#not-in-the-first-release).
 //!   The comment `refresh` marks a step that only a refresh runs. A refresh
 //!   starts in the old Windows (`scripts/LiteTouch.wsf:380-389`), and its
 //!   State Capture phase saves the user state (`Templates/Client.xml:61-70`).
@@ -73,22 +73,22 @@
 //! - "Recover From Domain" stays a placeholder. With a `Domain` profile, the
 //!   agent checks the join itself in the full OS and fails the deployment if
 //!   the PC did not join. It does not repair the join, as MDT's step does
-//!   ([Directory join](../../../docs/architecture.md#directory-join)).
+//!   ([Directory join](../../../docs/architecture/directory-join.md#directory-join)).
 //! - The three BitLocker steps stay placeholders. The compiler rejects a
 //!   `restart` into WinPE after an `enable_bitlocker` step in program order
-//!   ([Compile the tree into a flat program](../../../docs/architecture.md#compile-the-tree-into-a-flat-program)).
+//!   ([Compile the tree into a flat program](../../../docs/architecture/task-sequence-engine.md#compile-the-tree-into-a-flat-program)).
 //!   The Capture Image group's restart into WinPE, at line 480, comes after
 //!   "Enable BitLocker", at line 398, so that step cannot become
 //!   `enable_bitlocker`. "Enable BitLocker (Offline)" pre-provisions BitLocker
 //!   in WinPE
 //!   ([MDT 8456 reference](../../../docs/research/mdt-8456.md#pre-provisioning-in-winpe)),
 //!   which deployarr does not do
-//!   ([No pre-provisioning in WinPE](../../../docs/architecture.md#no-pre-provisioning-in-winpe)).
+//!   ([No pre-provisioning in WinPE](../../../docs/architecture/bitlocker.md#no-pre-provisioning-in-winpe)).
 //!   "Disable BDE Protectors" suspends the key protectors with a count of 0.
 //!   That count keeps them off until "Enable BitLocker" turns them back on
 //!   ([MDT 8456 reference](../../../docs/research/mdt-8456.md#suspending-before-a-refresh)).
 //!   `suspend_bitlocker` leaves 0 out
-//!   ([Suspend BitLocker](../../../docs/architecture.md#suspend-bitlocker)).
+//!   ([Suspend BitLocker](../../../docs/architecture/bitlocker.md#suspend-bitlocker)).
 //! - `LiteTouch.wsf` sets `PHASE` and `DeploymentType` when a deployment
 //!   starts (`scripts/LiteTouch.wsf:371-391`). deployarr has no such script,
 //!   so the port sets both as sequence defaults, to the values for a start in

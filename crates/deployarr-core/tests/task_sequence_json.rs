@@ -1294,7 +1294,7 @@ fn an_empty_all_or_any_fails() {
 /// and trims it. The File check is at `TsCore!0x1801a2c77`, the Folder check
 /// at `TsCore!0x1801a3eb6`, the Registry check at `TsCore!0x1801a747a`, and
 /// the WMI check at `TsCore!0x1801aa872`. deployarr's parser rejects the empty
-/// text when the sequence is saved, as `docs/architecture.md#json-format`
+/// text when the sequence is saved, as `docs/architecture/core-data-shapes.md#json-format`
 /// says.
 #[test]
 fn an_empty_path_key_or_query_fails_at_its_field() {
@@ -1333,7 +1333,7 @@ fn an_empty_path_key_or_query_fails_at_its_field() {
 /// sequence cannot hold an empty one. Each error names its field. Text of
 /// only white space is not empty. A key of only white space still fails,
 /// because its hive is fixed text that is not a full hive name, as
-/// `docs/architecture.md#conditions` says.
+/// `docs/architecture/task-sequence-engine.md#conditions` says.
 #[test]
 fn path_key_and_query_types_reject_empty_text() {
     let empty = Template::new("");
@@ -1367,7 +1367,7 @@ fn path_key_and_query_types_reject_empty_text() {
 /// MDT fails a WMI condition whose namespace is empty after it expands and
 /// trims it, before it opens the namespace (`TsCore!0x1801aa7c6`). deployarr's
 /// parser rejects an empty namespace when the sequence is saved, as
-/// `docs/architecture.md#json-format` says.
+/// `docs/architecture/core-data-shapes.md#json-format` says.
 #[test]
 fn an_empty_wmi_namespace_fails_at_its_field() {
     let condition = json!({ "wmi": { "namespace": "", "query": "SELECT * FROM Win32_Battery", "ignore_failure": true } });
@@ -1405,7 +1405,7 @@ fn the_namespace_type_rejects_empty_text() {
 /// Keys whose hive is fixed text and is not one of the four full names. MDT
 /// fails each when the condition runs (`TsCore!0x1801ab5c0`), and so would
 /// the agent. deployarr rejects each when the sequence is saved, as
-/// `docs/architecture.md#conditions` says.
+/// `docs/architecture/task-sequence-engine.md#conditions` says.
 const KEYS_WITH_A_BAD_FIXED_HIVE: [&str; 7] = [
     r"HKLM\SOFTWARE",
     r"HKLM\%Sub%",

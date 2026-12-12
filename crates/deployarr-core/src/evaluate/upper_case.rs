@@ -9,7 +9,7 @@
 //! U+00C0 up through that table
 //! (`docs/research/winpe-10.1.26100.9457.md#pathmatchspecw-letter-case`). The
 //! research does not record whether base WinPE loads the table.
-//! `docs/architecture.md#conditions` lists that and the other cases where
+//! `docs/architecture/task-sequence-engine.md#conditions` lists that and the other cases where
 //! MDT's result departs or is not recorded.
 //!
 //! The map is generated data. `tools/re/winpe/case_map.py` writes it from

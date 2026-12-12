@@ -1,6 +1,6 @@
 # BCD loader with no path element in the PXE lab
 
-This page records whether WinPE boots over PXE from a BCD store whose RAM disk loader has no `path` element, as in ConfigMgr's store. It answers risk 3 of [Risks to settle with a prototype first](../../architecture.md#risks-to-settle-with-a-prototype-first), for [#29](https://github.com/Tsukidy/deployarr/issues/29). The runs are from 2026-11-13, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
+This page records whether WinPE boots over PXE from a BCD store whose RAM disk loader has no `path` element, as in ConfigMgr's store. It answers risk 3 of [Risks to settle with a prototype first](../../architecture/pxe.md#risks-to-settle-with-a-prototype-first), for [#29](https://github.com/Tsukidy/deployarr/issues/29). The runs are from 2026-11-13, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
 
 ## Result
 
@@ -333,7 +333,7 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/loader-without-path-<vm>
 
 ## What changes in deployarr
 
-- deployarr can leave the loader's `path` out of both BCD templates, as ConfigMgr does. The [BCD](../../architecture.md#bcd) section then drops the `path \windows\system32\boot\winload.efi` element and its question. The result holds on the `uefi` VM with Secure Boot on and on the `bios` VM. #32 still has to show it on `uefi2023`.
+- deployarr can leave the loader's `path` out of both BCD templates, as ConfigMgr does. The [BCD](../../architecture/pxe.md#bcd) section then drops the `path \windows\system32\boot\winload.efi` element and its question. The result holds on the `uefi` VM with Secure Boot on and on the `bios` VM. #32 still has to show it on `uefi2023`.
 - Without `path`, the two templates differ only in the loader's GUID. #33 can choose between two templates and one template for both firmware types. One template would need a lab run that serves it to both VMs first.
 - A loader with no `path` depends on the boot manager's built-in default path (inferred), and these runs do not show which of the two paths that is. Until a run shows it, the importer can check that the boot image holds `winload.efi` and `winload.exe` at both `Windows\System32` and `Windows\System32\Boot`, as this `boot.wim` does.
 - The `{bootmgr}` type `0x10100002` from `bcdedit /create {bootmgr}` does not stop either boot manager. #61 can use that.

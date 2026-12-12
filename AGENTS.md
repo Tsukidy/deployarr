@@ -14,7 +14,7 @@ The repository holds the design documents and the Cargo workspace for M0. Only `
 | --- | --- |
 | `docs/architecture.md` | The design and the reason for each decision. It is the source of truth for design. |
 | `docs/roadmap.md` | Milestones M0 to M9, the check that ends each one, and any open product questions |
-| `crates/` | The workspace crates. See the [crate layout](docs/architecture.md#crate-layout). |
+| `crates/` | The workspace crates. See the [crate layout](docs/architecture/crate-layout.md#crate-layout). |
 | `xtask/` | Build tooling, run as `cargo xtask` |
 | `docs/research/mdt-8456.md` | How MDT 8456 scripts and templates implement each feature, with citations |
 | `docs/research/mdt-8450-binaries.md` | What MDT's compiled components do, from the 8450 installer |

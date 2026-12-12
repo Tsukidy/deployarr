@@ -7,7 +7,7 @@ Runs only on Windows, because bcdedit does. Writes uefi.bcd and bios.bcd to
 OutputDir. Before it creates a store, it deletes the files bcdedit writes for
 that store: the store itself and its .LOG, .LOG1, and .LOG2 files. It leaves
 every other file in OutputDir alone. The GUIDs are fixed, so a rerun gives
-stores with the same elements. See docs/architecture.md#bcd for the elements.
+stores with the same elements. See docs/architecture/pxe.md#bcd for the elements.
 
 .PARAMETER OutputDir
 Folder for the two stores. The script creates it.
@@ -17,12 +17,12 @@ Leaves the loader's path element out, as ConfigMgr's store does.
 
 .PARAMETER RamdiskTftpBlockSize
 Sets ramdisktftpblocksize, from 512 to 32768. 32768 is the server's largest
-TFTP block size in docs/architecture.md#tftp. The element is omitted when not
+TFTP block size in docs/architecture/pxe.md#tftp. The element is omitted when not
 given.
 
 .PARAMETER RamdiskTftpWindowSize
 Sets ramdisktftpwindowsize, from 1 to 32. 32 is the server's largest TFTP
-window size in docs/architecture.md#tftp. The element is omitted when not given.
+window size in docs/architecture/pxe.md#tftp. The element is omitted when not given.
 #>
 [CmdletBinding()]
 param(

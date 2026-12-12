@@ -155,7 +155,7 @@ From run2, in milliseconds:
 
 ## What changes in deployarr
 
-- A WASI 0.2 component can reach PostgreSQL and MariaDB over TCP with verified TLS today. `sqlx` 0.9, which [Data sources](../architecture.md#data-sources) already names for those engines, works inside the component with `ring` as its TLS provider. A `sqlx` add-on build needs `RUSTFLAGS="--cfg tokio_unstable"`, and it needs clang for `ring` (the clang part is inferred from `ring`'s build script).
+- A WASI 0.2 component can reach PostgreSQL and MariaDB over TCP with verified TLS today. `sqlx` 0.9, which [Data sources](../architecture/order-lookup.md#data-sources) already names for those engines, works inside the component with `ring` as its TLS provider. A `sqlx` add-on build needs `RUSTFLAGS="--cfg tokio_unstable"`, and it needs clang for `ring` (the clang part is inferred from `ring`'s build script).
 - SQL Server through `tiberius` with TLS does not build for `wasm32-wasip2` without WASI libc headers and a patched `rustls-native-certs`. Even then, no TDS session was observed. If deployarr adopts components for add-ons, it must either keep a patched dependency, run the SQL Server login in a lab before committing, or move SQL Server into a host-provided SQL capability. The choice between these designs stays open until a SQL Server run.
 - The host can confine an add-on to the one database address an admin configures, through `socket_addr_check`. Name lookups need a decision, because denying them would break host names in connection strings (inferred, not tested).
 - Database credentials reach the component as environment values in this prototype. A real host would pass them through a WIT interface instead (inferred).

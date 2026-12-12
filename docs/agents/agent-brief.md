@@ -12,7 +12,7 @@ An issue can wait in `ready-for-agent` for weeks while the code changes. Write t
 
 - Describe interfaces, types, and behavioral contracts.
 - Name the types, function signatures, or config shapes the agent should look for or change.
-- Point to docs by section, such as a heading in `docs/architecture.md`.
+- Point to docs by section, such as a heading in `docs/architecture/agent.md`.
 - Do not cite paths or line numbers in this repository's code. They go stale.
 
 ### Behavioral, not procedural
@@ -96,6 +96,6 @@ Read first:
 - #<blocking issue number>
 ```
 
-Under "Read first", link each doc to the heading of the section the agent needs, such as `docs/architecture.md#agent`, not to the whole file. Link a doc's title heading only when the agent needs all of it. Write each link as a full URL on `main`, as the layout shows. The agent passes the link to `python3 tools/doc_section.py` as written to read that section.
+Under "Read first", link each doc to the heading of the section the agent needs, such as `docs/architecture/agent.md#tpm-version`, not to the whole file. Link a doc's title heading only when the agent needs all of it. Write each link as a full URL on `main`, as the layout shows. The agent passes the link to `python3 tools/doc_section.py` as written to read that section.
 
 Write `None (can start immediately).` under `## Blocked by` when nothing blocks the ticket, as the only line of the section, with no text after it. Otherwise each line under it is a bare `- #<number>` for an issue, with no other text. A note about a blocker, such as the pull request that closed it, goes in the body above the section. So does a note that names the ticket an issue was found in, such as `Found while working #<number>.` Leave out `## Out of scope` when there is nothing to say. The [Issue tracker](issue-tracker.md#blocking) page explains how the blockers become native links.
