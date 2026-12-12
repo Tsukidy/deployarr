@@ -24,6 +24,12 @@ dependencies = [
 [[package]]
 name = "deployarr-engine"
 version = "0.0.0"
+dependencies = [
+ "deployarr-core",
+ "serde_json",
+ "time",
+ "uuid",
+]
 
 [[package]]
 name = "deployarr-inf"
