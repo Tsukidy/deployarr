@@ -16,7 +16,7 @@ use windows::Win32::System::Wmi::{
     IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
     WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
 };
-use windows::core::{BSTR, IUnknown, Interface, PCWSTR};
+use windows::core::{BSTR, IUnknown, PCWSTR};
 
 use super::{api_error, win32_error};
 
@@ -95,19 +95,23 @@ fn connect(namespace: &BSTR) -> Result<IWbemServices, ProbeError> {
     // SAFETY: every argument is a valid `BSTR` or null, as the method allows.
     let services = unsafe { locator.ConnectServer(namespace, &none, &none, &none, 0, &none, None) }
         .map_err(|error| api_error(&error))?;
-    impersonate(&services).map_err(|error| api_error(&error))?;
+    impersonate((&services).into()).map_err(|error| api_error(&error))?;
     Ok(services)
 }
 
 /// Sets the security of a WMI proxy to `RPC_C_IMP_LEVEL_IMPERSONATE`, as
 /// Microsoft's WMI client examples do.
-fn impersonate(proxy: &impl Interface) -> windows::core::Result<()> {
-    let proxy: IUnknown = proxy.cast()?;
+///
+/// COM keeps the security of each interface's proxy apart, so `proxy` must be
+/// the interface that later calls use, seen as its `IUnknown` base without a
+/// `QueryInterface` call. The proxy that `QueryInterface` returns for
+/// `IUnknown` is another proxy, and its security would not apply.
+fn impersonate(proxy: &IUnknown) -> windows::core::Result<()> {
     // SAFETY: `proxy` is a live COM object, and the null and default
     // arguments ask COM to pick the principal name and the credentials.
     unsafe {
         CoSetProxyBlanket(
-            &proxy,
+            proxy,
             RPC_C_AUTHN_WINNT,
             RPC_C_AUTHZ_NONE,
             PCWSTR::null(),
@@ -137,7 +141,7 @@ fn first_row(services: &IWbemServices, query: &BSTR) -> Result<bool, ProbeError>
     .map_err(|error| api_error(&error))?;
     // The enumerator is a proxy of its own, so it gets the same security.
     // When this fails, `Next` reports the failure that matters.
-    let _ = impersonate(&rows);
+    let _ = impersonate((&rows).into());
     let mut row: [Option<IWbemClassObject>; 1] = [None];
     let mut returned = 0_u32;
     // SAFETY: `row` holds one slot, and `returned` is a valid place for the

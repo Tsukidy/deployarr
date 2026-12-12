@@ -24,14 +24,12 @@ use deployarr_core::condition::MsiProduct;
 use deployarr_core::evaluate::ProbeError;
 use windows::Win32::Foundation::{
     E_UNEXPECTED, ERROR_BAD_CONFIGURATION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS,
-    ERROR_SUCCESS, FreeLibrary, HMODULE,
+    ERROR_SUCCESS,
 };
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
-use windows::core::{PCSTR, PCWSTR, PWSTR, WIN32_ERROR, s, w};
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{PCWSTR, PWSTR, WIN32_ERROR, s, w};
 
-use super::{api_error, last_error, win32_error};
+use super::{Export, Module, api_error, win32_error};
 
 /// `INSTALLSTATE` values that `MsiQueryProductStateW` returns, from `msi.h`.
 const INSTALLSTATE_BADCONFIG: i32 = -6;
@@ -146,29 +144,5 @@ impl Msi {
             // `MsiQueryProductStateW` documents no other state.
             _ => Err(ProbeError::new(E_UNEXPECTED.0)),
         }
-    }
-}
-
-/// The type that `GetProcAddress` gives every export.
-type Export = unsafe extern "system" fn() -> isize;
-
-/// A module that `LoadLibraryExW` loaded. Dropping it unloads the module.
-struct Module(HMODULE);
-
-impl Module {
-    /// The address of the export `name`.
-    fn proc_address(&self, name: PCSTR) -> Result<Export, ProbeError> {
-        // SAFETY: the module is loaded, and `name` is a NUL-terminated
-        // literal.
-        unsafe { GetProcAddress(self.0, name) }.ok_or_else(last_error)
-    }
-}
-
-impl Drop for Module {
-    fn drop(&mut self) {
-        // SAFETY: the module is loaded, and the owner drops it only after
-        // the function pointers that came from it. Unloading a module that
-        // was only read from cannot lose data, so the result is not needed.
-        let _ = unsafe { FreeLibrary(self.0) };
     }
 }

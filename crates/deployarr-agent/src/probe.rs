@@ -14,8 +14,9 @@
 use deployarr_core::condition::{FileVersion, MsiProduct};
 use deployarr_core::evaluate::{Probe, ProbeError, RegKey, RegValue, WmiError};
 use time::OffsetDateTime;
-use windows::Win32::Foundation::{E_FAIL, ERROR_INVALID_PARAMETER};
-use windows::core::WIN32_ERROR;
+use windows::Win32::Foundation::{E_FAIL, ERROR_INVALID_PARAMETER, FreeLibrary, HMODULE};
+use windows::Win32::System::LibraryLoader::GetProcAddress;
+use windows::core::{PCSTR, WIN32_ERROR};
 
 mod file;
 mod msi;
@@ -107,4 +108,29 @@ fn wide(text: &str) -> Result<Vec<u16>, ProbeError> {
         return Err(win32_error(ERROR_INVALID_PARAMETER));
     }
     Ok(text.encode_utf16().chain([0]).collect())
+}
+
+/// The type that `GetProcAddress` gives every export.
+type Export = unsafe extern "system" fn() -> isize;
+
+/// A module that `LoadLibraryExW` loaded, as code or as data. Dropping it
+/// unloads the module.
+struct Module(HMODULE);
+
+impl Module {
+    /// The address of the export `name`.
+    fn proc_address(&self, name: PCSTR) -> Result<Export, ProbeError> {
+        // SAFETY: the module is loaded, and `name` is a NUL-terminated
+        // literal.
+        unsafe { GetProcAddress(self.0, name) }.ok_or_else(last_error)
+    }
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        // SAFETY: the module is loaded, and the owner drops it only after
+        // the function pointers that came from it. Unloading a module that
+        // was only read from cannot lose data, so the result is not needed.
+        let _ = unsafe { FreeLibrary(self.0) };
+    }
 }
