@@ -22,16 +22,19 @@ use std::time::{Duration, Instant};
 use deployarr_core::action::{ExitCodes, StepLimits};
 use deployarr_engine::ExecOutcome;
 use windows::Win32::Foundation::{
-    E_FAIL, ERROR_INVALID_PARAMETER, ERROR_TIMEOUT, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    E_FAIL, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_TIMEOUT, HANDLE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JobObjectBasicAccountingInformation, QueryInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, QueryInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, INFINITE, OpenProcess,
+    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, WIN32_ERROR};
 
@@ -343,6 +346,23 @@ fn wait(process: &OwnedHandle, limits: &StepLimits) -> Result<Option<i32>, RunEr
     let deadline = limits
         .max_runtime_secs
         .map(|secs| Instant::now() + Duration::from_secs(secs.get().into()));
+    if !wait_until(process, deadline, Stage::Wait)? {
+        return Ok(None);
+    }
+    let mut code = 0_u32;
+    // SAFETY: `process` is open, and `code` is a valid place for the exit
+    // code.
+    unsafe { GetExitCodeProcess(handle(process), &raw mut code) }.map_err(error_at(Stage::Wait))?;
+    Ok(Some(code.cast_signed()))
+}
+
+/// Waits until `object` is signaled, or until `deadline` passes, or with no
+/// deadline for as long as it takes. Returns whether it was signaled.
+fn wait_until(
+    object: &OwnedHandle,
+    deadline: Option<Instant>,
+    stage: Stage,
+) -> Result<bool, RunError> {
     loop {
         let millis = match deadline {
             None => INFINITE,
@@ -355,24 +375,19 @@ fn wait(process: &OwnedHandle, limits: &StepLimits) -> Result<Option<i32>, RunEr
                     .min(INFINITE - 1)
             }
         };
-        // SAFETY: `process` is open.
-        let event = unsafe { WaitForSingleObject(handle(process), millis) };
+        // SAFETY: `object` is open.
+        let event = unsafe { WaitForSingleObject(handle(object), millis) };
         if event == WAIT_OBJECT_0 {
-            let mut code = 0_u32;
-            // SAFETY: `process` is open, and `code` is a valid place for the
-            // exit code.
-            unsafe { GetExitCodeProcess(handle(process), &raw mut code) }
-                .map_err(error_at(Stage::Wait))?;
-            return Ok(Some(code.cast_signed()));
+            return Ok(true);
         }
         if event != WAIT_TIMEOUT {
             return Err(RunError {
-                stage: Stage::Wait,
+                stage,
                 error: windows::core::Error::from_thread(),
             });
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Ok(None);
+            return Ok(false);
         }
     }
 }
@@ -399,14 +414,38 @@ impl Job {
 
     /// Ends every process in the job and waits until none is left.
     ///
-    /// It ends the job's processes again on each check, in case a process
-    /// started another one while the first call ended the others.
+    /// A process leaves the job's count before its handle is signaled, so an
+    /// empty job does not yet mean that each process has exited. The runner
+    /// opens each process while it is still in the job, where its ID still
+    /// names it, and waits for each handle after it ends the job. It checks
+    /// the job again after each pass, in case a process started another one
+    /// while the job was ending.
     fn end_tree(&self) -> Result<(), RunError> {
         let deadline = Instant::now() + END_TREE_WAIT;
+        let mut processes = Vec::new();
         loop {
+            for id in self.process_ids()? {
+                // SAFETY: the call opens a process by ID and needs no other
+                // input.
+                // A process that is already gone fails to open, and the
+                // runner has nothing to wait for.
+                if let Ok(process) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) } {
+                    // SAFETY: `OpenProcess` succeeded, so the handle is open,
+                    // and nothing else owns it.
+                    processes.push(unsafe { OwnedHandle::from_raw_handle(process.0) });
+                }
+            }
             // SAFETY: the job is open.
             unsafe { TerminateJobObject(handle(&self.0), TIMED_OUT.cast_unsigned()) }
                 .map_err(error_at(Stage::EndTree))?;
+            for process in &processes {
+                if !wait_until(process, Some(deadline), Stage::EndTree)? {
+                    return Err(RunError {
+                        stage: Stage::EndTree,
+                        error: ERROR_TIMEOUT.into(),
+                    });
+                }
+            }
             if self.active_processes()? == 0 {
                 return Ok(());
             }
@@ -417,6 +456,47 @@ impl Job {
                 });
             }
             std::thread::sleep(END_TREE_POLL);
+        }
+    }
+
+    /// The IDs of the processes in the job.
+    fn process_ids(&self) -> Result<Vec<u32>, RunError> {
+        let mut capacity = 16_usize;
+        loop {
+            // The list's header, two `u32` counts, fills the first `usize`,
+            // and the IDs follow it.
+            let mut buffer = vec![0_usize; 1 + capacity];
+            // SAFETY: the job is open, and `buffer` is a valid place for a
+            // list of the size given.
+            let result = unsafe {
+                QueryInformationJobObject(
+                    Some(handle(&self.0)),
+                    JobObjectBasicProcessIdList,
+                    buffer.as_mut_ptr().cast(),
+                    u32::try_from(size_of_val(buffer.as_slice()))
+                        .expect("the ID list fits in a u32"),
+                    None,
+                )
+            };
+            // SAFETY: `buffer` starts with the list's header, is aligned for
+            // it, and holds at least two `usize` values.
+            let header = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            match result {
+                Ok(()) => {
+                    let count = (header.NumberOfProcessIdsInList as usize).min(capacity);
+                    // A process ID always fits in a `u32`.
+                    return Ok(buffer[1..=count].iter().map(|&id| id as u32).collect());
+                }
+                Err(error) if error.code() == ERROR_MORE_DATA.to_hresult() => {
+                    capacity = (header.NumberOfAssignedProcesses as usize).max(capacity * 2);
+                }
+                Err(error) => {
+                    return Err(RunError {
+                        stage: Stage::EndTree,
+                        error,
+                    });
+                }
+            }
         }
     }
 

@@ -239,7 +239,7 @@ fn a_timeout_ends_the_whole_process_tree() {
          $grandchild = $null\r\n\
          while (-not $grandchild) {{\r\n\
          \x20   Start-Sleep -Milliseconds 100\r\n\
-         \x20   $grandchild = Get-CimInstance Win32_Process -Filter \"ParentProcessId = $($child.Id)\"\r\n\
+         \x20   $grandchild = Get-CimInstance Win32_Process -Filter \"ParentProcessId = $($child.Id) AND Name = 'PING.EXE'\"\r\n\
          }}\r\n\
          [System.IO.File]::WriteAllText({}, \"$PID $($child.Id) $($grandchild.ProcessId)\")\r\n\
          Start-Sleep -Seconds 300\r\n",
@@ -267,8 +267,11 @@ fn a_timeout_ends_the_whole_process_tree() {
         .map(|pid| pid.parse().expect("a process ID"))
         .collect();
     assert_eq!(pids.len(), 3, "{pids:?}");
-    for pid in pids {
-        assert!(!running(pid), "process {pid} still runs");
+    for (pid, role) in pids
+        .into_iter()
+        .zip(["powershell.exe", "cmd.exe", "ping.exe"])
+    {
+        assert!(!running(pid), "{role}, process {pid}, still runs");
     }
 }
 
