@@ -461,10 +461,13 @@ The engine runs a `Program` from its first instruction to `Program::end`:
 
 - It evaluates each condition with `deployarr_core::evaluate::evaluate`, the run's `Vars`, and a `Probe` that the caller passes in. The rules in [Conditions](#conditions) say what a false condition skips and where a condition that fails to evaluate goes.
 - It runs `SetVariable` itself. The variable that the step sets records the step as its source.
-- It hands every other step to the `Executor` with the step's node ID, the action with each `Template` already substituted, and a handle that reads and sets the run's variables. A variable that the executor sets records the step as its source. A template that cannot be substituted fails the step before the executor sees it.
+- It hands every other step to the `Executor` with the step's node ID, the action with each `Template` already substituted, and a handle that reads and sets the run's variables and writes the step's log lines. A variable that the executor sets records the step as its source. A template that cannot be substituted fails the step before the executor sees it.
 - The executor returns success, failure with a code, or `Reboot { rerun }`. The engine records success or failure in `last`. `Reboot { rerun: false }` counts as success. `Reboot { rerun: true }` leaves `last` unchanged, because the step has no final result yet.
 - When the deployment fails, the run stops with the instruction pointer at the group or step that failed.
 - A `ContentSource` trait turns a `ContentRef` into bytes. Step files and the agent's local content folder read content through it, and tests use a fake.
+- It reports each step start, step end, and log line as an `Event` to an `EventSink` that the caller passes in. A step start holds the step's templates before substitution. The executor logs lines, such as a process's output, through its handle. A step or a group whose condition is false gets a log line. Tests keep the events in a `Vec<Event>`.
+- Before a sink sees an event, the engine passes every text in it through the redactor that `Vars::redactor` gives at that moment, so no sink receives a secret (see [Variables](#variables)). A line that a step logs before it sets a secret is not masked for that secret.
+- `CmTrace` is a sink that writes each event as one CMTrace line, ended by `\r\n`, to any `std::io::Write`. Its caller gives the line's component, its thread number, and a clock. The `time` field ends with the bias in minutes that turns the clock's time into UTC, such as `+480` for UTC-08:00. Type 1 is information, 2 a warning, and 3 an error, as in MDT's logs (see [Logging](../research/mdt-8456.md#logging)). After a write fails, the writer writes nothing more and keeps the error for its caller. M2 adds a sink that streams events to the server.
 
 ## Variables
 

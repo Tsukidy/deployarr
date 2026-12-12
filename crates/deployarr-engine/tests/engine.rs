@@ -127,7 +127,7 @@ fn run_through_reboots(
     probe: &FakeProbe,
 ) -> Stop {
     loop {
-        match run(state, executor, probe) {
+        match run(state, executor, probe, &mut Vec::new()) {
             Stop::Reboot { .. } => {}
             stop => return stop,
         }
@@ -305,7 +305,7 @@ fn conditions_and_on_error_decide_which_steps_run() {
             fails_with_code(&mut executor, n);
         }
         let mut state = start(program(case.children));
-        let stop = run(&mut state, &mut executor, &probe);
+        let stop = run(&mut state, &mut executor, &probe, &mut Vec::new());
         assert_eq!(stop, case.stop, "{}", case.name);
         let expected: Vec<NodeId> = case.called.into_iter().map(id).collect();
         assert_eq!(called(&executor), expected, "{}", case.name);
@@ -324,7 +324,10 @@ fn a_true_condition_runs_the_node() {
     probe.file(&path(2), Ok(true)).file(&path(3), Ok(true));
     let mut executor = FakeExecutor::new();
     let mut state = start(program(vec![when(group(2, vec![when(command(3), 3)]), 2)]));
-    assert_eq!(run(&mut state, &mut executor, &probe), Stop::Finished);
+    assert_eq!(
+        run(&mut state, &mut executor, &probe, &mut Vec::new()),
+        Stop::Finished
+    );
     assert_eq!(called(&executor), vec![id(3)]);
 }
 
@@ -343,7 +346,12 @@ fn a_failed_step_resumes_after_the_nearest_group_with_continue_on_error() {
     fails_with_code(&mut executor, 4);
     let mut state = start(program(children.clone()));
     assert_eq!(
-        run(&mut state, &mut executor, &FakeProbe::new()),
+        run(
+            &mut state,
+            &mut executor,
+            &FakeProbe::new(),
+            &mut Vec::new()
+        ),
         Stop::Finished
     );
     assert_eq!(called(&executor), vec![id(4), id(7)]);
@@ -356,7 +364,12 @@ fn a_failed_step_resumes_after_the_nearest_group_with_continue_on_error() {
     let mut executor = FakeExecutor::new();
     fails_with_code(&mut executor, 4);
     let mut state = start(program(children));
-    let stop = run(&mut state, &mut executor, &FakeProbe::new());
+    let stop = run(
+        &mut state,
+        &mut executor,
+        &FakeProbe::new(),
+        &mut Vec::new(),
+    );
     assert_eq!(
         stop,
         Stop::Failed(Failure {
@@ -378,7 +391,12 @@ fn set_variable_substitutes_from_variables_then_the_environment() {
         set_variable(2, "Folder", "%SystemDrive%\\Apps"),
         set_variable(3, "Log", "%Folder%\\log.txt, 100%%"),
     ]));
-    let stop = run(&mut state, &mut FakeExecutor::new(), &probe);
+    let stop = run(
+        &mut state,
+        &mut FakeExecutor::new(),
+        &probe,
+        &mut Vec::new(),
+    );
     assert_eq!(stop, Stop::Finished);
     let log = state.vars.get(&name("Log")).expect("the step set `Log`");
     assert_eq!(log.value(), &Value::from("C:\\Apps\\log.txt, 100%"));
@@ -394,7 +412,12 @@ fn a_set_variable_whose_template_names_nothing_fails_its_step() {
         command(3),
     ]));
     let mut executor = FakeExecutor::new();
-    let stop = run(&mut state, &mut executor, &FakeProbe::new());
+    let stop = run(
+        &mut state,
+        &mut executor,
+        &FakeProbe::new(),
+        &mut Vec::new(),
+    );
     let failure = StepFailure::Substitute {
         template: Template::new("%Nowhere%\\Apps"),
         error: SubstituteError::Undefined {
@@ -450,7 +473,10 @@ fn the_executor_gets_substituted_templates_and_sets_variables_as_the_step() {
             outcome: ExecOutcome::Succeeded,
         },
     );
-    assert_eq!(run(&mut state, &mut executor, &probe), Stop::Finished);
+    assert_eq!(
+        run(&mut state, &mut executor, &probe, &mut Vec::new()),
+        Stop::Finished
+    );
     let call = &executor.calls()[0];
     assert_eq!(call.kind, ActionKind::RunCommand);
     assert_eq!(
@@ -475,7 +501,12 @@ fn an_executor_step_with_an_undefined_template_fails_before_it_runs() {
     ]));
     let mut executor = FakeExecutor::new();
     assert_eq!(
-        run(&mut state, &mut executor, &FakeProbe::new()),
+        run(
+            &mut state,
+            &mut executor,
+            &FakeProbe::new(),
+            &mut Vec::new()
+        ),
         Stop::Finished
     );
     assert_eq!(called(&executor), vec![id(3)]);
@@ -491,7 +522,7 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
     let mut state = start(program(vec![command(2), command(3), command(4)]));
 
     assert_eq!(
-        run(&mut state, &mut executor, &probe),
+        run(&mut state, &mut executor, &probe, &mut Vec::new()),
         Stop::Reboot { rerun: false }
     );
     // The program's root is instruction 0, so step 3 is instruction 2.
@@ -500,7 +531,7 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
 
     state.progress = Some(StepProgress(vec![1]));
     assert_eq!(
-        run(&mut state, &mut executor, &probe),
+        run(&mut state, &mut executor, &probe, &mut Vec::new()),
         Stop::Reboot { rerun: true }
     );
     assert_eq!(state.pc, Pc(2));
@@ -508,7 +539,10 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
     assert_eq!(state.in_flight, None);
     assert_eq!(state.progress, Some(StepProgress(vec![1])));
 
-    assert_eq!(run(&mut state, &mut executor, &probe), Stop::Finished);
+    assert_eq!(
+        run(&mut state, &mut executor, &probe, &mut Vec::new()),
+        Stop::Finished
+    );
     assert_eq!(called(&executor), vec![id(2), id(3), id(3), id(4)]);
     assert_eq!(state.progress, None);
     assert_eq!(state.last, succeeded(4));
