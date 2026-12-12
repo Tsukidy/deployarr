@@ -537,6 +537,8 @@ The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) runs `deploy
 You need:
 
 - Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm).
+- The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates, even though these steps send nothing over it.
+- No PXE server on the bridge, as the install how-to says. With one running, the VM boots from the network instead of from Windows.
 - The task sequence for the run, as one JSON document in the [JSON format](architecture.md#json-format).
 - The commit under test, pushed to GitHub, with a successful run of the Rust workflow.
 
@@ -560,6 +562,12 @@ The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.g
 	```
 
 	`~/deployarr-m1-media/deployarr-agent.exe` then holds the agent. `gh run download` extracts the artifact's zip file into the folder (inferred, not run).
+
+	`gh` 2.89.0 does not overwrite a file that is already in the folder. In a cloud session for #634, a second `gh run download` of the same artifact into the same folder stopped with `file exists` and exit code 1. So before you download a new agent, delete the old one:
+
+	```bash
+	rm -f ~/deployarr-m1-media/deployarr-agent.exe
+	```
 
 ### Make the media
 
