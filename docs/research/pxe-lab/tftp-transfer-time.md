@@ -1,6 +1,6 @@
 # TFTP transfer time in the PXE lab
 
-This page records how long `boot.wim` takes over TFTP for each block and window size, and which sizes the boot managers request when the BCD sets none. It answers risk 4 of [Risks to settle with a prototype first](../../architecture.md#risks-to-settle-with-a-prototype-first), for [#30](https://github.com/Tsukidy/deployarr/issues/30). The runs are from 2026-11-17, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
+This page records how long `boot.wim` takes over TFTP for each block and window size, and which sizes the boot managers request when the BCD sets none. It answers risk 4 of [Risks to settle with a prototype first](../../architecture/pxe.md#risks-to-settle-with-a-prototype-first), for [#30](https://github.com/Tsukidy/deployarr/issues/30). The runs are from 2026-11-17, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
 
 ## Result
 
@@ -238,9 +238,9 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/tftp-transfer-time-<vm>.
 
 ## What changes in deployarr
 
-- With no TFTP elements in the BCD, both boot managers use 1456-byte blocks and a window of 1. [TFTP](../../architecture.md#tftp) can record this, and the time it gives on this lab, 48 to 52 seconds on `uefi` and 89 to 92 seconds on `bios`.
-- The BCD templates can set `ramdisktftpblocksize` and `ramdisktftpwindowsize`, and the boot managers follow them. 32768 and 32, the server's limits in [TFTP](../../architecture.md#tftp), cut `boot.wim` to 4.7 seconds on `uefi` and 13.4 seconds on `bios` on this lab.
+- With no TFTP elements in the BCD, both boot managers use 1456-byte blocks and a window of 1. [TFTP](../../architecture/pxe.md#tftp) can record this, and the time it gives on this lab, 48 to 52 seconds on `uefi` and 89 to 92 seconds on `bios`.
+- The BCD templates can set `ramdisktftpblocksize` and `ramdisktftpwindowsize`, and the boot managers follow them. 32768 and 32, the server's limits in [TFTP](../../architecture/pxe.md#tftp), cut `boot.wim` to 4.7 seconds on `uefi` and 13.4 seconds on `bios` on this lab.
 - On `bios`, a window above 8 gave nothing at 1456 bytes, and block size mattered more than window size. A default that sets both a large block and a window serves both firmware types here.
 - The lab bridge loses no packets. #33 chooses the default values. A setting to lower them would serve networks where large blocks or windows lose packets, which no run here measured.
 - The server must handle requests with and without `windowsize`, and `windowsize=1`, as the prototype does. All three occur.
-- When a file is an exact number of blocks, both boot managers leave the empty last block without an ACK. [TFTP](../../architecture.md#tftp) needs a rule for that case. Without one, the server resends the block for 30 seconds and counts a delivered file as failed.
+- When a file is an exact number of blocks, both boot managers leave the empty last block without an ACK. [TFTP](../../architecture/pxe.md#tftp) needs a rule for that case. Without one, the server resends the block for 30 seconds and counts a delivered file as failed.

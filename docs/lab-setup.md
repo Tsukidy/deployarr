@@ -115,7 +115,7 @@ The table accepts a packet that comes in and goes out through `br-lab`. So DHCP 
 
 The table matches IPv4 only. The script gives the VMs no IPv6 address. Its dnsmasq serves no DHCPv6 and sends no router advertisements. So a VM has only its link-local IPv6 address, unless another program on the host sends router advertisements on `br-lab` or someone sets an address by hand. An IPv6 router must not forward a packet with a link-local source or destination address to another link, as [RFC 4291, section 2.5.6](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.6) says.
 
-dnsmasq runs in its own network namespace, `deployarr-lab-dhcp`. A veth pair joins the namespace to `br-lab`. Its end on the bridge is `veth-lab-dhcp`, and its end in the namespace is `dhcp0`, with the address `10.41.0.2`. So dnsmasq holds UDP port 67 only in that namespace, and any program on the lab host, such as the PXE prototype or deployarr, can bind port 67 on `br-lab`. [DHCP](architecture.md#dhcp) says why deployarr needs that.
+dnsmasq runs in its own network namespace, `deployarr-lab-dhcp`. A veth pair joins the namespace to `br-lab`. Its end on the bridge is `veth-lab-dhcp`, and its end in the namespace is `dhcp0`, with the address `10.41.0.2`. So dnsmasq holds UDP port 67 only in that namespace, and any program on the lab host, such as the PXE prototype or deployarr, can bind port 67 on `br-lab`. [DHCP](architecture/pxe.md#dhcp) says why deployarr needs that.
 
 The last lines show `dnsmasq is running in namespace deployarr-lab-dhcp`, `dnsmasq options: option:router,10.41.0.1`, `0.0.0.0%dhcp0:67`, and a line that starts with `The uplink is off`. A line that starts with `The host forwards no IPv4` follows, and then the rules of `ip deployarr_lab_isolate`, without their packet and byte counts. dnsmasq writes its log to `/run/deployarr-lab/dnsmasq.log` and its leases to `/run/deployarr-lab/dnsmasq.leases`. Only root can read the log:
 
@@ -329,7 +329,7 @@ tools/lab/vm.sh uefi
 
 Use `uefi2023` or `bios` for the other VMs. On a desktop, the VM opens a window. On a server, the script prints a VNC address on `127.0.0.1`. Reach it through SSH, for example with `ssh -L 5901:127.0.0.1:5901 <host>`, and a VNC viewer. The firmware's console text goes to `~/deployarr-lab/<vm>/serial.log`. Close the window or press Ctrl-C to stop the VM.
 
-The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
+The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture/pxe.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
 
 Wait a few seconds after the last packet you need. Then press Ctrl-C in the capture's terminal to stop the capture, and in the prototype's terminal to stop the prototype. To stop the capture after a set time instead, add `-a duration:<seconds>` to the `dumpcap` command before `-w`.
 
@@ -375,7 +375,7 @@ LAB_NO_TPM=1 tools/lab/vm.sh uefi
 
 The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi` and `uefi2023`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
 
-`vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture.md#readiness-check)'s unit of 10^9 bytes:
+`vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture/readiness-check.md#readiness-check)'s unit of 10^9 bytes:
 
 ```bash
 rm ~/deployarr-lab/bios/disk.qcow2
@@ -488,7 +488,7 @@ The `viostor` package is attestation-signed, and Secure Boot is on in the `uefi`
 
 ### Get through the out-of-box experience
 
-This step is unknown. Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require internet connectivity and a Microsoft account during initial device setup" ([Windows 11 specifications](https://www.microsoft.com/en-us/windows/windows-11-specifications), quoted in [Ready-to-use OOBE settings](architecture.md#ready-to-use-oobe-settings)). The VM has no network here, because Windows has no driver for its virtio network device yet, and the lab bridge has no uplink.
+This step is unknown. Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require internet connectivity and a Microsoft account during initial device setup" ([Windows 11 specifications](https://www.microsoft.com/en-us/windows/windows-11-specifications), quoted in [Ready-to-use OOBE settings](architecture/end-state.md#ready-to-use-oobe-settings)). The VM has no network here, because Windows has no driver for its virtio network device yet, and the lab bridge has no uplink.
 
 The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). Nobody knows yet whether the M1 and M2 checks can run in audit mode, or how the VM leaves audit mode without a network. The lab run of #633 records the way that works.
 
@@ -539,7 +539,7 @@ You need:
 - Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm).
 - The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates, even though these steps send nothing over it.
 - No PXE server on the bridge, as the install how-to says. With one running, the VM boots from the network instead of from Windows.
-- The task sequence for the run, as one JSON document in the [JSON format](architecture.md#json-format).
+- The task sequence for the run, as one JSON document in the [JSON format](architecture/core-data-shapes.md#json-format).
 - The commit under test, pushed to GitHub, with a successful run of the Rust workflow.
 
 ### Get the agent build
@@ -583,7 +583,7 @@ The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.g
 	xorriso -as mkisofs -o ~/deployarr-m1-media.iso -V DEPLOYARR_M1 -J -joliet-long -r ~/deployarr-m1-media
 	```
 
-	`xorriso` is the tool that [Boot image](architecture.md#boot-image) names for deployarr's ISO. In a cloud session for #634, `xorriso` 1.5.6 made an ISO from a folder with a stand-in `deployarr-agent.exe` and `sequence.json`, and its Joliet tree held both names. That the lab's `xorriso` from Ubuntu 26.04 does the same is inferred, not run. The ISO has no boot image, so the VM cannot boot from it.
+	`xorriso` is the tool that [Boot image](architecture/boot-image.md#boot-image) names for deployarr's ISO. In a cloud session for #634, `xorriso` 1.5.6 made an ISO from a folder with a stand-in `deployarr-agent.exe` and `sequence.json`, and its Joliet tree held both names. That the lab's `xorriso` from Ubuntu 26.04 does the same is inferred, not run. The ISO has no boot image, so the VM cannot boot from it.
 
 Run both steps again after you change the sequence or download a new agent. In the same cloud session, a second run of the `xorriso` command replaced the existing ISO file, and the new ISO held the changed sequence.
 

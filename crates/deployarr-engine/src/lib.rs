@@ -5,8 +5,8 @@
 //! [`OnError`], and hands every other step to the executor. The run's state is
 //! a [`RunState`], which the engine holds in memory.
 //!
-//! `docs/architecture.md#state-on-disk-and-resume` and
-//! `docs/architecture.md#conditions` hold the rules.
+//! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` and
+//! `docs/architecture/task-sequence-engine.md#conditions` hold the rules.
 //!
 //! [`Program`]: deployarr_core::program::Program
 //! [`OnError`]: deployarr_core::program::OnError

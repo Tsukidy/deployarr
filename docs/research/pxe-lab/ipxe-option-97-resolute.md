@@ -524,5 +524,5 @@ bash ~/deployarr-lab/runs/344/tools/baseline.sh ~/deployarr-lab/runs/344/host/ba
 The three runs match #217's `pc` and `q35` runs. On `pc-i440fx-resolute`, on `pc-q35-resolute`, and with no `-machine`, the guest had only a 32-bit entry point, `_SM_` 2.8. The iPXE ROM sent option 97, type 0 with the VM's UUID, in its DISCOVER, its lease REQUEST, and its boot file REQUEST.
 
 - The [PXE prototype's requirements](../../../tools/pxe-prototype/README.md#requirements) do not change.
-- The [DHCP](../../architecture.md#dhcp) section of the architecture does not change. With the lab's versions, Ubuntu 26.04's own machine types behave for option 97 as the upstream `pc` and `q35` do.
+- The [DHCP](../../architecture/pxe.md#dhcp) section of the architecture does not change. With the lab's versions, Ubuntu 26.04's own machine types behave for option 97 as the upstream `pc` and `q35` do.
 - The lab does not change. The `bios` VM's settings, `tools/lab/vm.sh`, and the lab guide stay as they are.

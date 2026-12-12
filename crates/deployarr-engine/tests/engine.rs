@@ -1,8 +1,8 @@
 //! The engine runs programs that `plan::plan` builds, over the fake executor
 //! and the fake probe.
 //!
-//! `docs/architecture.md#conditions` and
-//! `docs/architecture.md#compile-the-tree-into-a-flat-program` hold the rules
+//! `docs/architecture/task-sequence-engine.md#conditions` and
+//! `docs/architecture/task-sequence-engine.md#compile-the-tree-into-a-flat-program` hold the rules
 //! that these tests cover.
 
 use deployarr_core::action::{ActionKind, ReadinessDefaults};

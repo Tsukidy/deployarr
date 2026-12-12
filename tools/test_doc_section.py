@@ -343,6 +343,51 @@ class MarkdownFilesTest(unittest.TestCase):
         )
 
 
+class MovedSectionTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        os.mkdir(os.path.join(self.dir, "pages"))
+        self.index = os.path.join(self.dir, "index.md")
+        with open(self.index, "w", encoding="utf-8") as handle:
+            handle.write(
+                "# Index\n\n## Old anchors\n\n| Old anchor | Page |\n| --- | --- |\n"
+                "| `alpha` | [Alpha](pages/alpha.md#alpha) |\n"
+                "| `alpha-detail` | [Alpha](pages/alpha.md#alpha-detail) |\n"
+                "| `gone` | [Alpha](pages/alpha.md#gone) |\n"
+            )
+        with open(os.path.join(self.dir, "pages", "alpha.md"), "w", encoding="utf-8") as handle:
+            handle.write("# Alpha\n\nAlpha text.\n\n## Alpha detail\n\nDetail text.\n")
+
+    def test_a_mapped_anchor_prints_the_section_from_its_page(self):
+        self.assertEqual(run(self.index, "alpha-detail"), (0, "## Alpha detail\n\nDetail text.\n", ""))
+        self.assertEqual(run(self.index + "#alpha")[1], "# Alpha\n\nAlpha text.\n\n## Alpha detail\n\nDetail text.\n")
+
+    def test_a_heading_of_the_index_wins_over_the_map(self):
+        self.assertEqual(run(self.index, "old-anchors")[1].splitlines()[0], "## Old anchors")
+
+    def test_a_map_row_to_a_missing_anchor_fails(self):
+        code, out, err = run(self.index, "gone")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("has no anchor 'gone'", err)
+
+    def test_an_unmapped_anchor_still_fails(self):
+        code, _, err = run(self.index, "beta")
+        self.assertEqual(code, 1)
+        self.assertIn("has no anchor 'beta'", err)
+
+    def test_every_old_architecture_anchor_resolves(self):
+        index = os.path.join(ROOT, "docs", "architecture.md")
+        with open(index, encoding="utf-8") as handle:
+            rows = [match["anchor"] for match in map(doc_section.MAP_ROW.match, handle.read().splitlines()) if match]
+        self.assertGreater(len(rows), 0)
+        for anchor in rows:
+            with self.subTest(anchor=anchor):
+                code, out, err = run(index, anchor)
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(check_docs.slug(check_docs.HEADING.match(out.splitlines()[0]).group(2)), anchor)
+
+
 class RepositoryDocsTest(unittest.TestCase):
     def test_every_anchor_resolves_and_matches_the_docs_check(self):
         files = sorted(check_docs.markdown_files(ROOT))

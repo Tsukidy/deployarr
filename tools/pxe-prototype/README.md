@@ -1,6 +1,6 @@
 # Run the PXE prototype in the lab
 
-`pxe_prototype.py` is a throwaway proxyDHCP and TFTP server for the PXE lab experiments, issues #27 to #32. It answers PXE clients the way [the PXE design](../../docs/architecture.md#pxe) describes, and it logs every packet. The lab uses it to choose deployarr's boot chain. The production server is the future `deployarr-pxe` crate, and it shares no code with this tool.
+`pxe_prototype.py` is a throwaway proxyDHCP and TFTP server for the PXE lab experiments, issues #27 to #32. It answers PXE clients the way [the PXE design](../../docs/architecture/pxe.md#pxe) describes, and it logs every packet. The lab uses it to choose deployarr's boot chain. The production server is the future `deployarr-pxe` crate, and it shares no code with this tool.
 
 ## Requirements
 

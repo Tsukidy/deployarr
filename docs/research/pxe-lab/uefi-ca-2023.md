@@ -1,6 +1,6 @@
 # Windows UEFI CA 2023 boot programs in the PXE lab
 
-This page records whether boot programs signed with the Windows UEFI CA 2023 boot each chain on firmware that trusts only that certificate, for [#32](https://github.com/Tsukidy/deployarr/issues/32). It answers risk 6 of [Risks to settle with a prototype first](../../architecture.md#risks-to-settle-with-a-prototype-first). The runs are from 2026-11-17, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
+This page records whether boot programs signed with the Windows UEFI CA 2023 boot each chain on firmware that trusts only that certificate, for [#32](https://github.com/Tsukidy/deployarr/issues/32). It answers risk 6 of [Risks to settle with a prototype first](../../architecture/pxe.md#risks-to-settle-with-a-prototype-first). The runs are from 2026-11-17, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
 
 ## Result
 
@@ -179,7 +179,7 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/uefi-ca-2023-<run>.pcapn
 ## What changes in deployarr
 
 - On firmware that trusts only the Windows UEFI CA 2023, deployarr must serve the 2023-signed `bootmgfw.efi` in the single stage, and the 2023-signed `wdsmgfw.efi` and `bootmgfw.efi` together in the two-stage chain. One 2011-signed program in the chain stops the boot.
-- The 2023-signed programs boot both chains on firmware that trusts both certificates. So serving them to every UEFI PC boots both lab VMs. [Boot chain](../../architecture.md#boot-chain) can choose them as the default for UEFI.
-- The importer can take the 2023-signed programs from `Windows\Boot\EFI_EX` and `Windows\Boot\PXE_EX` in the boot image, with the `Fonts_EX` fonts, and report which certificate signed each program, as [Boot chain](../../architecture.md#boot-chain) plans.
+- The 2023-signed programs boot both chains on firmware that trusts both certificates. So serving them to every UEFI PC boots both lab VMs. [Boot chain](../../architecture/pxe.md#boot-chain) can choose them as the default for UEFI.
+- The importer can take the 2023-signed programs from `Windows\Boot\EFI_EX` and `Windows\Boot\PXE_EX` in the boot image, with the `Fonts_EX` fonts, and report which certificate signed each program, as [Boot chain](../../architecture/pxe.md#boot-chain) plans.
 - A 2011-signed program on 2023-only firmware fails in two ways. The firmware refuses it and moves on to its next boot option, or `wdsmgfw.efi` shows `Error Code: 0xc0000022` and waits for a key. Neither tells the technician which certificate is missing.
 - #33 can close risk 6 with these results.

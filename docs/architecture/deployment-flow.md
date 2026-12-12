@@ -1,0 +1,13 @@
+# Deployment flow
+
+1. The PC PXE-boots. The proxyDHCP service reads the client architecture (DHCP option 93) and sends Microsoft-signed boot programs for that firmware type, with DHCP option 252 naming the BCD. See [PXE](pxe.md#pxe).
+2. The boot manager loads WinPE from the server over TFTP. WinPE starts `deployarr-agent` from `winpeshl.ini`.
+3. The agent initializes WinPE (`wpeinit`), loads the boot image's network and storage drivers with `drvload`, and connects to the server over HTTPS.
+4. The agent gathers facts and sends them to the server. Facts include the SMBIOS data (system, baseboard, and chassis serials, UUID, make, model, SKU, and chassis type), the form factor flags (laptop, desktop, and server), the virtual machine (VM) flag, the hypervisor vendor, MAC addresses, firmware type, Secure Boot state, TPM version, memory, processor cores, disks, and the hardware IDs and compatible IDs of every device. See [Chassis and VM facts](agent.md#chassis-and-vm-facts).
+5. The server runs the lookup chain (see [Order lookup](order-lookup.md#order-lookup)). The result is a task sequence and a set of variables, or a prompt for the technician, such as an add-on's order-number prompt or the manual list. If the task sequence activates Windows, the agent then asks for the product key. See [Activation](activation.md#activation).
+6. The server pins the task sequence version. It asks each add-on to expand its steps into built-in steps, compiles the result, and sends the compiled program and variables to the agent. See [Task sequences stay loadable](add-ons.md#task-sequences-stay-loadable).
+7. The agent runs the WinPE steps. A typical run checks readiness, partitions the disk, downloads and applies the OS image, injects drivers, writes the unattend file to `\Windows\Panther\unattend.xml`, runs `bcdboot`, and installs itself as a service in the offline image.
+8. The PC reboots into Windows Setup. When Setup finishes, or reaches audit mode, the agent service resumes the sequence at the next step.
+9. The agent installs applications and Windows updates, runs scripts, reboots as steps request, and checks that every device has a driver.
+10. The agent turns off the built-in Administrator account, except in `CustomerOobe` on a Server image. It deletes every answer file that Windows Setup can find on the PC's disk and reports success. It then uploads its logs, removes itself, and runs the finish action. A PC that is ready to use restarts or shuts down. A PC for the customer ends any running `sysprep.exe` and runs `sysprep /oobe /shutdown /quiet`. See [End state](end-state.md#end-state).
+11. The server marks the deployment complete. Later PXE boots of that PC fall through to the local disk.

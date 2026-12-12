@@ -11,14 +11,21 @@ its level as `#` marks, and its anchor. A section runs from its heading to the
 next heading of the same or a higher level, so it includes its subsections.
 
 The anchor is the one a link uses, such as `agent` in
-`docs/architecture.md#agent`. That link also works as a single argument, and
+`docs/architecture/agent.md#agent`. That link also works as a single argument, and
 so does a GitHub link to a file in this repository, such as
-`https://github.com/Tsukidy/deployarr/blob/main/docs/architecture.md#agent`.
+`https://github.com/Tsukidy/deployarr/blob/main/docs/architecture/agent.md#agent`.
 The second argument is always an anchor, even when it starts with `-`.
 Headings, anchors, and the numbering of repeated anchors come from
 `check_docs.py`, so every anchor the docs check accepts works here. A `#` line
 inside a code fence or an HTML comment is not a heading. When two headings
 share an anchor, the first one wins, as it does in a browser.
+
+A doc whose sections moved to other pages can keep a map of its old anchors,
+as `docs/architecture.md` does. A map row is a table row whose first cell is
+the old anchor in code font and that links to the anchor on its new page, such
+as `` | `agent` | [Agent](architecture/agent.md#agent) | ``. When the file has
+no heading with the anchor, a map row for it sends the tool to that page, and
+it prints the section from there.
 
 An unknown anchor exits with status 1 and lists the file's anchors.
 """
@@ -38,6 +45,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GITHUB_LINK = re.compile(
     r"^https://github\.com/[^/]+/deployarr/blob/[^/]+/(?P<path>[^?#]+)(?:\?[^#]*)?(?:#(?P<anchor>.*))?$"
 )
+
+# A row of a map of old anchors: the anchor in code font, then a link to its new page.
+MAP_ROW = re.compile(r"^\|\s*`(?P<anchor>[^`]+)`\s*\|[^\n]*?\]\((?P<path>[^)#\s]+)#(?P<target>[^)\s]+)\)")
 
 
 class Section(NamedTuple):
@@ -65,6 +75,27 @@ def outline(text):
 def find(sections, anchor):
     """Return the first section with `anchor`, or None."""
     return next((section for section in sections if section.anchor == anchor), None)
+
+
+def moved(text, anchor):
+    """Return (the path, relative to the doc, and the anchor) that the doc's map gives for `anchor`, or None."""
+    for line in text.splitlines():
+        row = MAP_ROW.match(line)
+        if row and row["anchor"] == anchor:
+            return urllib.parse.unquote(row["path"]), row["target"]
+    return None
+
+
+def read_doc(path):
+    """Return the text of the doc at `path`, or print the error and return None."""
+    try:
+        with open(path, encoding="utf-8", newline="") as handle:
+            return handle.read()
+    except OSError as error:
+        print(f"doc_section.py: {error}", file=sys.stderr)
+    except UnicodeDecodeError as error:
+        print(f"doc_section.py: {path}: not UTF-8 ({error.reason})", file=sys.stderr)
+    return None
 
 
 def render_outline(path, text, sections):
@@ -100,14 +131,8 @@ def main(argv=None):
             anchor = link["anchor"]
     elif anchor is None and "#" in path and not os.path.exists(path):
         path, anchor = path.split("#", 1)
-    try:
-        with open(path, encoding="utf-8", newline="") as handle:
-            text = handle.read()
-    except OSError as error:
-        print(f"doc_section.py: {error}", file=sys.stderr)
-        return 2
-    except UnicodeDecodeError as error:
-        print(f"doc_section.py: {path}: not UTF-8 ({error.reason})", file=sys.stderr)
+    text = read_doc(path)
+    if text is None:
         return 2
     sections = outline(text)
     if anchor is None:
@@ -115,6 +140,16 @@ def main(argv=None):
         return 0
     anchor = anchor.removeprefix("#")
     section = find(sections, anchor)
+    target = moved(text, anchor) if section is None else None
+    if target is not None:
+        page = os.path.normpath(os.path.join(os.path.dirname(path), target[0]))
+        page_text = read_doc(page)
+        if page_text is None:
+            return 2
+        section = find(outline(page_text), target[1])
+        if section is None:
+            print(f"doc_section.py: the map in {path} sends {anchor!r} to {page}, which has no anchor {target[1]!r}", file=sys.stderr)
+            return 1
     if section is None:
         print(f"doc_section.py: {path} has no anchor {anchor!r}. Its anchors:", file=sys.stderr)
         for s in sections:

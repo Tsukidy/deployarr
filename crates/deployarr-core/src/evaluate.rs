@@ -5,7 +5,7 @@
 //! MSI products, and WMI. The agent implements it on Windows. Tests answer
 //! from a table.
 //!
-//! `docs/architecture.md#conditions` holds the rules. A citation such as
+//! `docs/architecture/task-sequence-engine.md#conditions` holds the rules. A citation such as
 //! `TsCore!0x1801a96c0` names the function in MDT 8450's `TsCore.dll` that a
 //! rule comes from, as `docs/research/mdt-8450-binaries.md#conditions` does.
 
@@ -646,7 +646,7 @@ fn compare_time(comparison: &Comparison<Timestamp>, found: OffsetDateTime) -> bo
 /// Orders two texts as integers when both are integers, and otherwise as text
 /// without regard to ASCII case. These are the `var` rules
 /// (`TsCore!0x1801a96c0`). A `registry` comparison follows them too, as
-/// `RegData` in `docs/architecture.md#parameter-types` says.
+/// `RegData` in `docs/architecture/core-data-shapes.md#parameter-types` says.
 fn compare_text(left: &str, right: &str) -> Ordering {
     match (Integer::parse(left), Integer::parse(right)) {
         (Some(left), Some(right)) => left.cmp(&right),
@@ -658,7 +658,7 @@ fn compare_text(left: &str, right: &str) -> Ordering {
 /// Every other character stays as it is, so `Ä` and `ä` differ. MDT compares
 /// through `CCM::Utility::String::compare_no_case` (`CcmCore!0x180085f08`),
 /// which calls `_wcsicmp`. That `_wcsicmp` runs in the C locale, where only
-/// ASCII letters fold, is inferred, as `docs/architecture.md#conditions` says.
+/// ASCII letters fold, is inferred, as `docs/architecture/task-sequence-engine.md#conditions` says.
 fn cmp_ignore_ascii_case(left: &str, right: &str) -> Ordering {
     let left = left.chars().map(|c| c.to_ascii_lowercase());
     let right = right.chars().map(|c| c.to_ascii_lowercase());
@@ -668,7 +668,7 @@ fn cmp_ignore_ascii_case(left: &str, right: &str) -> Ordering {
 /// Whether a pattern unit and a text unit match in `Like`. MDT's `Like` calls
 /// `PathMatchSpecW` (`TsCore!0x1801aa078`), which matches two UTF-16 units when
 /// they have the same upper case form. `Like` follows the case map of base
-/// WinPE's `l_intl.nls`, as `docs/architecture.md#conditions` says. The map
+/// WinPE's `l_intl.nls`, as `docs/architecture/task-sequence-engine.md#conditions` says. The map
 /// changes no surrogate unit, so a character above U+FFFF matches only itself.
 fn eq_ignore_case(left: u16, right: u16) -> bool {
     left == right || upper_case::upper(left) == upper_case::upper(right)
@@ -681,7 +681,7 @@ const STAR: u16 = 0x2a;
 const QUESTION: u16 = 0x3f;
 
 /// Whether `text` matches `pattern` by the wildcard rules of `PathMatchSpecW`
-/// in base WinPE 10.0.26100.1, as `docs/architecture.md#conditions` says.
+/// in base WinPE 10.0.26100.1, as `docs/architecture/task-sequence-engine.md#conditions` says.
 ///
 /// - An empty pattern matches any text, because `PathMatchSpecW` returns TRUE
 ///   for an empty pattern before it reads the text.
