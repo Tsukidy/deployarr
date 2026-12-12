@@ -9,6 +9,7 @@ use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
 
+use crate::event::{Event, EventSink, Severity, StepEnd, emit};
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::save::{JournalEntry, SaveError, append, save};
 use crate::state::{InFlight, RunState, StepFailure, StepOutcome, StepResult};
@@ -70,14 +71,18 @@ impl std::error::Error for Failure {}
 /// To start a run, the caller passes the state that [`crate::load`] returns,
 /// or a new [`RunState`] when there is no state file. After a reboot, the
 /// caller loads the state again and calls `run`.
+///
+/// The run reports each step's start and end, and each log line, to `sink`,
+/// redacted with the redactor that the run's variables give.
 pub fn run(
     state: &mut RunState,
     executor: &mut dyn Executor,
     probe: &dyn Probe,
     storage: &mut dyn Storage,
+    sink: &mut dyn EventSink,
 ) -> Stop {
     loop {
-        if let Some(stop) = advance(state, executor, probe, storage) {
+        if let Some(stop) = advance(state, executor, probe, storage, sink) {
             return stop;
         }
     }
@@ -87,7 +92,8 @@ pub fn run(
 ///
 /// Returns `None` when the run goes on with the instruction that `state.pc`
 /// now names, and the reason when the run stops. At [`Program::end`] it
-/// returns [`Stop::Finished`] and changes nothing.
+/// returns [`Stop::Finished`] and changes nothing. It reports events to
+/// `sink` as [`run`] does.
 ///
 /// Before a step that the executor runs, it sets `in_flight` and saves the
 /// state. After the instruction, it saves the state again, so a reboot always
@@ -104,6 +110,7 @@ pub fn advance(
     executor: &mut dyn Executor,
     probe: &dyn Probe,
     storage: &mut dyn Storage,
+    sink: &mut dyn EventSink,
 ) -> Option<Stop> {
     let Some(instr) = state.program.instrs().get(state.pc.0) else {
         return Some(Stop::Finished);
@@ -123,18 +130,27 @@ pub fn advance(
                 None
             }
             Ok(false) => {
+                log_skipped(sink, &state.vars, *node, "Group");
                 state.pc = *skip_to;
                 None
             }
             // A group is not a step, so its error leaves `last` unchanged.
-            Err(error) => follow(
-                &mut state.pc,
-                *on_error,
-                Failure {
+            Err(error) => {
+                let failure = Failure {
                     node: *node,
                     cause: FailureCause::Group(error),
-                },
-            ),
+                };
+                emit(
+                    sink,
+                    &state.vars,
+                    Event::Log {
+                        node: *node,
+                        severity: Severity::Error,
+                        text: failure.to_string(),
+                    },
+                );
+                follow(&mut state.pc, *on_error, failure)
+            }
         },
         Instr::Exec {
             node,
@@ -149,7 +165,7 @@ pub fn advance(
                 Err(StepFailure::Interrupted)
             } else {
                 match holds(condition.as_ref(), &state.vars, probe) {
-                    Ok(true) => match prepare(action, &state.vars, probe) {
+                    Ok(true) => match start(node, action, &state.vars, probe, sink) {
                         Ok(Prepared::SetVariable { name, value }) => {
                             if let Err(error) = append(storage, &JournalEntry::StepStarted { node })
                             {
@@ -171,7 +187,7 @@ pub fn advance(
                             let outcome = executor.execute(
                                 node,
                                 exec,
-                                &mut StepVars::new(&mut state.vars, node),
+                                &mut StepVars::new(&mut state.vars, node, sink),
                             );
                             state.in_flight = None;
                             Ok(outcome)
@@ -179,12 +195,24 @@ pub fn advance(
                         Err(failure) => Err(failure),
                     },
                     Ok(false) => {
+                        log_skipped(sink, &state.vars, node, "Step");
                         state.pc = next;
                         return finish(state, storage, None, None);
                     }
                     Err(error) => Err(StepFailure::Condition(error)),
                 }
             };
+            let end = match &outcome {
+                Ok(ExecOutcome::Succeeded) => StepEnd::Succeeded,
+                Ok(ExecOutcome::Reboot { rerun }) => StepEnd::Reboot { rerun: *rerun },
+                Ok(ExecOutcome::Failed { code }) => StepEnd::Failed {
+                    reason: StepFailure::Code(*code).to_string(),
+                },
+                Err(failure) => StepEnd::Failed {
+                    reason: failure.to_string(),
+                },
+            };
+            emit(sink, &state.vars, Event::StepEnd { node, end });
             let reboot = matches!(outcome, Ok(ExecOutcome::Reboot { rerun: false }));
             let failure = match outcome {
                 // The step runs again after the reboot, so it has no result
@@ -263,6 +291,57 @@ fn holds(
     probe: &dyn Probe,
 ) -> Result<bool, ConditionError> {
     condition.map_or(Ok(true), |condition| evaluate(condition, vars, probe))
+}
+
+/// Logs that a group or a step is skipped.
+fn log_skipped(sink: &mut dyn EventSink, vars: &Vars, node: NodeId, what: &str) {
+    emit(
+        sink,
+        vars,
+        Event::Log {
+            node,
+            severity: Severity::Info,
+            text: format!("{what} skipped, because its condition is false"),
+        },
+    );
+}
+
+/// Reports the start of a step whose condition holds, with its templates
+/// before substitution, and then [`prepare`]s it.
+fn start<'a>(
+    node: NodeId,
+    action: &'a BuiltinAction,
+    vars: &Vars,
+    probe: &dyn Probe,
+    sink: &mut dyn EventSink,
+) -> Result<Prepared<'a>, StepFailure> {
+    emit(
+        sink,
+        vars,
+        Event::StepStart {
+            node,
+            kind: action.kind(),
+            templates: templates(action)
+                .map(|template| template.as_str().to_owned())
+                .collect(),
+        },
+    );
+    prepare(action, vars, probe)
+}
+
+/// A step's templates, in the order the action declares them and the
+/// executor receives them substituted.
+fn templates(action: &BuiltinAction) -> Box<dyn Iterator<Item = &Template> + '_> {
+    match action {
+        BuiltinAction::SetVariable { value, .. } => Box::new(std::iter::once(value)),
+        BuiltinAction::RunCommand {
+            command,
+            working_dir,
+            ..
+        } => Box::new(std::iter::once(command).chain(working_dir)),
+        BuiltinAction::RunPowerShell { args, .. } => Box::new(args.iter()),
+        _ => Box::new(std::iter::empty()),
+    }
 }
 
 /// A step whose condition holds, with its templates substituted.
