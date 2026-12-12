@@ -9,6 +9,8 @@ publish.workspace = true
 # crate builds a stub `main` and an empty library, so it needs no dependencies.
 [target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dependencies]
 deployarr-core = { path = "../deployarr-core" }
+# The process runner returns the engine's `ExecOutcome`.
+deployarr-engine = { path = "../deployarr-engine" }
 # `Probe::modified` returns a `time::OffsetDateTime`.
 time = { version = "0.3", default-features = false }
 # The Win32 and COM bindings. Each function links through `raw-dylib`, so the
@@ -22,9 +24,12 @@ windows = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Environment",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Rpc",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_System_Wmi",
 ] }
 
