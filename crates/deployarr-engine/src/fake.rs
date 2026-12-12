@@ -13,6 +13,7 @@ use time::OffsetDateTime;
 
 use crate::content::ContentSource;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
+use crate::storage::Storage;
 
 /// The HRESULT of a missing file, which [`FakeProbe::modified`] returns.
 const FILE_NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
@@ -208,5 +209,130 @@ impl ContentSource for FakeContent {
                 format!("no content named `{}`", content.as_str()),
             )
         })
+    }
+}
+
+/// A [`Storage`] in memory that a test can stop at any write.
+///
+/// Every call that changes a file counts as one write: each
+/// [`Storage::write_temp`], [`Storage::flush_temp`],
+/// [`Storage::replace_state`], and [`Storage::append_journal`]. After
+/// [`FakeStorage::stop_after`], the storage stops at the next write past the
+/// limit, as a crash or a power loss would. That write and every later one
+/// fail. A write of bytes that stops keeps the first half of them, as a write
+/// that a crash cuts short can.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeStorage {
+    state: Option<Vec<u8>>,
+    temp: Option<Vec<u8>>,
+    journal: Vec<u8>,
+    /// Every state file that a rename put in place, in order.
+    saved: Vec<Vec<u8>>,
+    writes: usize,
+    limit: Option<usize>,
+}
+
+impl FakeStorage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lets the next `writes` writes succeed, and stops at the one after.
+    pub fn stop_after(&mut self, writes: usize) -> &mut Self {
+        self.limit = Some(self.writes + writes);
+        self
+    }
+
+    /// The storage as the next start finds it: the same files, with no stop.
+    #[must_use]
+    pub fn restart(&self) -> Self {
+        Self {
+            limit: None,
+            ..self.clone()
+        }
+    }
+
+    /// The writes that succeeded.
+    pub fn writes(&self) -> usize {
+        self.writes
+    }
+
+    /// Whether the storage stopped.
+    pub fn stopped(&self) -> bool {
+        self.limit.is_some_and(|limit| self.writes >= limit)
+    }
+
+    pub fn state(&self) -> Option<&[u8]> {
+        self.state.as_deref()
+    }
+
+    pub fn temp(&self) -> Option<&[u8]> {
+        self.temp.as_deref()
+    }
+
+    pub fn journal(&self) -> &[u8] {
+        &self.journal
+    }
+
+    /// Every state file that a save put in place, in order.
+    pub fn saved(&self) -> &[Vec<u8>] {
+        &self.saved
+    }
+
+    /// Counts a write. `Err` when the storage stops at it.
+    fn write(&mut self) -> io::Result<()> {
+        if self.stopped() {
+            return Err(io::Error::other("the fake storage stopped"));
+        }
+        self.writes += 1;
+        Ok(())
+    }
+
+    /// The first half of `bytes`, which a write that stops keeps.
+    fn torn(bytes: &[u8]) -> &[u8] {
+        &bytes[..bytes.len() / 2]
+    }
+}
+
+impl Storage for FakeStorage {
+    fn read_state(&mut self) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.state.clone())
+    }
+
+    fn write_temp(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if let Err(error) = self.write() {
+            self.temp = Some(Self::torn(bytes).to_vec());
+            return Err(error);
+        }
+        self.temp = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn flush_temp(&mut self) -> io::Result<()> {
+        self.write()
+    }
+
+    fn replace_state(&mut self) -> io::Result<()> {
+        self.write()?;
+        let temp = self
+            .temp
+            .take()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        self.saved.push(temp.clone());
+        self.state = Some(temp);
+        Ok(())
+    }
+
+    fn append_journal(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if let Err(error) = self.write() {
+            self.journal.extend_from_slice(Self::torn(bytes));
+            return Err(error);
+        }
+        self.journal.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn read_journal(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.journal.clone())
     }
 }

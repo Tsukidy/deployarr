@@ -1,9 +1,10 @@
-//! The engine runs programs that `plan::plan` builds, over the fake executor
-//! and the fake probe.
+//! The engine runs programs that `plan::plan` builds, over the fake executor,
+//! the fake probe, and the fake storage.
 //!
-//! `docs/architecture/task-sequence-engine.md#conditions` and
-//! `docs/architecture/task-sequence-engine.md#compile-the-tree-into-a-flat-program` hold the rules
-//! that these tests cover.
+//! `docs/architecture/task-sequence-engine.md#conditions`,
+//! `docs/architecture/task-sequence-engine.md#compile-the-tree-into-a-flat-program`, and
+//! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold the rules that
+//! these tests cover.
 
 use deployarr_core::action::{ActionKind, ReadinessDefaults};
 use deployarr_core::evaluate::{ConditionError, ProbeError, ProbeKind};
@@ -15,10 +16,11 @@ use deployarr_core::store::{Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
-use deployarr_engine::fake::{FakeExecutor, FakeProbe, Script};
+use deployarr_engine::fake::{FakeExecutor, FakeProbe, FakeStorage, Script};
 use deployarr_engine::{
-    DeploymentId, ExecOutcome, Failure, FailureCause, RunState, StepFailure, StepOutcome,
-    StepProgress, StepResult, Stop, run,
+    DeploymentId, ExecOutcome, Failure, FailureCause, FileStorage, InFlight, JournalEntry,
+    LoadError, RunState, SaveWrite, StepFailure, StepOutcome, StepProgress, StepResult, Stop,
+    Storage, advance, load, read_journal, save,
 };
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
@@ -120,18 +122,39 @@ fn start(program: Program) -> RunState {
     RunState::new(DeploymentId(Uuid::nil()), program, Vars::new())
 }
 
-/// Runs to the end or to a failure, through every reboot.
+/// Runs until the run stops, with a storage that the test does not read.
+fn run(state: &mut RunState, executor: &mut FakeExecutor, probe: &FakeProbe) -> Stop {
+    deployarr_engine::run(state, executor, probe, &mut FakeStorage::new())
+}
+
+/// Runs to the end, to a failure, or to a save that fails, through every
+/// reboot. After each reboot it loads the state file, as the agent does.
 fn run_through_reboots(
     state: &mut RunState,
     executor: &mut FakeExecutor,
     probe: &FakeProbe,
+    storage: &mut FakeStorage,
 ) -> Stop {
     loop {
-        match run(state, executor, probe) {
-            Stop::Reboot { .. } => {}
+        match deployarr_engine::run(state, executor, probe, storage) {
+            Stop::Reboot { .. } => {
+                let saved = load(storage)
+                    .expect("the state file loads")
+                    .expect("the run saved before the reboot");
+                assert_eq!(&saved, state, "the run saves its state before a reboot");
+                *state = saved;
+            }
             stop => return stop,
         }
     }
+}
+
+/// Starts again after a crash: loads the state file, or starts over when
+/// there is none.
+fn resume(storage: &mut FakeStorage, program: &Program) -> RunState {
+    load(storage)
+        .expect("the state file loads")
+        .unwrap_or_else(|| start(program.clone()))
 }
 
 fn called(executor: &FakeExecutor) -> Vec<NodeId> {
@@ -488,27 +511,37 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
         .script(id(2), Script::outcome(ExecOutcome::Reboot { rerun: false }))
         .script(id(3), Script::outcome(ExecOutcome::Reboot { rerun: true }));
     let probe = FakeProbe::new();
+    let mut storage = FakeStorage::new();
     let mut state = start(program(vec![command(2), command(3), command(4)]));
 
     assert_eq!(
-        run(&mut state, &mut executor, &probe),
+        deployarr_engine::run(&mut state, &mut executor, &probe, &mut storage),
         Stop::Reboot { rerun: false }
     );
+    // The reboot loses the state in memory, so the run goes on from the state
+    // file.
+    let mut state = load(&mut storage).unwrap().expect("a saved state");
     // The program's root is instruction 0, so step 3 is instruction 2.
     assert_eq!(state.pc, Pc(2));
     assert_eq!(state.last, succeeded(2));
 
+    // An action keeps its own progress, and the engine saves it with the
+    // state before the step runs.
     state.progress = Some(StepProgress(vec![1]));
     assert_eq!(
-        run(&mut state, &mut executor, &probe),
+        deployarr_engine::run(&mut state, &mut executor, &probe, &mut storage),
         Stop::Reboot { rerun: true }
     );
+    let mut state = load(&mut storage).unwrap().expect("a saved state");
     assert_eq!(state.pc, Pc(2));
     assert_eq!(state.last, succeeded(2));
     assert_eq!(state.in_flight, None);
     assert_eq!(state.progress, Some(StepProgress(vec![1])));
 
-    assert_eq!(run(&mut state, &mut executor, &probe), Stop::Finished);
+    assert_eq!(
+        deployarr_engine::run(&mut state, &mut executor, &probe, &mut storage),
+        Stop::Finished
+    );
     assert_eq!(called(&executor), vec![id(2), id(3), id(3), id(4)]);
     assert_eq!(state.progress, None);
     assert_eq!(state.last, succeeded(4));
@@ -585,7 +618,7 @@ fn a_twenty_step_sequence_runs_to_the_end_and_two_runs_end_equal() {
     for _ in 0..2 {
         let mut executor = executor.clone();
         let mut state = start(program.clone());
-        let stop = run_through_reboots(&mut state, &mut executor, &probe);
+        let stop = run_through_reboots(&mut state, &mut executor, &probe, &mut FakeStorage::new());
         assert_eq!(stop, Stop::Finished);
         assert_eq!(state.pc, state.program.end());
         ends.push((state, executor));
@@ -604,4 +637,373 @@ fn a_twenty_step_sequence_runs_to_the_end_and_two_runs_end_equal() {
         .collect();
     assert_eq!(called(executor), expected);
     assert_eq!(state.last, succeeded(25));
+}
+
+/// The end of a run with no crash: its state, the steps the executor ran, and
+/// the journal.
+fn run_without_crash(
+    program: &Program,
+    executor: &FakeExecutor,
+    probe: &FakeProbe,
+) -> (RunState, Vec<NodeId>, FakeStorage) {
+    let mut executor = executor.clone();
+    let mut storage = FakeStorage::new();
+    let mut state = start(program.clone());
+    let stop = run_through_reboots(&mut state, &mut executor, probe, &mut storage);
+    assert_eq!(stop, Stop::Finished);
+    (state, called(&executor), storage)
+}
+
+fn decode(bytes: &[u8]) -> RunState {
+    serde_json::from_slice(bytes).expect("a saved state decodes")
+}
+
+/// The crash loses everything in memory. The executor stands for the world
+/// outside the agent, so it carries on.
+#[test]
+fn a_crash_at_every_step_boundary_resumes_to_the_same_end() {
+    let (program, executor, probe) = twenty_steps();
+    let (expected, expected_calls, mut expected_storage) =
+        run_without_crash(&program, &executor, &probe);
+    let expected_journal = read_journal(&mut expected_storage).unwrap();
+    assert!(expected_journal.contains(&JournalEntry::StepResult(succeeded(25).unwrap())));
+
+    let mut crashes = 0;
+    for boundary in 0.. {
+        let mut executor = executor.clone();
+        let mut storage = FakeStorage::new();
+        let mut state = start(program.clone());
+        // Run `boundary` instructions. Each one ends at a step boundary, or
+        // inside a group's or a skipped step's instruction.
+        let mut finished = false;
+        for _ in 0..boundary {
+            match advance(&mut state, &mut executor, &probe, &mut storage) {
+                None | Some(Stop::Reboot { .. }) => {}
+                Some(Stop::Finished) => {
+                    finished = true;
+                    break;
+                }
+                Some(stop) => panic!("the run stopped at {boundary}: {stop:?}"),
+            }
+        }
+        if finished {
+            break;
+        }
+
+        let mut storage = storage.restart();
+        let mut resumed = resume(&mut storage, &program);
+        assert_eq!(
+            resumed, state,
+            "the state file holds the state at {boundary}"
+        );
+        let stop = run_through_reboots(&mut resumed, &mut executor, &probe, &mut storage);
+        assert_eq!(stop, Stop::Finished, "crash at {boundary}");
+        assert_eq!(resumed, expected, "crash at {boundary}");
+        assert_eq!(called(&executor), expected_calls, "crash at {boundary}");
+        assert_eq!(
+            read_journal(&mut storage).unwrap(),
+            expected_journal,
+            "crash at {boundary}"
+        );
+        crashes += 1;
+    }
+    // Every instruction of the program runs once, except step 7, which
+    // reboots and runs again, and the instructions that group 9's false
+    // condition skips.
+    assert!(crashes > 20, "{crashes} crashes");
+}
+
+#[test]
+fn a_save_stopped_at_any_write_leaves_the_old_or_the_new_state() {
+    let (program, executor, probe) = twenty_steps();
+    let (_, _, full) = run_without_crash(&program, &executor, &probe);
+    let saves = full.saved();
+
+    for writes in 0..full.writes() {
+        let mut executor = executor.clone();
+        let mut storage = FakeStorage::new();
+        storage.stop_after(writes);
+        let mut state = start(program.clone());
+        let stop = run_through_reboots(&mut state, &mut executor, &probe, &mut storage);
+        let Stop::SaveFailed(error) = stop else {
+            panic!("the run stopped at write {writes} with {stop:?}");
+        };
+        assert!(storage.stopped());
+
+        // The saves before the stop are the first saves of the run with no
+        // crash. The stopped save, or the save before the stopped journal
+        // append, is the next one.
+        let done = storage.saved().len();
+        assert_eq!(storage.saved(), &saves[..done]);
+        let old = done.checked_sub(1).map(|at| decode(&saves[at]));
+        let new = saves.get(done).map(|bytes| decode(bytes));
+        let mut next = storage.restart();
+        let loaded = load(&mut next).expect("the next start reads a whole state file");
+        assert!(
+            loaded == old || loaded == new,
+            "write {writes} stopped at {:?}",
+            error.write
+        );
+        if error.write == SaveWrite::Temp {
+            // The torn temporary file is not a whole state, and the start
+            // above did not read it.
+            let temp = next.temp().expect("a torn temporary file");
+            assert!(serde_json::from_slice::<RunState>(temp).is_err());
+        }
+
+        // The run goes on from what the next start read. A command that the
+        // stop interrupted fails.
+        let mut resumed = loaded.unwrap_or_else(|| start(program.clone()));
+        let stop = run_through_reboots(&mut resumed, &mut executor, &probe, &mut next);
+        assert!(
+            matches!(
+                &stop,
+                Stop::Finished
+                    | Stop::Failed(Failure {
+                        cause: FailureCause::Step(StepFailure::Interrupted),
+                        ..
+                    })
+            ),
+            "write {writes}: {stop:?}"
+        );
+        read_journal(&mut next).expect("the journal reads past a torn record");
+    }
+}
+
+/// The root's instruction saves with 3 writes. Step 2 saves `in_flight` with
+/// 3 more and journals its start with a fourth. Its result's save starts at
+/// write 8.
+const STEP_2_RESULT_SAVE: usize = 7;
+const STEP_2_IN_FLIGHT_SAVE: usize = 3;
+
+#[test]
+fn a_failed_save_stops_the_run_before_the_next_step_and_before_a_reboot() {
+    let probe = FakeProbe::new();
+    let children = vec![command(2), command(3)];
+
+    let mut executor = FakeExecutor::new();
+    executor.script(id(2), Script::outcome(ExecOutcome::Reboot { rerun: false }));
+    let mut storage = FakeStorage::new();
+    storage.stop_after(STEP_2_RESULT_SAVE);
+    let mut state = start(program(children.clone()));
+    let stop = deployarr_engine::run(&mut state, &mut executor, &probe, &mut storage);
+    let Stop::SaveFailed(error) = stop else {
+        panic!("the run did not stop: {stop:?}");
+    };
+    assert_eq!(error.write, SaveWrite::Temp);
+    assert_eq!(called(&executor), vec![id(2)]);
+
+    let mut executor = FakeExecutor::new();
+    let mut storage = FakeStorage::new();
+    storage.stop_after(STEP_2_IN_FLIGHT_SAVE);
+    let mut state = start(program(children));
+    let stop = deployarr_engine::run(&mut state, &mut executor, &probe, &mut storage);
+    assert!(matches!(stop, Stop::SaveFailed(_)), "{stop:?}");
+    assert_eq!(called(&executor), vec![]);
+}
+
+/// Runs `step` as node 2, followed by step 3, and stops the storage while
+/// step 2 runs. Then it starts again from the state file.
+fn interrupt(step: Json) -> (Stop, RunState, FakeExecutor) {
+    let program = program(vec![step, command(3)]);
+    let mut executor = FakeExecutor::new();
+    let mut storage = FakeStorage::new();
+    storage.stop_after(STEP_2_RESULT_SAVE);
+    let mut state = start(program.clone());
+    let stop = deployarr_engine::run(&mut state, &mut executor, &FakeProbe::new(), &mut storage);
+    assert!(matches!(stop, Stop::SaveFailed(_)), "{stop:?}");
+    assert_eq!(called(&executor), vec![id(2)]);
+
+    let mut storage = storage.restart();
+    let mut state = resume(&mut storage, &program);
+    assert_eq!(state.in_flight, Some(InFlight { node: id(2) }));
+    let mut executor = FakeExecutor::new();
+    let stop = deployarr_engine::run(&mut state, &mut executor, &FakeProbe::new(), &mut storage);
+    assert_eq!(state.in_flight, None);
+    (stop, state, executor)
+}
+
+fn limits(rerun: bool) -> Json {
+    json!({ "max_runtime_secs": null, "rerun_if_interrupted": rerun })
+}
+
+#[test]
+fn an_interrupted_command_fails_unless_it_may_run_again() {
+    let commands = |rerun: bool| {
+        [
+            step(
+                2,
+                json!({ "run_command": {
+                    "command": "cmd /c step 2",
+                    "working_dir": null,
+                    "limits": limits(rerun),
+                } }),
+            ),
+            step(
+                2,
+                json!({ "run_powershell": {
+                    "script": "step-2.ps1",
+                    "args": [],
+                    "limits": limits(rerun),
+                } }),
+            ),
+        ]
+    };
+    for command in commands(false) {
+        let (stop, state, executor) = interrupt(command.clone());
+        let failure = Failure {
+            node: id(2),
+            cause: FailureCause::Step(StepFailure::Interrupted),
+        };
+        assert_eq!(stop, Stop::Failed(failure), "{command}");
+        assert_eq!(state.last, failed(2, StepFailure::Interrupted), "{command}");
+        assert_eq!(called(&executor), vec![], "{command}");
+    }
+    for command in commands(true) {
+        let (stop, state, executor) = interrupt(command.clone());
+        assert_eq!(stop, Stop::Finished, "{command}");
+        assert_eq!(state.last, succeeded(3), "{command}");
+        assert_eq!(called(&executor), vec![id(2), id(3)], "{command}");
+    }
+}
+
+#[test]
+fn an_interrupted_typed_action_runs_again() {
+    let restart = step(2, json!({ "restart": { "into": "installed_os" } }));
+    let (stop, state, executor) = interrupt(restart);
+    assert_eq!(stop, Stop::Finished);
+    assert_eq!(state.last, succeeded(3));
+    assert_eq!(called(&executor), vec![id(2), id(3)]);
+}
+
+#[test]
+fn an_interrupted_step_keeps_its_progress_until_its_result() {
+    let program = program(vec![step(
+        2,
+        json!({ "restart": { "into": "installed_os" } }),
+    )]);
+    let mut storage = FakeStorage::new();
+    let mut state = start(program.clone());
+    state.progress = Some(StepProgress(vec![7]));
+    // The root's save is 3 writes, and the save of `in_flight` 3 more.
+    storage.stop_after(6);
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut FakeExecutor::new(),
+        &FakeProbe::new(),
+        &mut storage,
+    );
+    assert!(matches!(stop, Stop::SaveFailed(_)), "{stop:?}");
+
+    let mut storage = storage.restart();
+    let mut state = resume(&mut storage, &program);
+    assert_eq!(state.in_flight, Some(InFlight { node: id(2) }));
+    assert_eq!(state.progress, Some(StepProgress(vec![7])));
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut FakeExecutor::new(),
+        &FakeProbe::new(),
+        &mut storage,
+    );
+    assert_eq!(stop, Stop::Finished);
+    assert_eq!(state.progress, None);
+}
+
+#[test]
+fn a_state_whose_in_flight_step_is_not_at_its_pc_fails_to_load() {
+    let mut state = start(program(vec![command(2), command(3)]));
+    state.pc = Pc(1);
+    state.in_flight = Some(InFlight { node: id(3) });
+    let mut storage = FakeStorage::new();
+    save(&mut storage, &state).unwrap();
+    assert_eq!(
+        load(&mut storage),
+        Err(LoadError::InFlight {
+            node: id(3),
+            pc: Pc(1)
+        })
+    );
+}
+
+#[test]
+fn a_load_error_holds_no_text_from_the_state_file() {
+    let mut vars = Vars::new();
+    vars.set(
+        name("Password"),
+        "hunter2-secret",
+        Sensitivity::Secret,
+        SetSource::Prompt,
+    )
+    .unwrap();
+    let state = RunState::new(DeploymentId(Uuid::nil()), program(vec![command(2)]), vars);
+    let mut storage = FakeStorage::new();
+    save(&mut storage, &state).unwrap();
+    let text = String::from_utf8(storage.state().unwrap().to_vec()).unwrap();
+    assert!(text.contains("hunter2-secret"));
+
+    // A value of the wrong type, so serde's own message would quote it.
+    let broken = text.replace(r#"{"scalar":"hunter2-secret"}"#, r#""hunter2-secret""#);
+    assert_ne!(broken, text);
+    let mut storage = FakeStorage::new();
+    storage.write_temp(broken.as_bytes()).unwrap();
+    storage.replace_state().unwrap();
+    let error = load(&mut storage).expect_err("the state file is broken");
+    assert!(matches!(error, LoadError::Decode { .. }), "{error:?}");
+    assert!(!error.to_string().contains("hunter2"), "{error}");
+}
+
+/// A folder of its own under the system's temporary folder.
+fn temp_dir(test: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("deployarr-engine-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn file_storage_saves_loads_and_journals() {
+    let dir = temp_dir("file-storage");
+    let mut storage = FileStorage::new(&dir);
+    assert_eq!(load(&mut storage), Ok(None));
+    assert_eq!(read_journal(&mut storage), Ok(vec![]));
+
+    let mut executor = FakeExecutor::new();
+    executor.script(id(2), Script::outcome(ExecOutcome::Reboot { rerun: false }));
+    let mut state = start(program(vec![command(2), command(3)]));
+    let stop = deployarr_engine::run(&mut state, &mut executor, &FakeProbe::new(), &mut storage);
+    assert_eq!(stop, Stop::Reboot { rerun: false });
+    assert_eq!(load(&mut storage), Ok(Some(state.clone())));
+    assert!(!dir.join(FileStorage::TEMP).exists());
+
+    // A crash in the middle of a save leaves a torn temporary file, which a
+    // load does not read.
+    std::fs::write(dir.join(FileStorage::TEMP), b"{\"deploym").unwrap();
+    let mut storage = FileStorage::new(&dir);
+    let mut state = load(&mut storage).unwrap().expect("a saved state");
+    let stop = deployarr_engine::run(&mut state, &mut executor, &FakeProbe::new(), &mut storage);
+    assert_eq!(stop, Stop::Finished);
+    assert_eq!(load(&mut storage), Ok(Some(state)));
+
+    let journal = read_journal(&mut storage).unwrap();
+    assert_eq!(
+        journal,
+        vec![
+            JournalEntry::StepStarted { node: id(2) },
+            JournalEntry::StepResult(succeeded(2).unwrap()),
+            JournalEntry::StepStarted { node: id(3) },
+            JournalEntry::StepResult(succeeded(3).unwrap()),
+        ]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_journal_keeps_the_record_after_a_torn_one() {
+    let mut storage = FakeStorage::new();
+    storage.append_journal(b"\n{\"step_sta").unwrap();
+    deployarr_engine::append(&mut storage, &JournalEntry::StepStarted { node: id(2) }).unwrap();
+    assert_eq!(
+        read_journal(&mut storage),
+        Ok(vec![JournalEntry::StepStarted { node: id(2) }])
+    );
 }

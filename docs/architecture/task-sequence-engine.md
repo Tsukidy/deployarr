@@ -457,6 +457,15 @@ pub struct RunState {
 
 The engine is a pure state machine over an `Executor` trait, so it is tested on Linux with a fake executor. The key test crashes the agent at every step boundary and checks that each resumed run ends in the same state as a run with no crash.
 
+The engine saves the run state through a `Storage` trait, which the caller creates for the state's location:
+
+- A save is three writes: the temporary file, its flush, and the rename over the state file. Each write is a call of its own, so a test can stop a save at any of them. Loading never reads the temporary file.
+- The engine saves after every instruction. Before a step that the executor runs, it also sets `in_flight` and saves. A resumed run therefore starts at the instruction after the last one that finished, or at the step that was interrupted.
+- An interrupted `RunCommand` or `RunPowerShell` without `rerun_if_interrupted` fails with an `Interrupted` failure that the executor never sees, and the run follows the step's `on_error`. Any other interrupted step runs again, and its condition is evaluated again, as after `Reboot { rerun: true }`.
+- The state file also holds `last`, so a step's failure, a condition error included, has a saved form.
+- Loading fails when `pc` is past the end of the program, or when `in_flight` names a step that is not at `pc`. A load error holds no text from the file, because the file holds secret values.
+- The journal holds a record for each step that starts and each step result, one line of JSON each. Resume reads only the state file, so a step that runs again after a crash gets a second start record. Each record starts with a newline, so a record that a crash tore does not take the next one with it, and the reader skips it.
+
 The engine runs a `Program` from its first instruction to `Program::end`:
 
 - It evaluates each condition with `deployarr_core::evaluate::evaluate`, the run's `Vars`, and a `Probe` that the caller passes in. The rules in [Conditions](#conditions) say what a false condition skips and where a condition that fails to evaluate goes.

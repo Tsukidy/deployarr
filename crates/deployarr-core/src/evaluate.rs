@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::condition::{
@@ -169,7 +170,11 @@ impl RegKey {
 ///
 /// It holds an error code, such as an HRESULT, and no text, so it cannot leak
 /// a secret that a path or a query holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// It is written as the code, a number, so the engine can save it in the run
+/// state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ProbeError {
     code: i32,
 }
@@ -207,7 +212,10 @@ pub enum WmiError {
 }
 
 /// The kind of condition whose question a [`Probe`] could not answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// It is written as its name in snake case, such as `"wmi_query"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProbeKind {
     Registry,
     File,
@@ -218,7 +226,10 @@ pub enum ProbeKind {
 }
 
 /// A condition's text that must not substitute to empty text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// It is written as its name in snake case, such as `"file_path"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TemplateField {
     /// A `file` condition's path.
     FilePath,
@@ -246,7 +257,12 @@ impl TemplateField {
 ///
 /// No variant holds substituted text, so an error message cannot leak a
 /// secret. A variant names the template as written instead, as the logs do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The engine saves it in the run state, as the result of the step that it
+/// failed. It is written in serde's externally tagged form, such as
+/// `{"probe": {"kind": "file", "error": -2147024891}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConditionError {
     /// A template field could not be substituted.
     Substitute {
