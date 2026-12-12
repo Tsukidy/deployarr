@@ -322,7 +322,7 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/loader-without-path-<vm>
 - The boot managers load the OS loader from the RAM disk (inferred). No TFTP request names it, and the store's `device` is the RAM disk. `SystemBootDevice` = `ramdisk(0)` and `RDPATH=NET(0)\BOOT\X64\BOOT.WIM` in WinPE show that Windows started from that RAM disk.
 - With no `path`, the boot managers use a built-in default path (inferred). `bootmgfw.efi` holds the UTF-16 strings `\Windows\System32\winload.efi` and `\Windows\System32\boot\winload.efi`. `bootmgr.exe` holds the same two paths with `.exe`. The runs cannot tell which path the boot managers opened, because this `boot.wim` has the same file at both.
 - With no `path`, the UEFI and BIOS stores differ only in the loader's GUID, so one store could serve both firmware types (inferred). No run served one store to both.
-- WinPE on the `uefi` VM has no adapter because it has no driver for the virtio-net card (inferred), as #27 says.
+- WinPE on the `uefi` VM has no adapter because it has no driver for the virtio-net card (inferred), as #27 says. The [Test lab](../../roadmap.md#test-lab) section of the roadmap says Windows 11 has no inbox virtio drivers, and the `bios` VM's `e1000` card works in the same WinPE. No INF file names a `PCI\VEN_1AF4` ID in the WinPE image of the Windows 11 24H2 consumer ESD ([Windows 11 24H2 consumer ESD 26100.4349 virtio INF reference](../windows-11-24h2-consumer-esd-26100.4349.md#virtio-ids)) or in the ADK's `winpe.wim` ([Virtio drivers](../winpe-10.1.26100.9457.md#virtio-drivers)). Neither page read this run's WinPE, index 1 of the Windows 11 ISO's `boot.wim` at build 26100.9457. The ESD's WinPE is service build 4349, and the ADK's `winpe.wim` is a different file.
 
 ## Not covered
 

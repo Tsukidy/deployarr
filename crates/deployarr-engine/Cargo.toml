@@ -4,3 +4,14 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+deployarr-core = { path = "../deployarr-core" }
+# `DeploymentId` is a UUID, as a node ID is.
+uuid = { version = "1", default-features = false }
+# `fake::FakeProbe` implements `Probe::modified`, which returns a `time` value.
+time = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+# The tests build their task sequences from JSON, as the server stores them.
+serde_json = "1"

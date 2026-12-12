@@ -331,7 +331,7 @@ python3 -I ~/deployarr-lab/runs/486/tools/bandcmp.py window ~/deployarr-lab/runs
 - The extra 32 bytes of the `uefi2023-no-element` captures come from its two longer font requests (inferred). Each request frame is 14 bytes longer, and pcapng pads each packet's data to a multiple of 4 bytes, so a 98-byte frame takes 100 bytes in the file and an 84-byte frame 84. That gives 16 bytes for each of the two requests.
 - The longer `boot.wim` transfers on `bios`, against #347's, come from the host's new kernel or its load (inferred). The controls made #222's requests and drew #222's text, so the change is in timing only.
 - Each boot manager fell back to the text console of #347's page when it got no font, as [What is inferred](no-boot-fonts.md#what-is-inferred) on #347's page describes. These runs add no evidence about which code drew it.
-- On the `uefi2023` VM, WinPE sends no DHCP because it has no driver for the virtio-net card, as #347's page records.
+- On the `uefi2023` VM, WinPE sends no DHCP because it has no driver for the virtio-net card, as #347's page records. [What is inferred](single-stage-chain.md#what-is-inferred) of the single-stage page records the missing driver for the `uefi` VM and cites the virtio INF searches, which did not read this WinPE. Both VMs use the same card.
 
 ## Not covered
 
