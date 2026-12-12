@@ -240,13 +240,14 @@ fn conditions_and_on_error_decide_which_steps_run() {
             last: succeeded(2),
         },
         Case {
+            // Step 3's condition is false, so `last` still holds step 2's failure.
             name: "a step condition error with `continue_on_error` fails the step and goes on",
-            children: vec![continue_on_error(when(command(2), 2)), command(3)],
+            children: vec![continue_on_error(when(command(2), 2)), when(command(3), 3)],
             errors: &[2],
             failing: &[],
             stop: Stop::Finished,
-            called: vec![3],
-            last: succeeded(3),
+            called: vec![],
+            last: failed(2, StepFailure::Condition(probe_error())),
         },
         Case {
             name: "a step condition error with no `continue_on_error` fails the deployment",
