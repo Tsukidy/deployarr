@@ -4,3 +4,30 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+# The agent's code runs only on x86_64-pc-windows-msvc. On other targets the
+# crate builds a stub `main` and an empty library, so it needs no dependencies.
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dependencies]
+deployarr-core = { path = "../deployarr-core" }
+# `Probe::modified` returns a `time::OffsetDateTime`.
+time = { version = "0.3", default-features = false }
+# The Win32 and COM bindings. Each function links through `raw-dylib`, so the
+# import table names only the modules of the functions the agent calls.
+# `cargo xtask agent-imports` checks those modules. Never enable a feature to
+# call a function in `msi.dll`, which base WinPE lacks. `probe::msi` loads it
+# at run time instead.
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_Wmi",
+] }
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dev-dependencies]
+# The MSI tests build product and upgrade codes.
+uuid = { version = "1", default-features = false }
