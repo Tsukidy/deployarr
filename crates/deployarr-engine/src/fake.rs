@@ -12,6 +12,7 @@ use deployarr_core::variable::VarName;
 use time::OffsetDateTime;
 
 use crate::content::ContentSource;
+use crate::event::Severity;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 
 /// The HRESULT of a missing file, which [`FakeProbe::modified`] returns.
@@ -49,10 +50,13 @@ pub struct Call {
 /// An [`Executor`] scripted per node.
 ///
 /// Each run of a node takes the next [`Script`] queued for it. A node with no
-/// script left succeeds and sets nothing. The executor records every call.
+/// script left succeeds and sets nothing. Each run of a node also logs the
+/// lines that [`FakeExecutor::log`] gave it, after it sets its variables. The
+/// executor records every call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeExecutor {
     scripts: BTreeMap<NodeId, VecDeque<Script>>,
+    logs: BTreeMap<NodeId, Vec<(Severity, String)>>,
     calls: Vec<Call>,
 }
 
@@ -64,6 +68,15 @@ impl FakeExecutor {
     /// Queues `script` for the next run of `node` that has none yet.
     pub fn script(&mut self, node: NodeId, script: Script) -> &mut Self {
         self.scripts.entry(node).or_default().push_back(script);
+        self
+    }
+
+    /// Adds a line that each run of `node` logs.
+    pub fn log(&mut self, node: NodeId, severity: Severity, text: &str) -> &mut Self {
+        self.logs
+            .entry(node)
+            .or_default()
+            .push((severity, text.to_owned()));
         self
     }
 
@@ -96,12 +109,17 @@ impl Executor for FakeExecutor {
             kind: action.kind(),
             texts,
         });
-        let Some(script) = self.scripts.get_mut(&node).and_then(VecDeque::pop_front) else {
-            return ExecOutcome::Succeeded;
-        };
+        let script = self
+            .scripts
+            .get_mut(&node)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| Script::outcome(ExecOutcome::Succeeded));
         for (name, value, sensitivity) in script.set {
             // A name that starts with `_` is refused, as the agent refuses it.
             let _ = vars.set(name, value, sensitivity);
+        }
+        for (severity, text) in self.logs.get(&node).into_iter().flatten() {
+            vars.log(*severity, text.as_str());
         }
         script.outcome
     }

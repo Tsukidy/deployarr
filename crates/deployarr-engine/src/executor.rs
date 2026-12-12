@@ -10,6 +10,8 @@ use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{ReadOnlyError, Sensitivity, SetSource, Value, Var, Vars};
 use deployarr_core::variable::VarName;
 
+use crate::event::{Event, EventSink, Severity, emit};
+
 /// Runs the steps that the engine does not run itself.
 ///
 /// The engine runs `SetVariable` steps and hands every other step to the
@@ -19,8 +21,9 @@ use deployarr_core::variable::VarName;
 pub trait Executor {
     /// Runs the step `node`.
     ///
-    /// `vars` reads and sets the run's variables. A variable that the
-    /// executor sets records the step as its source.
+    /// `vars` reads and sets the run's variables, and writes the step's log
+    /// lines. A variable that the executor sets records the step as its
+    /// source.
     fn execute(
         &mut self,
         node: NodeId,
@@ -147,15 +150,17 @@ impl ExecAction<'_> {
     }
 }
 
-/// The run's variables, as one step reads and sets them.
+/// The run's variables, as one step reads and sets them, and the run's log,
+/// as the step writes to it.
 pub struct StepVars<'a> {
     vars: &'a mut Vars,
     node: NodeId,
+    sink: &'a mut dyn EventSink,
 }
 
 impl<'a> StepVars<'a> {
-    pub(crate) fn new(vars: &'a mut Vars, node: NodeId) -> Self {
-        Self { vars, node }
+    pub(crate) fn new(vars: &'a mut Vars, node: NodeId, sink: &'a mut dyn EventSink) -> Self {
+        Self { vars, node, sink }
     }
 
     pub fn get(&self, name: &VarName) -> Option<&Var> {
@@ -177,5 +182,23 @@ impl<'a> StepVars<'a> {
     ) -> Result<(), ReadOnlyError> {
         self.vars
             .set(name, value, sensitivity, SetSource::Step(self.node))
+    }
+
+    /// Writes a line to the run's log, as an [`Event::Log`] for this step,
+    /// such as a line of a process's output.
+    ///
+    /// The line is redacted with the secrets that the run's variables hold
+    /// and have held so far. A secret that the step sets after it logs a line
+    /// is not masked in that line.
+    pub fn log(&mut self, severity: Severity, text: impl Into<String>) {
+        emit(
+            self.sink,
+            self.vars,
+            Event::Log {
+                node: self.node,
+                severity,
+                text: text.into(),
+            },
+        );
     }
 }
