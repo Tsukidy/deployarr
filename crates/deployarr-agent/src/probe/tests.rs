@@ -142,6 +142,16 @@ fn registry_key_exists_reads_a_key_that_the_test_creates() {
     assert_eq!(probe.registry_key_exists(&key(&missing)), Ok(false));
     let in_missing = format!("{}\\Missing\\Deeper", test_key.full_name());
     assert_eq!(probe.registry_key_exists(&key(&in_missing)), Ok(false));
+    // The same path under each other hive is missing, so only
+    // `HKEY_CURRENT_USER` reads the current user's hive.
+    for hive in ["HKEY_LOCAL_MACHINE", "HKEY_CURRENT_CONFIG", "HKEY_USERS"] {
+        let elsewhere = format!("{hive}\\{}", test_key.path);
+        assert_eq!(
+            probe.registry_key_exists(&key(&elsewhere)),
+            Ok(false),
+            "{elsewhere}"
+        );
+    }
 }
 
 #[test]
@@ -160,6 +170,26 @@ fn registry_key_exists_reads_every_hive() {
     }
     let missing = format!("HKEY_LOCAL_MACHINE\\SOFTWARE\\{}", unique_name());
     assert_eq!(probe.registry_key_exists(&key(&missing)), Ok(false));
+}
+
+#[test]
+fn registry_key_exists_tells_the_hives_apart() {
+    let probe = WindowsProbe;
+    // Only `HKEY_LOCAL_MACHINE` holds `HARDWARE`, and only `HKEY_USERS` holds
+    // `.DEFAULT`. With the test key under `HKEY_CURRENT_USER`, this shows
+    // that each hive reads its own root key and no other.
+    for (name, exists) in [
+        ("HKEY_LOCAL_MACHINE\\HARDWARE", true),
+        ("HKEY_CURRENT_USER\\HARDWARE", false),
+        ("HKEY_CURRENT_CONFIG\\HARDWARE", false),
+        ("HKEY_USERS\\HARDWARE", false),
+        ("HKEY_USERS\\.DEFAULT", true),
+        ("HKEY_LOCAL_MACHINE\\.DEFAULT", false),
+        ("HKEY_CURRENT_USER\\.DEFAULT", false),
+        ("HKEY_CURRENT_CONFIG\\.DEFAULT", false),
+    ] {
+        assert_eq!(probe.registry_key_exists(&key(name)), Ok(exists), "{name}");
+    }
 }
 
 #[test]
