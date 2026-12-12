@@ -423,7 +423,7 @@ pub fn plan(
 	readiness: &ReadinessDefaults,   // the readiness check defaults of each image kind, from server config
 ) -> Result<Program, PlanErrors>;
 
-pub struct Program {           // only plan builds one
+pub struct Program {           // only plan builds one. A saved one loads only if its jumps pass the check below
 	source: (TaskSequenceId, u32),
 	instrs: Vec<Instr>,
 }
@@ -449,7 +449,7 @@ The compiler drops disabled nodes and works out `on_error` for each step and eac
 
 The `on_error` of a group's `Enter` is the one that a step without `continue_on_error` directly inside the group gets. It is `JumpTo` the group's own `skip_to` when the group has `continue_on_error`. Otherwise it is the target that the group's parent passes down to its steps, or `FailDeployment` for the root. The run follows it when the group's condition fails to evaluate (see [Conditions](#conditions)). It is never `Continue`, which would run the group's children as if the condition were true.
 
-A group, the root included, compiles to an `Enter` followed by its children. Each `Exec` carries the step's condition, `run_in`, and action, so the agent runs the program without the tree. An earlier sketch gave `Exec` only the node ID and `on_error`. Every jump lands after the instruction that holds it and no later than the end of the program, so a run moves only forward.
+A group, the root included, compiles to an `Enter` followed by its children. Each `Exec` carries the step's condition, `run_in`, and action, so the agent runs the program without the tree. An earlier sketch gave `Exec` only the node ID and `on_error`. Every jump lands after the instruction that holds it and no later than the end of the program, so a run moves only forward. A `Program` loaded from a saved run state is the only one that `plan` did not build, so loading checks this rule, and a saved program that breaks it fails to load (owner decision on [#665](https://github.com/Tsukidy/deployarr/issues/665#issuecomment-7626162069)). See [State on disk and resume](#state-on-disk-and-resume).
 
 Like MDT, deployarr checks a group's condition only when it reaches the group, and resumes from a saved instruction pointer. A variable that a step sets in WinPE can therefore enable a group that runs after a reboot. That is how MDT's phase groups work.
 
@@ -852,6 +852,7 @@ pub struct RunState {
 }
 ```
 
+- `Program` and `Vars` implement serde's `Serialize` and `Deserialize` in `deployarr-core`, so the engine can save them in the state file. A saved `Program` loads back equal to the one that was saved. Loading checks that every jump lands after the instruction that holds it and no later than the end of the program, and fails otherwise, with the index of the instruction that holds the jump. A saved `Vars` keeps each variable's value, whether it is secret, and its source. It also keeps every value that a secret variable held before, so after a resume the redactor masks the same text as before the save (see [Variables](#variables)). The state file therefore holds secret values as they are. Loading `Vars` fails when two variables have the same name in any case, or when a value that a secret held before is empty, because the store never holds either.
 - The agent writes the state file to a temporary path, flushes it, and renames it over the old file. A crash leaves either the old state or the new state, never a partial file. MDT's engine rewrites its state file in place.
 - If a save fails, the run stops before the next step or reboot. MDT's engine logs a warning and continues, so a later power loss resumes from older state.
 - Before the disk is partitioned, the state lives on `X:`, the WinPE RAM disk, and a reboot loses it. That is safe, because nothing on the disk has changed yet, and the deployment starts over. MDT's engine cannot save at all until a fixed volume exists. After the partition step, the agent moves the state to `W:\Deployarr\state` on the new Windows volume.
