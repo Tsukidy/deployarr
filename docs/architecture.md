@@ -867,6 +867,15 @@ pub struct RunState {
 
 The engine is a pure state machine over an `Executor` trait, so it is tested on Linux with a fake executor. The key test crashes the agent at every step boundary and checks that each resumed run ends in the same state as a run with no crash.
 
+The engine runs a `Program` from its first instruction to `Program::end`:
+
+- It evaluates each condition with `deployarr_core::evaluate::evaluate`, the run's `Vars`, and a `Probe` that the caller passes in. The rules in [Conditions](#conditions) say what a false condition skips and where a condition that fails to evaluate goes.
+- It runs `SetVariable` itself. The variable that the step sets records the step as its source.
+- It hands every other step to the `Executor` with the step's node ID, the action with each `Template` already substituted, and a handle that reads and sets the run's variables. A variable that the executor sets records the step as its source. A template that cannot be substituted fails the step before the executor sees it.
+- The executor returns success, failure with a code, or `Reboot { rerun }`. The engine records success or failure in `last`. `Reboot { rerun: false }` counts as success. `Reboot { rerun: true }` leaves `last` unchanged, because the step has no final result yet.
+- When the deployment fails, the run stops with the instruction pointer at the group or step that failed.
+- A `ContentSource` trait turns a `ContentRef` into bytes. Step files and the agent's local content folder read content through it, and tests use a fake.
+
 ### Variables
 
 - A name is 1 to 256 letters, digits, `_`, or `-`, and names are case-insensitive. These are MDT's rules. deployarr also limits the letters and digits to ASCII. That limit is deployarr's choice, because the [MDT 8450 binaries reference](research/mdt-8450-binaries.md#variables) does not say whether MDT accepts other letters. A strict set can loosen later without breaking a stored sequence. Names that start with `_` belong to the agent, and steps can read them but not set them. A sequence default cannot name a variable that starts with `_` either.
