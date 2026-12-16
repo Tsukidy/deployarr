@@ -165,9 +165,12 @@ NET1 = {
 class VmsTsvTest(unittest.TestCase):
     """A check of some VMs, or of another lab network, names them in vms.tsv."""
 
-    def run_summary(self, vms, write_tsv=True):
+    def run_summary(self, vms, write_tsv=True, qemu_logs=None, booted=None):
+        """booted names the VMs that ran and sent packets, all of vms by default."""
         fields, log = [], []
-        for number, (mac, uuid, arch) in enumerate(vms.values()):
+        for number, (vm, (mac, uuid, arch)) in enumerate(vms.items()):
+            if booted is not None and vm not in booted:
+                continue
             address = f"10.42.0.{150 + number}"
             fields.append(f"{mac}\t1\t{arch}\t{uuid}\t0.0.0.0")
             fields.append(f"{mac}\t5\t\t\t{address}")
@@ -182,6 +185,8 @@ class VmsTsvTest(unittest.TestCase):
             for vm, (_, _, arch) in vms.items():
                 if arch == "7":
                     (out / f"serial-{vm}.log").write_text(DENIED)
+            for vm, text in (qemu_logs or {}).items():
+                (out / f"qemu-{vm}.log").write_text(text)
             if write_tsv:
                 (out / "vms.tsv").write_text(
                     "".join(f"{vm}\t{mac}\t{uuid}\t{arch}\n" for vm, (mac, uuid, arch) in vms.items())
@@ -206,6 +211,35 @@ class VmsTsvTest(unittest.TestCase):
         self.assertEqual(len(vm_lines), 3)
         for line in vm_lines:
             self.assertTrue(line.startswith("PASS bios: "), line)
+
+    def test_a_vm_that_vm_sh_refused_names_the_reason(self):
+        refusal = (
+            "Not starting bios in lab network 1: this host gives lab VMs 13380 MiB of memory and 6 cores. "
+            "3 lab VMs run, so 1092 MiB and 0 cores are free, and the start needs 4096 MiB and 2 cores."
+        )
+        code, lines = self.run_summary(NET1, qemu_logs={"bios": refusal + "\n"}, booted=("uefi", "uefi2023"))
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[-1], "RESULT FAIL (1 checks failed)")
+        self.assertIn(f"FAIL bios: vm.sh refused to start it, so its tests did not run: {refusal}", lines)
+        self.assertEqual([line for line in lines if line.startswith("FAIL")], [lines[-2]])
+        # The host CPU test and the four tests of each of uefi and uefi2023 pass.
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 9)
+
+    def test_a_vm_that_a_hold_refused_names_the_reason(self):
+        refusal = (
+            "The lab host is held for a timing run by lab network 0. Wait for it to end, "
+            "or end it with sudo env LAB_NET=0 tools/lab/network.sh down."
+        )
+        code, lines = self.run_summary({"uefi": NET1["uefi"]}, qemu_logs={"uefi": refusal + "\n"}, booted=())
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[1:], [f"FAIL uefi: vm.sh refused to start it, so its tests did not run: {refusal}",
+                                     "RESULT FAIL (1 checks failed)"])
+
+    def test_a_qemu_log_of_a_vm_that_ran_changes_nothing(self):
+        notice = "No desktop session. The VM's screen is on VNC at 127.0.0.1:5911.\n"
+        code, lines = self.run_summary(NET1, qemu_logs={vm: notice for vm in NET1})
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[-1], "RESULT PASS")
 
     def test_a_folder_without_vms_tsv_checks_the_default_vms(self):
         default = {vm: check_summary.VMS[vm] for vm in ("uefi", "uefi2023", "bios")}

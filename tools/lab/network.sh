@@ -352,7 +352,6 @@ up_failed() {
 }
 
 up() {
-    local others n
     if [[ $UPLINK != 0 && $UPLINK != 1 ]]; then
         echo "LAB_UPLINK must be 0 or 1." >&2
         exit 2
@@ -372,17 +371,7 @@ up() {
     lab_lock
     lab_check_hold || exit 1
     if [[ $EXCLUSIVE == 1 ]]; then
-        others=$(lab_running | lab_others "$LAB_NUM")
-        if [[ -n $others ]]; then
-            for n in $others; do
-                if [[ $n == 0 ]]; then
-                    echo "Not taking the lab host for a timing run: lab network 0 runs. Stop it first with sudo tools/lab/network.sh down." >&2
-                else
-                    echo "Not taking the lab host for a timing run: lab network $n runs. Stop it first with sudo env LAB_NET=$n tools/lab/network.sh down." >&2
-                fi
-            done
-            exit 1
-        fi
+        lab_running | lab_take_refusal "$LAB_NUM" || exit 1
     fi
     fresh=0
     if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
@@ -397,8 +386,7 @@ up() {
         build_extra
     fi
     if [[ $EXCLUSIVE == 1 ]]; then
-        echo "$LAB_NUM" >"$LAB_HOLD_FILE.new"
-        mv "$LAB_HOLD_FILE.new" "$LAB_HOLD_FILE"
+        lab_hold_write "$LAB_NUM"
     else
         release_hold
     fi

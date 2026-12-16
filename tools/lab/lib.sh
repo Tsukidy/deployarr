@@ -79,19 +79,37 @@ lab_holder() {
     fi
 }
 
-# Returns 0 when this lab network may start. Otherwise it prints why.
+# Returns 0 when this lab network may start. Otherwise it prints why. A hold
+# file that this user cannot read counts as a hold, so the check never lets a
+# start through that a hold would refuse.
 lab_check_hold() {
+    if [[ -e $LAB_HOLD_FILE && ! -r $LAB_HOLD_FILE ]]; then
+        echo "Cannot read $LAB_HOLD_FILE, so a lab network may hold the lab host for a timing run. Make the file readable with sudo chmod 644 $LAB_HOLD_FILE, then start again." >&2
+        return 1
+    fi
     lab_hold_refusal "$(lab_holder)" "$LAB_NUM"
 }
 
+# lab_hold_write <net>
+# Writes the hold file for lab network <net>, readable by every user, so that
+# vm.sh, which runs as the user, sees the hold.
+lab_hold_write() {
+    (
+        umask 022
+        echo "$1" >"$LAB_HOLD_FILE.new"
+        mv "$LAB_HOLD_FILE.new" "$LAB_HOLD_FILE"
+    )
+}
+
 # lab_others <net>
-# Reads "link <name>", "netns <name>", and "vm <net>" lines on stdin, and
-# prints each other lab network that runs, once, in order. A lab network runs
-# when its bridge or one of its namespaces exists, or one of its VMs runs.
+# Reads "link <name>", "netns <name>", and "vm <net> [<vm> <pid>]" lines on
+# stdin, and prints each other lab network that runs, once, in order. A lab
+# network runs when its bridge or one of its namespaces exists, or one of its
+# VMs runs.
 lab_others() {
     local own=$1 kind name n
     local -A seen=()
-    while read -r kind name; do
+    while read -r kind name _; do
         n=
         case $kind in
             link)
@@ -130,8 +148,35 @@ lab_running() {
         echo "netns $name"
     done
     lab_qemu_lines | lab_vms | while read -r name rest; do
-        echo "vm $name"
+        echo "vm $name $rest"
     done
+}
+
+# lab_take_refusal <net>
+# Reads the lines of lab_running on stdin. Returns 0 when no other lab
+# network runs, so <net> may take the host for a timing run. Otherwise it
+# prints, for each other lab network, how to stop it, and returns 1. "down"
+# does not stop VMs, so it names each VM that runs and its PID.
+lab_take_refusal() {
+    local own=$1 lines others n kind net vm pid
+    lines=$(cat)
+    others=$(lab_others "$own" <<<"$lines")
+    if [[ -z $others ]]; then
+        return 0
+    fi
+    for n in $others; do
+        if [[ $n == 0 ]]; then
+            echo "Not taking the lab host for a timing run: lab network 0 runs. Stop it first with sudo tools/lab/network.sh down." >&2
+        else
+            echo "Not taking the lab host for a timing run: lab network $n runs. Stop it first with sudo env LAB_NET=$n tools/lab/network.sh down." >&2
+        fi
+        while read -r kind net vm pid; do
+            if [[ $kind == vm && $net == "$n" ]]; then
+                echo "Its VM $vm runs as PID $pid, and down does not stop VMs. Stop the VM too, such as with sudo kill $pid." >&2
+            fi
+        done <<<"$lines"
+    done
+    return 1
 }
 
 # Opens the lab lock on file descriptor 9 and waits up to 60 seconds for it.

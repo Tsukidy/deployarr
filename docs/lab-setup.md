@@ -19,6 +19,7 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 - An x86-64 PC or server with hardware virtualization (Intel VT-x or AMD-V) turned on in its firmware settings.
 - A CPU with every processor feature that the [Test lab](roadmap.md#test-lab) section lists, such as SSE4.2 and PrefetchW. The VMs use the host's CPU model, and Windows 11 needs these features. The check in step 5 tests them.
 - 16 GB of memory and 100 GB of free disk. The check runs the three VMs at once, with 4 GB each.
+- 6 logical CPUs, as `nproc` counts them, and 14336 MiB of `MemTotal` in `/proc/meminfo` for the full check. That is 3 VMs of 4096 MiB and 2 cores each, plus 2048 MiB for the host. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
 - About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO. The [virtio drivers](#the-virtio-drivers) add a 0.9 GB ISO.
@@ -541,6 +542,8 @@ sudo env LAB_NET=1 tools/lab/check.sh uefi
 
 The check runs the PXE prototype in the lab network's namespace, captures on its bridge, and writes its evidence to `~/deployarr-lab/checks/lab1-check-<time>`. Before it starts, it checks that no VM of its own lab network runs. VMs of other lab networks may run.
 
+The check's `network.txt` holds what `sudo env LAB_NET=1 tools/lab/network.sh status` prints. It has no uplink line and no `net.ipv4.ip_forward` value. In their place it shows `The host takes no part in br-lab1. The rules:` and the rules of `netdev deployarr_lab1_isolate`.
+
 The uplink works only on the default lab network.
 
 ### How the lab networks stay apart
@@ -563,6 +566,8 @@ On the lab host, with 15428 MiB and 6 cores, 3 lab VMs fit at once and a fourth 
 - `vm.sh` checks room for its VM before it creates any file.
 - `network.sh up` checks room for one VM when it creates a lab network. An `up` of a lab network that runs already, such as to turn the uplink on or off, does not check.
 - `check.sh` checks room for all the VMs it boots, before it starts the capture. Each `vm.sh` that it starts checks again.
+
+A start in another lab network can take the room in the seconds between the check's count and its `vm.sh` calls. The `vm.sh` of a VM that has no room then refuses, and the summary gives one line for that VM in place of its tests, such as `FAIL bios: vm.sh refused to start it, so its tests did not run: Not starting bios in lab network 1: ...`. The `RESULT` line is then `FAIL`.
 
 A refused start changes nothing, exits with code 1, and gives the numbers. For example, with 3 lab VMs running:
 
@@ -592,13 +597,14 @@ sudo env LAB_EXCLUSIVE=1 tools/lab/network.sh up
 
 Add `LAB_NET=<n>` after `env` for another lab network. With a value of `LAB_EXCLUSIVE` that is not `0`, `1`, or empty, `up` stops with `LAB_EXCLUSIVE must be 0 or 1.` before it changes anything.
 
-While another lab network runs, `up` makes no change. It prints one line for each lab network that runs, such as `Not taking the lab host for a timing run: lab network 1 runs. Stop it first with sudo env LAB_NET=1 tools/lab/network.sh down.`, and exits with code 1. A lab network runs when its bridge or one of its namespaces exists, or one of its VMs runs.
+While another lab network runs, `up` makes no change. It prints one line for each lab network that runs, such as `Not taking the lab host for a timing run: lab network 1 runs. Stop it first with sudo env LAB_NET=1 tools/lab/network.sh down.`, and exits with code 1. A lab network runs when its bridge or one of its namespaces exists, or one of its VMs runs. `down` does not stop VMs, so after that line, one line names each VM of that lab network that runs, such as `Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.`
 
-Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`. `status` of every lab network then ends with `The lab host is held for a timing run by lab network <n>.` While the hold lasts:
+Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`, which every user can read. `status` of every lab network that runs then ends with `The lab host is held for a timing run by lab network <n>.` While the default lab network is down, its `status` stops at its first line with `Device "br-lab" does not exist.` and exit code 1, before the hold line. While the hold lasts:
 
 - `network.sh up` of any other lab network, and `vm.sh` and `check.sh` in it, refuse before they create anything. They print `The lab host is held for a timing run by lab network <n>. Wait for it to end, or end it with sudo env LAB_NET=<n> tools/lab/network.sh down.` and exit with code 1.
 - The holding lab network's own `up`, `vm.sh`, and `check.sh` work.
-- `down` and `status` of every lab network work.
+- `down` of every lab network works, and so does `status` of every lab network that runs.
+- A hold file that the script cannot read counts as a hold. The script prints `Cannot read /run/deployarr-lab.hold, so a lab network may hold the lab host for a timing run.` with the `chmod` command that fixes it, and exits with code 1.
 
 The hold ends when the holding lab network runs `up` without `LAB_EXCLUSIVE=1`, or runs `down`. `/run` does not survive a reboot, so a reboot ends it too.
 

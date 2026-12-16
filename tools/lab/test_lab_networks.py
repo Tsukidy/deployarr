@@ -236,6 +236,32 @@ class LabHoldTest(unittest.TestCase):
             result, _ = bash(f'LAB_HOLD_FILE="{tmp}/missing"; lab_check_hold', {"LAB_NET": "1"})
             self.assertEqual(result.returncode, 0)
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_a_hold_file_that_cannot_be_read_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = Path(tmp) / "hold"
+            hold.write_text("2\n")
+            hold.chmod(0)
+            for net in ("1", "2"):
+                with self.subTest(net=net):
+                    result, _ = bash(f'LAB_HOLD_FILE="{hold}"; lab_check_hold', {"LAB_NET": net})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(
+                        result.stderr.strip(),
+                        f"Cannot read {hold}, so a lab network may hold the lab host for a timing run. "
+                        f"Make the file readable with sudo chmod 644 {hold}, then start again.",
+                    )
+
+    def test_the_hold_file_is_readable_by_every_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = Path(tmp) / "hold"
+            result, _ = bash(f'umask 077; LAB_HOLD_FILE="{hold}"; lab_hold_write 2; umask')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "0077")
+            self.assertEqual(hold.read_text(), "2\n")
+            self.assertEqual(hold.stat().st_mode & 0o777, 0o644)
+            self.assertFalse(Path(f"{hold}.new").exists())
+
 
 class LabOthersTest(unittest.TestCase):
     def others(self, net, lines):
@@ -259,6 +285,45 @@ class LabOthersTest(unittest.TestCase):
     def test_each_network_once_in_order(self):
         lines = "netns deployarr-lab5\nlink br-lab\nvm 5\nnetns deployarr-lab-dhcp\nlink br-lab10\nnetns other\n"
         self.assertEqual(self.others(2, lines), ["0", "5"])
+
+    def test_a_vm_line_with_its_name_and_pid(self):
+        self.assertEqual(self.others(0, "vm 2 uefi 4242\nvm 0 bios 4243\n"), ["2"])
+
+
+class LabTakeRefusalTest(unittest.TestCase):
+    def refusal(self, net, lines):
+        return subprocess.run(
+            ["bash", "-c", f'source "{HERE}/lab.conf"; source "{HERE}/lib.sh"; lab_take_refusal {net}'],
+            input=lines, capture_output=True, text=True, check=False,
+            env={**{k: v for k, v in os.environ.items() if k != "LAB_NET"}, "HOME": "/nonexistent"},
+        )
+
+    def test_no_other_network_passes(self):
+        result = self.refusal(1, "link lo\nlink br-lab1\nnetns deployarr-lab1\nvm 1 uefi 4242\n")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_a_network_with_a_vm_names_the_vm_and_its_pid(self):
+        # Network 2 was taken down while its VM ran, so only the VM is left.
+        result = self.refusal(0, "link lo\nvm 2 uefi 4242\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), [
+            "Not taking the lab host for a timing run: lab network 2 runs. "
+            "Stop it first with sudo env LAB_NET=2 tools/lab/network.sh down.",
+            "Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.",
+        ])
+
+    def test_each_network_with_its_own_vms(self):
+        lines = "link br-lab\nlink br-lab3\nvm 3 bios 7\nvm 0 uefi 5\nvm 3 uefi 6\nvm 1 uefi 8\n"
+        result = self.refusal(1, lines)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), [
+            "Not taking the lab host for a timing run: lab network 0 runs. Stop it first with sudo tools/lab/network.sh down.",
+            "Its VM uefi runs as PID 5, and down does not stop VMs. Stop the VM too, such as with sudo kill 5.",
+            "Not taking the lab host for a timing run: lab network 3 runs. "
+            "Stop it first with sudo env LAB_NET=3 tools/lab/network.sh down.",
+            "Its VM bios runs as PID 7, and down does not stop VMs. Stop the VM too, such as with sudo kill 7.",
+            "Its VM uefi runs as PID 6, and down does not stop VMs. Stop the VM too, such as with sudo kill 6.",
+        ])
 
 
 if __name__ == "__main__":

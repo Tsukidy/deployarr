@@ -1,11 +1,13 @@
 """Summarize a check.sh run: one PASS or FAIL line per check, then RESULT.
 
 Usage: python3 check_summary.py <evidence folder>
-The folder holds cpu-flags.txt, dhcp-fields.tsv, prototype.log, vms.tsv, and
-serial-<vm>.log, which check.sh writes. vms.tsv names the VMs that the check
-booted, with the MAC address, SMBIOS UUID, and option 93 value of each, in
-the VMs' lab network. A folder from before vms.tsv checks the three VMs of
-the default lab network. Exits 1 when a check fails.
+The folder holds cpu-flags.txt, dhcp-fields.tsv, prototype.log, vms.tsv,
+qemu-<vm>.log, and serial-<vm>.log, which check.sh writes. vms.tsv names the
+VMs that the check booted, with the MAC address, SMBIOS UUID, and option 93
+value of each, in the VMs' lab network. A folder from before vms.tsv checks
+the three VMs of the default lab network. When vm.sh refused to start a VM,
+the summary gives vm.sh's reason for that VM in place of its tests. Exits 1
+when a check fails.
 """
 
 import re
@@ -20,6 +22,12 @@ VMS = {
     "bios": ("52:54:00:41:00:21", "4c414200-0000-4000-8000-000000000021", "0"),
 }
 DISCOVER, ACK = "1", "5"
+
+# The start of each message with which vm.sh refuses to start a VM, from
+# lab_room and lab_check_hold in lib.sh. check.sh counts the room for its VMs
+# before it starts the capture and the prototype, and another lab network can
+# take that room before the check's vm.sh calls run.
+REFUSAL = re.compile(r"^(Not starting \S+ in lab network \d|The lab host is held for a timing run|Cannot read \S+, so a lab network may hold)")
 
 # The processor features that Windows 11 needs, with their flags in
 # /proc/cpuinfo. The Test lab section of docs/roadmap.md lists the features.
@@ -99,11 +107,24 @@ def checked_vms(out):
     return vms
 
 
+def refusal(path):
+    """vm.sh's message when it refused to start the VM, or None."""
+    text = path.read_text(errors="replace") if path.exists() else ""
+    for line in text.splitlines():
+        if REFUSAL.match(line):
+            return line
+    return None
+
+
 def main(out):
     rows = dhcp_rows(out / "dhcp-fields.tsv")
     answered = answered_on_4011((out / "prototype.log").read_text().splitlines())
     results = [cpu_result(out / "cpu-flags.txt")]
     for vm, (mac, uuid, arch) in checked_vms(out).items():
+        refusal_line = refusal(out / f"qemu-{vm}.log")
+        if refusal_line:
+            results.append((False, f"{vm}: vm.sh refused to start it, so its tests did not run: {refusal_line}"))
+            continue
         mine = [r for r in rows if r[0] == mac]
         results.append((
             any(r[1] == DISCOVER and r[2] == arch and r[3] == uuid for r in mine),
