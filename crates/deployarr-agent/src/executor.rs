@@ -14,11 +14,9 @@ use std::path::PathBuf;
 
 use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef, StepFiles};
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::Value;
-use deployarr_core::variable::SettableVarName;
 use deployarr_engine::{
-    ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server, ServerError,
-    ServerRequest, Severity, StepVars,
+    Assignment, ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server,
+    ServerError, ServerRequest, Severity, StepVars,
 };
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
@@ -104,10 +102,7 @@ impl<C: ContentSource> WindowsExecutor<C> {
 pub struct NoServer;
 
 impl Server for NoServer {
-    fn call(
-        &mut self,
-        _request: &ServerRequest,
-    ) -> Result<Vec<(SettableVarName, Value)>, ServerError> {
+    fn call(&mut self, _request: &ServerRequest) -> Result<Vec<Assignment>, ServerError> {
         Err(ServerError::Failed {
             code: NOT_SUPPORTED,
         })
