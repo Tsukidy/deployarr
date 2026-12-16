@@ -34,11 +34,12 @@ pub enum Event {
     /// two cases:
     ///
     /// - A step whose condition fails to evaluate ends without a start.
-    /// - A step that a crash interrupted in an earlier run ends with no start
-    ///   in this run, because the earlier run emitted its `StepStart`. This
-    ///   happens when an interrupted `RunCommand` or `RunPowerShell` without
-    ///   `rerun_if_interrupted` fails, and when the folder that an
-    ///   interrupted step left cannot be deleted.
+    /// - A step that a crash interrupted in an earlier run, and that does not
+    ///   run again, ends with no start in this run, because the earlier run
+    ///   emitted its `StepStart`. This happens when an interrupted
+    ///   `RunCommand` or `RunPowerShell` without `rerun_if_interrupted`
+    ///   fails, and when the folder that an interrupted step left cannot be
+    ///   deleted.
     StepEnd { node: NodeId, end: StepEnd },
     /// A line of text about a step or a group.
     Log {
