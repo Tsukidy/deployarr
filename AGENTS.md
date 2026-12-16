@@ -28,6 +28,7 @@ The repository holds the design documents and the Cargo workspace for M0. Only `
 | `docs/research/` add-on pages | How other products build add-on systems, and the add-on prototype and attack runs, with their code in `tools/addon-*`. Each page ends with the design changes it suggests. |
 | `docs/lab-setup.md`, `tools/lab/` | How to build the PXE lab, and the scripts that run its network and VMs and check it |
 | `docs/agents/` | The issue workflow: the tracker operations, how to take a ticket, the labels and triage, the agent brief and ticket layouts, and how to write tickets |
+| `docs/agents/context-map.md` | Which doc sections a subagent reads for each crate and kind of work |
 | `.out-of-scope/` | One page per rejected enhancement, with the reason. Its README gives the format. |
 | `tools/check_docs.py` | The docs check that CI runs: links, anchors, em and en dashes, and curly quotes |
 | `.github/` | Issue forms, the pull request template, labels, workflows, and `CODEOWNERS` |
