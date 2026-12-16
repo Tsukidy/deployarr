@@ -20,7 +20,7 @@
 //! No error or message holds a variable's value, because a value can be a
 //! secret.
 
-use std::ffi::OsString;
+use std::ffi::{OsString, c_void};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -34,8 +34,15 @@ use deployarr_core::store::{ReadOnlyError, Sensitivity, Value};
 use deployarr_core::variable::VarName;
 use deployarr_engine::StepVars;
 use windows::Win32::Foundation::{
-    E_FAIL, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
-    WAIT_EVENT, WAIT_OBJECT_0,
+    E_FAIL, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
+    LocalFree, WAIT_EVENT, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -46,8 +53,13 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
-use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+#[cfg(test)]
+mod tests;
 
 /// The environment variable that gives a step's processes the address of
 /// the step's channel.
@@ -78,6 +90,9 @@ const BUFFER: usize = 64 * 1024;
 /// How long the client waits for a busy channel before it tries again, in
 /// milliseconds.
 const BUSY_WAIT_MS: u32 = 1000;
+
+/// The SID of LocalSystem, the account that the agent's service runs as.
+const LOCAL_SYSTEM: &str = "S-1-5-18";
 
 const USAGE: &str =
     "usage: deployarr-agent var get <name>\n       deployarr-agent var set <name> <value>";
@@ -239,12 +254,21 @@ impl<'a> Server<'a> {
         };
         let name = HSTRING::from(address.as_str());
         let buffer = u32::try_from(BUFFER).expect("the buffer size fits in a u32");
-        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        let descriptor = pipe_security().map_err(fail)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
+                .expect("the structure's size fits in a u32"),
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        // SAFETY: `name` is a NUL-terminated string, and `attributes` and the
+        // descriptor it points to outlive the call.
         //
         // The first instance flag makes the call fail if any process already
         // made a pipe with this name, and one instance means that no other
         // process can add one. So every client that opens the name reaches
-        // this server.
+        // this server. The descriptor lets only the agent's account and
+        // LocalSystem open it, so no other account can hold that instance.
         let pipe = unsafe {
             CreateNamedPipeW(
                 PCWSTR(name.as_ptr()),
@@ -254,7 +278,7 @@ impl<'a> Server<'a> {
                 buffer,
                 buffer,
                 0,
-                None,
+                Some(&raw const attributes),
             )
         };
         if pipe.is_invalid() {
@@ -462,6 +486,98 @@ fn event() -> windows::core::Result<OwnedHandle> {
 
 fn handle(owned: &OwnedHandle) -> HANDLE {
     HANDLE(owned.as_raw_handle())
+}
+
+/// Memory that Windows allocated with `LocalAlloc`. Dropping it frees it.
+struct LocalMemory(*mut c_void);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        // SAFETY: Windows allocated the memory with `LocalAlloc`, and nothing
+        // else frees it. `LocalFree` returns the handle only when it fails,
+        // and then there is nothing to do.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+    }
+}
+
+/// The pipe's security descriptor, in SDDL, for the agent's account `user`.
+///
+/// The DACL is protected, so it inherits nothing, and it allows full access
+/// only to `user` and LocalSystem. Everyone, the anonymous logon, and every
+/// other account get no access, where the default descriptor of
+/// `CreateNamedPipeW` gives Everyone and the anonymous logon read access.
+fn pipe_sddl(user: &str) -> String {
+    if user == LOCAL_SYSTEM {
+        format!("D:P(A;;GA;;;{LOCAL_SYSTEM})")
+    } else {
+        format!("D:P(A;;GA;;;{user})(A;;GA;;;{LOCAL_SYSTEM})")
+    }
+}
+
+/// The pipe's security descriptor, which [`pipe_sddl`] describes.
+fn pipe_security() -> windows::core::Result<LocalMemory> {
+    let sddl = HSTRING::from(pipe_sddl(&process_user_sid()?));
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `sddl` is a NUL-terminated string that outlives the call, and
+    // `descriptor` is a valid place for the result.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            None,
+        )
+    }?;
+    Ok(LocalMemory(descriptor.0))
+}
+
+/// The user SID of the agent process's token, as text. A step's processes
+/// run under the same token, so they have the same user SID.
+fn process_user_sid() -> windows::core::Result<String> {
+    let mut token = HANDLE::default();
+    // SAFETY: the process handle is the pseudo handle of this process, and
+    // `token` is a valid place for the opened token.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }?;
+    // SAFETY: `OpenProcessToken` succeeded, so the handle is open, and
+    // nothing else owns it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let mut size = 0_u32;
+    // SAFETY: the token is open with `TOKEN_QUERY`. With no buffer, the call
+    // fails and gives the size it needs in `size`.
+    let _ = unsafe { GetTokenInformation(handle(&token), TokenUser, None, 0, &raw mut size) };
+    // `u64` items keep the `TOKEN_USER` at the start aligned.
+    let mut buffer = vec![0_u64; (size as usize).div_ceil(size_of::<u64>())];
+    // SAFETY: the token is open with `TOKEN_QUERY`, and `buffer` holds at
+    // least `size` bytes.
+    unsafe {
+        GetTokenInformation(
+            handle(&token),
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size,
+            &raw mut size,
+        )
+    }?;
+    // SAFETY: the call succeeded, so the buffer starts with a `TOKEN_USER`,
+    // and its SID lies in the buffer, which outlives this use.
+    let user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read() };
+    // SAFETY: the SID is valid and lies in `buffer`, which is still alive.
+    unsafe { sid_text(user.User.Sid) }
+}
+
+/// The text form of `sid`, such as `S-1-5-18`.
+///
+/// # Safety
+///
+/// `sid` points to a valid SID.
+unsafe fn sid_text(sid: PSID) -> windows::core::Result<String> {
+    let mut text = PWSTR::null();
+    // SAFETY: the caller passes a valid SID, and `text` is a valid place for
+    // the result.
+    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }?;
+    let _free = LocalMemory(text.0.cast());
+    // SAFETY: the call succeeded, so `text` is a NUL-terminated string.
+    unsafe { text.to_string() }.map_err(|_| E_FAIL.into())
 }
 
 /// Does what `request` asks. The text is the value that `var get` asked for,
