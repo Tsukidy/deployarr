@@ -247,7 +247,8 @@ fn a_restart_saves_the_state_then_writes_the_marker_then_restarts_windows() {
         // Exit code 3010 is in the default reboot list.
         command(
             4,
-            &format!(r#"cmd.exe /d /c "echo four>> "{out}" & exit 3010""#),
+            // The parentheses keep the space before `&` out of the file.
+            &format!(r#"cmd.exe /d /c "(echo four)>> "{out}" & exit 3010""#),
         ),
         command(5, &append(&out, "five")),
     ]);

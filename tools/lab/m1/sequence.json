@@ -93,7 +93,7 @@
           "run_in": "full_os",
           "action": {
             "run_command": {
-              "command": "cmd.exe /d /c \"echo 6 exits with 3010 to restart>> \"%CheckFile%\" & exit 3010\"",
+              "command": "cmd.exe /d /c \"(echo 6 exits with 3010 to restart)>> \"%CheckFile%\" & exit 3010\"",
               "working_dir": null
             }
           }
