@@ -27,7 +27,7 @@ use deployarr_engine::{
     DeploymentId, Event, ExecAction, ExecOutcome, Executor, Failure, FailureCause, RunState,
     StepFailure, StepFolders, StepVars, Stop, run,
 };
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use uuid::Uuid;
 use windows::Win32::Globalization::GetOEMCP;
 use windows::Win32::System::Console::{
@@ -102,40 +102,42 @@ fn name(text: &str) -> VarName {
     text.parse().expect("a valid variable name")
 }
 
-/// A run of one `RunCommand` step, node 2, that runs `command`.
-fn start(command: &str, vars: Vars) -> RunState {
-    start_action(
+fn meta(n: u32) -> Json {
+    json!({
+        "id": id_text(n),
+        "name": format!("Node {n}"),
+        "enabled": true,
+        "continue_on_error": false,
+    })
+}
+
+/// Step `n`, which does `action`.
+fn step(n: u32, action: Json) -> Json {
+    json!({ "step": { "meta": meta(n), "run_in": "either", "action": action } })
+}
+
+/// A `RunCommand` step, node `n`, that runs `command`.
+fn command_step(n: u32, command: &str) -> Json {
+    step(
+        n,
         json!({ "run_command": { "command": command, "working_dir": null } }),
-        vars,
     )
 }
 
-/// A run of one step, node 2, that runs `action`.
-fn start_action(action: serde_json::Value, vars: Vars) -> RunState {
-    let meta = |n: u32| {
-        json!({
-            "id": id_text(n),
-            "name": format!("Node {n}"),
-            "enabled": true,
-            "continue_on_error": false,
-        })
-    };
+/// A run of one `RunCommand` step, node 2, that runs `command`.
+fn start(command: &str, vars: Vars) -> RunState {
+    start_steps(vec![command_step(2, command)], vars)
+}
+
+/// A run of `children`, the steps under the root.
+fn start_steps(children: Vec<Json>, vars: Vars) -> RunState {
     let document = json!({
         "schema_version": 1,
         "id": "TEST",
         "version": 1,
         "name": "Test",
         "default_vars": [],
-        "root": {
-            "meta": meta(1),
-            "children": [{
-                "step": {
-                    "meta": meta(2),
-                    "run_in": "either",
-                    "action": action,
-                },
-            }],
-        },
+        "root": { "meta": meta(1), "children": children },
     });
     let sequence = AuthoredSequence::from_json(&document.to_string()).expect("the document parses");
     let program = plan(
@@ -364,21 +366,6 @@ fn the_old_address_fails_after_the_step_ends() {
     assert!(error.contains("is closed"), "{error}");
 }
 
-#[test]
-fn var_get_outside_a_step_fails() {
-    let output = Command::new(AGENT)
-        .args(["var", "get", "Greeting"])
-        .env_remove(ADDRESS_VAR)
-        .output()
-        .expect("the agent starts");
-    assert_eq!(output.status.code(), Some(1));
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.contains(&format!("`{ADDRESS_VAR}` is not set")),
-        "{error}"
-    );
-}
-
 /// Values outside ASCII. Code page 437, the OEM code page of an en-US
 /// Windows, holds the first three characters but no CJK character.
 const NON_ASCII: [&str; 5] = ["é", "ß", "Ω", "中", "Café, Straße, Ω, 中文"];
@@ -497,7 +484,7 @@ fn a_powershell_script_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
                 "args": [path_text(Path::new(AGENT)), "%Sample%", path_text(&dir.0)],
             },
         });
-        let mut state = start_action(action, vars);
+        let mut state = start_steps(vec![step(2, action)], vars);
         let mut agent = Agent {
             scripts: dir.0.clone(),
             ..Agent::default()
@@ -572,4 +559,19 @@ fn a_cmd_for_loop_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn var_get_outside_a_step_fails() {
+    let output = Command::new(AGENT)
+        .args(["var", "get", "Greeting"])
+        .env_remove(ADDRESS_VAR)
+        .output()
+        .expect("the agent starts");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains(&format!("`{ADDRESS_VAR}` is not set")),
+        "{error}"
+    );
 }
