@@ -108,8 +108,9 @@ fn sc(command: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Whether the service is installed. `sc.exe query` reports error 1060,
-/// `ERROR_SERVICE_DOES_NOT_EXIST`, for a service that is not.
+/// Whether the service is installed. For a service that is not, `sc.exe
+/// query` exits with error 1060, `ERROR_SERVICE_DOES_NOT_EXIST`, and prints
+/// `FAILED 1060`.
 fn installed() -> bool {
     let output = Command::new("sc.exe")
         .args(["query", service::NAME])
@@ -120,7 +121,7 @@ fn installed() -> bool {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    !(output.status.code() == Some(1060) || text.contains("1060"))
+    !(output.status.code() == Some(1060) || text.contains("FAILED 1060"))
 }
 
 /// The fields of `sc.exe` output, such as `STATE` and `WIN32_EXIT_CODE`, each
