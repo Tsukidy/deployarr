@@ -36,6 +36,11 @@ pub enum Stop {
     /// A save failed, so the run stops before the next step and before any
     /// reboot. The state file holds the state of the last save that
     /// succeeded.
+    ///
+    /// A save or a journal append can fail after a step's
+    /// [`Event::StepStart`] and before its result. That step then has no
+    /// [`Event::StepEnd`] in this run. The next run starts it again, or ends
+    /// it as an interrupted step, as [`Event::StepStart`] says.
     SaveFailed(SaveError),
 }
 
