@@ -7,6 +7,8 @@
 //! - `deployarr-agent run <content folder>` runs the same deployment in the
 //!   console. A second agent for a deployment that an agent is running stops
 //!   with an error.
+//! - `deployarr-agent var get <name>` and `var set <name> <value>` read and
+//!   set a task sequence variable. A step's process runs them.
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -31,11 +33,16 @@ mod windows_main {
     const USAGE: &str = "usage:
   deployarr-agent install <sequence file>
   deployarr-agent run <content folder>
-  deployarr-agent service <content folder>";
+  deployarr-agent service <content folder>
+  deployarr-agent var get <name>
+  deployarr-agent var set <name> <value>";
 
     pub fn main() -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
         let result = match args.as_slice() {
+            // `deployarr-agent var get` and `var set`, which a step's process
+            // runs.
+            [command, rest @ ..] if command == "var" => return deployarr_agent::var::run_cli(rest),
             [command, path] if command == "install" => install(Path::new(path)),
             [command, path] if command == "run" => run(Path::new(path)),
             [command, path] if command == "service" => service::dispatch(PathBuf::from(path))

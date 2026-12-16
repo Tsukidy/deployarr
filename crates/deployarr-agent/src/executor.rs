@@ -82,7 +82,7 @@ impl<C: ContentSource> WindowsExecutor<C> {
                 code: io_code(&error),
             };
         }
-        let result = process::run_powershell(&path, action.args, action.limits);
+        let result = process::run_powershell(&path, action.args, action.limits, None);
         if let Err(error) = std::fs::remove_file(&path) {
             vars.log(
                 Severity::Warning,
@@ -136,7 +136,7 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 if let Some(outcome) = refuse_files(files, vars) {
                     return outcome;
                 }
-                let result = process::run_command(&command, working_dir.as_deref(), limits);
+                let result = process::run_command(&command, working_dir.as_deref(), limits, None);
                 finish(result, exit, vars)
             }
             ExecAction::RunPowerShell {

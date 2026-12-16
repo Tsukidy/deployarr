@@ -23,3 +23,5 @@ pub mod service;
     target_env = "msvc"
 ))]
 mod testing;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod var;
