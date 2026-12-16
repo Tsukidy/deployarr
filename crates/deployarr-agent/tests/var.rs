@@ -403,6 +403,9 @@ param($Agent, $Out)\r
 $ErrorActionPreference = 'Stop'\r
 function Save($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $Out $Name), $Text) }\r
 Save 'code-page.txt' ([string][Console]::OutputEncoding.CodePage)\r
+$nls = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage'\r
+Add-Type -Namespace Diag -Name Con -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow(); [DllImport(\"kernel32.dll\")] public static extern uint GetConsoleOutputCP();'\r
+Save 'diag.txt' (\"OEMCP=$($nls.OEMCP) ACP=$($nls.ACP) window=$([Diag.Con]::GetConsoleWindow()) cp=$([Diag.Con]::GetConsoleOutputCP()) in=$([Console]::InputEncoding.CodePage)\")\r
 $plain = & $Agent var get Sample\r
 if ($LASTEXITCODE -ne 0) { exit 10 }\r
 Save 'plain.txt' $plain\r
@@ -437,6 +440,7 @@ fn a_powershell_script_reads_a_non_ascii_value() {
 
         assert_eq!(run_step(&mut state, &mut agent), Stop::Finished, "{value}");
 
+        eprintln!("DIAG {value}: {}", dir.read("diag.txt"));
         let read = Read {
             code_page: dir.read("code-page.txt").parse().expect("a code page"),
             plain: dir.read("plain.txt"),
@@ -448,7 +452,7 @@ fn a_powershell_script_reads_a_non_ascii_value() {
         .iter()
         .filter(|(value, read)| read.plain != *value || read.utf8 != *value)
         .collect();
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    panic!("DIAG {wrong:#?} {reads:#?}");
 }
 
 /// A `RunCommand` batch file that captures `var get Sample` twice with
@@ -506,5 +510,5 @@ fn a_cmd_for_loop_reads_a_non_ascii_value() {
         .iter()
         .filter(|(value, read)| read.plain != *value || read.utf8 != *value)
         .collect();
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    panic!("DIAG {wrong:#?} {reads:#?}");
 }
