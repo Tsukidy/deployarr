@@ -3,6 +3,9 @@
 //! The service starts automatically, runs as LocalSystem, and restarts on
 //! failure, as `docs/architecture/agent.md#handoff-from-winpe-to-the-new-os`
 //! says. Its command line is `"<agent exe>" service "<content folder>"`.
+//!
+//! When a step asks for a restart, the service restarts Windows and stops
+//! with no error. It starts again at boot and goes on with the deployment.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -22,6 +25,7 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::deployment::{self, Paths};
 use crate::process::push_arg;
+use crate::reboot::WindowsReboot;
 
 /// The service's name.
 pub const NAME: &str = "DeployarrAgent";
@@ -168,9 +172,12 @@ extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         return;
     };
     set_status(status, SERVICE_RUNNING, NO_ERROR.0, 0);
-    // `deployment::run` writes why a run failed to the agent's log.
+    // `deployment::run` writes why a run failed to the agent's log. A run
+    // that restarts Windows has not failed.
     let finished = match (CONTENT.get(), Paths::system()) {
-        (Some(content), Ok(paths)) => deployment::run(content, &paths).is_ok(),
+        (Some(content), Ok(paths)) => {
+            deployment::run(content, &paths, &mut WindowsReboot::new()).is_ok()
+        }
         _ => false,
     };
     if finished {

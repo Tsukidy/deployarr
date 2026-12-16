@@ -90,6 +90,11 @@ pub fn powershell(n: u32, script: &str, args: &[&str]) -> Json {
     )
 }
 
+/// A `Restart` step into `into`, `installed_os` or `win_pe`.
+pub fn restart(n: u32, into: &str) -> Json {
+    step(n, json!({ "restart": { "into": into } }))
+}
+
 /// A task sequence document with these steps under its root.
 pub fn sequence(children: Vec<Json>) -> String {
     json!({

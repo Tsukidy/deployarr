@@ -1,5 +1,6 @@
 //! A deployment on the running Windows: where its files live, how the install
-//! command creates it, and how the agent runs it with the engine.
+//! command creates it, and how the agent runs it with the engine and restarts
+//! Windows when a step asks for it.
 //!
 //! `docs/architecture/agent.md#agent` and
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold
@@ -40,6 +41,7 @@ use windows::core::HSTRING;
 use crate::content::ContentFolder;
 use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
 use crate::probe::WindowsProbe;
+use crate::reboot::Reboot;
 
 #[cfg(test)]
 mod tests;
@@ -220,6 +222,17 @@ pub enum RunError {
     AlreadyRunning(DeploymentId),
     /// The deployment's named mutex could not be created.
     Lock(windows::core::Error),
+    /// The reboot marker could not be read.
+    ReadMarker(io::Error),
+    /// The reboot marker exists, so Windows has not restarted since the
+    /// deployment asked for a restart.
+    RestartPending(DeploymentId),
+    /// A step asked for a restart, and the state is saved, but the reboot
+    /// marker could not be written, so the agent did not restart Windows.
+    WriteMarker(io::Error),
+    /// A step asked for a restart, the state is saved, and the reboot marker
+    /// is written, but Windows refused to restart.
+    Reboot(io::Error),
     /// The CMTrace log could not be opened.
     Log(io::Error),
     /// The run stopped before the end, for the reason that the text gives.
@@ -242,6 +255,20 @@ impl fmt::Display for RunError {
                 deployment.0
             ),
             Self::Lock(error) => write!(f, "cannot create the deployment's mutex: {error}"),
+            Self::ReadMarker(error) => write!(f, "cannot read the reboot marker: {error}"),
+            Self::RestartPending(deployment) => write!(
+                f,
+                "the reboot marker exists, so Windows has not restarted since deployment {} asked for a restart. The agent resumes the deployment only after Windows restarts, which clears the marker.",
+                deployment.0
+            ),
+            Self::WriteMarker(error) => write!(
+                f,
+                "a step asked for a restart, and the state file is saved, but the agent cannot write the reboot marker, so it does not restart Windows: {error}. Restart Windows to continue the deployment."
+            ),
+            Self::Reboot(error) => write!(
+                f,
+                "a step asked for a restart, and the state file and the reboot marker are written, but Windows does not restart: {error}. Restart Windows to continue the deployment."
+            ),
             Self::Log(error) => write!(f, "cannot open the log: {error}"),
             Self::Stopped(reason) => f.write_str(reason),
         }
@@ -250,6 +277,24 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// How a run ended without an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The deployment reached the end of its program.
+    Finished(DeploymentId),
+    /// A step asked for a restart, and Windows is restarting. The run goes
+    /// on after the restart.
+    Restarting(DeploymentId),
+}
+
+impl Ended {
+    pub fn deployment(self) -> DeploymentId {
+        match self {
+            Self::Finished(deployment) | Self::Restarting(deployment) => deployment,
+        }
+    }
+}
+
 /// The agent's CMTrace log.
 type Log = CmTrace<File, fn() -> OffsetDateTime>;
 
@@ -257,17 +302,24 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// Windows probe, and the process runner, from where its state file says.
 ///
 /// It takes the deployment's named mutex first, so a second agent for the
-/// same deployment stops with [`RunError::AlreadyRunning`]. It keeps the PC
-/// awake while it runs. It appends the run's events to the CMTrace log in
-/// `paths.log`, and a line about how the run ended, or why it could not
-/// start. `content` is the folder that each `ContentRef` names a file in.
+/// same deployment stops with [`RunError::AlreadyRunning`]. Then it refuses
+/// to resume while `reboot`'s marker exists, with
+/// [`RunError::RestartPending`]. It keeps the PC awake while it runs. It
+/// appends the run's events to the CMTrace log in `paths.log`, and a line
+/// about how the run ended, or why it could not start. `content` is the
+/// folder that each `ContentRef` names a file in.
+///
+/// When a step asks for a restart, the engine has already saved the state.
+/// The run then writes `reboot`'s marker, asks Windows to restart, and
+/// returns [`Ended::Restarting`]. The next run after the restart goes on from
+/// the saved state.
 ///
 /// # Errors
 ///
-/// A [`RunError`] when the run cannot start, or when it stops before the end:
-/// the deployment failed, a save failed, or a step asked for a reboot, which
-/// the agent does not do yet.
-pub fn run(content: &Path, paths: &Paths) -> Result<DeploymentId, RunError> {
+/// A [`RunError`] when the run cannot start, or when it stops before the end
+/// without a restart: the deployment failed, a save failed, or the marker or
+/// the restart failed.
+pub fn run(content: &Path, paths: &Paths, reboot: &mut dyn Reboot) -> Result<Ended, RunError> {
     fs::create_dir_all(&paths.log).map_err(RunError::Log)?;
     let file = OpenOptions::new()
         .create(true)
@@ -277,18 +329,30 @@ pub fn run(content: &Path, paths: &Paths) -> Result<DeploymentId, RunError> {
     // SAFETY: the call reads the calling thread's ID and needs no input.
     let thread = unsafe { GetCurrentThreadId() };
     let mut log: Log = CmTrace::new(file, LOG_COMPONENT, thread, local_now);
-    let result = run_with_log(content, paths, &mut log);
+    let result = run_with_log(content, paths, reboot, &mut log);
     match &result {
-        Ok(deployment) => log.note(
+        Ok(Ended::Finished(deployment)) => log.note(
             Severity::Info,
             &format!("Deployment {} finished", deployment.0),
+        ),
+        Ok(Ended::Restarting(deployment)) => log.note(
+            Severity::Info,
+            &format!(
+                "Deployment {} restarts Windows, and goes on after the restart",
+                deployment.0
+            ),
         ),
         Err(error) => log.note(Severity::Error, &error.to_string()),
     }
     result
 }
 
-fn run_with_log(content: &Path, paths: &Paths, log: &mut Log) -> Result<DeploymentId, RunError> {
+fn run_with_log(
+    content: &Path,
+    paths: &Paths,
+    reboot: &mut dyn Reboot,
+    log: &mut Log,
+) -> Result<Ended, RunError> {
     let mut storage = FileStorage::new(&paths.state);
     let state_file = || RunError::NoDeployment(paths.state.join(FileStorage::STATE));
     let deployment = load(&mut storage)
@@ -296,6 +360,11 @@ fn run_with_log(content: &Path, paths: &Paths, log: &mut Log) -> Result<Deployme
         .ok_or_else(state_file)?
         .deployment;
     let _lock = DeploymentLock::take(deployment)?;
+    // The agent that wrote the marker held the mutex until after it wrote
+    // it, so this check cannot miss a marker that an earlier run wrote.
+    if reboot.marker_exists().map_err(RunError::ReadMarker)? {
+        return Err(RunError::RestartPending(deployment));
+    }
     // Another agent may have run more of the deployment before this one took
     // the mutex, so load the state again.
     let mut state = load(&mut storage)
@@ -330,12 +399,16 @@ fn run_with_log(content: &Path, paths: &Paths, log: &mut Log) -> Result<Deployme
         log,
     );
     let reason = match stop {
-        Stop::Finished => return Ok(deployment),
-        Stop::Failed(failure) => format!("the deployment failed: {failure}"),
+        Stop::Finished => return Ok(Ended::Finished(deployment)),
+        // The engine saved the state before it stopped, so the order is the
+        // save, the marker, and then the restart. The mutex stays held until
+        // after both.
         Stop::Reboot { .. } => {
-            "a step asked for a reboot, which this agent does not do yet. The state file is saved."
-                .to_owned()
+            reboot.write_marker().map_err(RunError::WriteMarker)?;
+            reboot.reboot().map_err(RunError::Reboot)?;
+            return Ok(Ended::Restarting(deployment));
         }
+        Stop::Failed(failure) => format!("the deployment failed: {failure}"),
         Stop::SaveFailed(error) => format!("the run stopped: {error}"),
     };
     // A failure's text can quote a template or a condition, so it goes

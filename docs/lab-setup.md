@@ -571,11 +571,14 @@ The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.g
 
 ### Make the media
 
-1. Copy the task sequence into the same folder. Use the path of your file (inferred, not run):
+1. Copy the task sequence and its `content` folder into the same folder. The M1 check's sample sequence is `tools/lab/m1/sequence.json`, and its `content` folder holds the script that it runs. Run from the repository, or use the path of your own sequence (inferred, not run):
 
 	```bash
-	cp <sequence>.json ~/deployarr-m1-media/sequence.json
+	cp tools/lab/m1/sequence.json ~/deployarr-m1-media/sequence.json
+	cp -r tools/lab/m1/content ~/deployarr-m1-media/
 	```
+
+	The sample restarts Windows three times. Each step that writes appends a line with its step number to `C:\Windows\Temp\Deployarr\m1-check.txt`, beside the agent's log. [Agent](architecture/agent.md#agent) describes it.
 
 2. Make an ISO from the folder, with Joliet names so that Windows reads the long file names (inferred, not run in the lab):
 
@@ -602,12 +605,14 @@ Run both steps again after you change the sequence or download a new agent. In t
 2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of `D:` (inferred, not run):
 
 	```bat
-	xcopy D:\ C:\deployarr-m1\ /i /y
+	xcopy D:\ C:\deployarr-m1\ /s /e /i /y
 	```
+
+	`/s` and `/e` copy the `content` folder too. The xcopy page says `/e` "Copies all subdirectories, even if they're empty" and to use it with `/s`.
 
 	The run and its three reboots then read the files from the disk, not from the CD. Microsoft's [xcopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/xcopy) page says "By default, xcopy removes the read-only attribute" (checked on 2026-12-12). So the copies can change, even though the files on the CD are read-only.
 
-`C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence. How the agent installs itself as a service and learns the sequence file's path is for the M1 tickets to define.
+`C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says (inferred, not run in the lab).
 
 ## Troubleshooting
 
