@@ -1,15 +1,19 @@
 """Summarize a check.sh run: one PASS or FAIL line per check, then RESULT.
 
 Usage: python3 check_summary.py <evidence folder>
-The folder holds cpu-flags.txt, dhcp-fields.tsv, prototype.log, and
-serial-<vm>.log, which check.sh writes. Exits 1 when a check fails.
+The folder holds cpu-flags.txt, dhcp-fields.tsv, prototype.log, vms.tsv, and
+serial-<vm>.log, which check.sh writes. vms.tsv names the VMs that the check
+booted, with the MAC address, SMBIOS UUID, and option 93 value of each, in
+the VMs' lab network. A folder from before vms.tsv checks the three VMs of
+the default lab network. Exits 1 when a check fails.
 """
 
 import re
 import sys
 from pathlib import Path
 
-# name: (MAC address, SMBIOS UUID, option 93 value). These match lab.conf.
+# name: (MAC address, SMBIOS UUID, option 93 value). These match lab.conf for
+# the default lab network.
 VMS = {
     "uefi": ("52:54:00:41:00:11", "4c414200-0000-4000-8000-000000000011", "7"),
     "uefi2023": ("52:54:00:41:00:12", "4c414200-0000-4000-8000-000000000012", "7"),
@@ -82,11 +86,24 @@ def answered_on_4011(log_lines):
     return answered
 
 
+def checked_vms(out):
+    """The VMs that the check booted, from vms.tsv, or VMS when it is missing."""
+    path = out / "vms.tsv"
+    if not path.exists():
+        return VMS
+    vms = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            name, mac, uuid, arch = line.split("\t")
+            vms[name] = (mac, uuid, arch)
+    return vms
+
+
 def main(out):
     rows = dhcp_rows(out / "dhcp-fields.tsv")
     answered = answered_on_4011((out / "prototype.log").read_text().splitlines())
     results = [cpu_result(out / "cpu-flags.txt")]
-    for vm, (mac, uuid, arch) in VMS.items():
+    for vm, (mac, uuid, arch) in checked_vms(out).items():
         mine = [r for r in rows if r[0] == mac]
         results.append((
             any(r[1] == DISCOVER and r[2] == arch and r[3] == uuid for r in mine),
