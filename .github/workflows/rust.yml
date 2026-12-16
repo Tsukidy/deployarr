@@ -38,6 +38,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # The test installs the DeployarrAgent service and runs a deployment at
+      # the agent's fixed paths, so `cargo test` skips it everywhere else.
+      - name: Run a task sequence with the agent service
+        if: matrix.agent
+        run: cargo test -p deployarr-agent --test service -- --ignored
       - name: Add the wasm32 target
         if: matrix.wasm
         run: rustup target add wasm32-unknown-unknown

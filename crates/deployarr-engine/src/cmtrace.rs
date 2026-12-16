@@ -57,6 +57,24 @@ where
         self.out
     }
 
+    /// Writes a line that no event carries, such as the agent's own message
+    /// that a run stopped. The writer does not redact `text`, so the caller
+    /// passes text that holds no secret.
+    pub fn note(&mut self, severity: Severity, text: &str) {
+        self.write_line(severity, text);
+    }
+
+    /// Writes one line, unless a write already failed.
+    fn write_line(&mut self, severity: Severity, text: &str) {
+        if self.error.is_some() {
+            return;
+        }
+        let line = self.line(severity, text);
+        if let Err(error) = self.out.write_all(line.as_bytes()) {
+            self.error = Some(error);
+        }
+    }
+
     fn line(&mut self, severity: Severity, text: &str) -> String {
         let at = (self.clock)();
         let bias = -i32::from(at.offset().whole_minutes());
@@ -96,10 +114,7 @@ where
             return;
         }
         let (severity, text) = describe(event);
-        let line = self.line(severity, &text);
-        if let Err(error) = self.out.write_all(line.as_bytes()) {
-            self.error = Some(error);
-        }
+        self.write_line(severity, &text);
     }
 }
 

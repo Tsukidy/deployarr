@@ -14,8 +14,8 @@ use crate::event::{Event, EventSink, Severity, emit};
 
 /// Runs the steps that the engine does not run itself.
 ///
-/// The engine runs `SetVariable` steps and hands every other step to the
-/// executor, after its condition holds and its templates are substituted.
+/// The engine runs `SetVariable` and `ServerCall` steps and hands every
+/// other step to the executor, after its condition holds and its templates are substituted.
 /// The agent implements it on Windows. Tests use
 /// [`crate::fake::FakeExecutor`].
 pub trait Executor {
@@ -54,7 +54,7 @@ pub enum ExecOutcome {
 /// environment.
 ///
 /// It mirrors [`deployarr_core::action::BuiltinAction`] without
-/// `SetVariable`, which the engine runs itself. The substituted text can hold
+/// `SetVariable` and `ServerCall`, which the engine runs itself. The substituted text can hold
 /// a secret, so the executor must not write it to a log line or an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecAction<'a> {
@@ -116,10 +116,6 @@ pub enum ExecAction<'a> {
     ActivateWindows {
         online: bool,
     },
-    ServerCall {
-        send: &'a [VarName],
-        limits: &'a StepLimits,
-    },
     AddProvisioningPackage {
         package: &'a SecretRef,
         limits: &'a StepLimits,
@@ -127,7 +123,8 @@ pub enum ExecAction<'a> {
 }
 
 impl ExecAction<'_> {
-    /// The action's kind. It is never [`ActionKind::SetVariable`].
+    /// The action's kind. It is never [`ActionKind::SetVariable`] or
+    /// [`ActionKind::ServerCall`].
     pub fn kind(&self) -> ActionKind {
         match self {
             Self::RunCommand { .. } => ActionKind::RunCommand,
@@ -144,7 +141,6 @@ impl ExecAction<'_> {
             Self::SuspendBitLocker { .. } => ActionKind::SuspendBitLocker,
             Self::CheckReadiness { .. } => ActionKind::CheckReadiness,
             Self::ActivateWindows { .. } => ActionKind::ActivateWindows,
-            Self::ServerCall { .. } => ActionKind::ServerCall,
             Self::AddProvisioningPackage { .. } => ActionKind::AddProvisioningPackage,
         }
     }
