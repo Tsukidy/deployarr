@@ -10,7 +10,7 @@ The lab has three VMs on an isolated bridge:
 | `uefi2023` | OVMF, Secure Boot on, TPM 2.0 | Only the Windows UEFI CA 2023 in `db` | `52:54:00:41:00:12` | `4c414200-0000-4000-8000-000000000012` | `DEPLOYARR-LAB-UEFI2023` |
 | `bios` | SeaBIOS with QEMU's iPXE ROM | None | `52:54:00:41:00:21` | `4c414200-0000-4000-8000-000000000021` | `DEPLOYARR-LAB-BIOS` |
 
-The scripts in [`tools/lab/`](../tools/lab/) hold these settings in `lab.conf`.
+The scripts in [`tools/lab/`](../tools/lab/) hold these settings in `lab.conf`. The table gives the values of the default lab network. The lab host can run more lab networks beside it, each with its own VMs. [Run several lab networks](#run-several-lab-networks) gives their values.
 
 The lab host has a full GitHub login, so the cloud session limits in [GitHub from a cloud session](../CLAUDE.md#github-from-a-cloud-session), such as `gh` for search only, do not apply to its session. [Tools](agents/issue-tracker.md#tools) gives the `gh` form of each issue operation, and the rules in [`AGENTS.md`](../AGENTS.md) still apply, such as draft pull requests, claims, no commits to `main`, and no deleted branches.
 
@@ -133,6 +133,8 @@ The kernel gives each new link a random MAC address. udev then replaces it, by t
 
 The network does not survive a reboot. Run the command again after each reboot. Running it again also moves a dnsmasq that an earlier version of the script started on the lab host into the namespace. To remove the network, run `sudo tools/lab/network.sh down`. It removes the namespace and the veth pair too, and then the table `ip deployarr_lab_isolate`. If the uplink is on, `down` also turns it off.
 
+These commands act on the default lab network. `up` refuses to create it when the host has no room for one more lab VM, or while another lab network holds the host for a timing run. It then changes nothing, and its message says why, with the numbers for a host without room. If a command fails during `up` of a lab network that did not run before, the script names the command and removes what that `up` built. [Run several lab networks](#run-several-lab-networks) gives the limit, the hold, and how to start other lab networks.
+
 ## 5. Check the lab
 
 ```bash
@@ -147,7 +149,11 @@ The check takes about a minute. It starts a packet capture and the [PXE prototyp
 - The PXE prototype answers each VM on port 4011.
 - Each UEFI VM refuses the unsigned program with `Access Denied`, so Secure Boot is on.
 
-The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `vms.tsv` with the name, MAC address, SMBIOS UUID, and option 93 value of each VM that the check boots, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+
+To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all three. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, or `bios`, or a name given twice, prints the usage and stops.
+
+The check refuses to start when the host has no room for the VMs it boots, or while another lab network holds the host for a timing run. It then starts no VM and writes no folder. [Run several lab networks](#run-several-lab-networks) says how to check another lab network.
 
 `network.txt` shows whether the uplink was on, the value of `net.ipv4.ip_forward`, and the DHCP options of the running dnsmasq. With the uplink off, a line that starts with `The host forwards no IPv4` follows, and then the rules of `ip deployarr_lab_isolate`, as in [step 4](#4-start-the-lab-network). If that table is missing, one line says so in their place and names the full path of `network.sh`. With the uplink on, the uplink's rules follow, with their counters and the name of the host's interface to its default route. The file also holds the IPv4 and link-local IPv6 addresses of `br-lab`, the MAC addresses of the tap devices and of `veth-lab-dhcp`, and the process ID of dnsmasq. If `status` fails, the check prints a warning, keeps what `status` printed, and goes on. The result does not change.
 
@@ -299,6 +305,8 @@ Never attach the Windows files or a capture that holds file data.
 
 An experiment runs the PXE prototype, a capture, and a VM, each in its own terminal. Start them in that order. On the lab host, the `uefi` VM sent its first DHCP Discover 1.4 seconds after `vm.sh` started, so the prototype and the capture must already run.
 
+The commands in this section use the default lab network. To run an experiment beside another one, give it a lab network of its own, as [Run several lab networks](#run-several-lab-networks) says. Its VM folders are `~/deployarr-lab/lab<n>/<vm>`, and its VNC displays are `<n>1` to `<n>3`, such as `11` to `13` for lab network 1. A run whose result is a time or a rate takes the host for itself, as [Take the host for a timing run](#take-the-host-for-a-timing-run) says.
+
 Run the PXE prototype with one of the TFTP folders. Its [README](../tools/pxe-prototype/README.md) gives the command for each experiment. In the lab, the address is `10.41.0.1`, the interface is `br-lab`, and the root is `~/deployarr-lab/tftp/2011` or `~/deployarr-lab/tftp/2023`. For example:
 
 ```bash
@@ -389,13 +397,15 @@ Give the size in bytes, not with a suffix. `qemu-img` reads `32G` as 32 GiB, whi
 
 To go back to 64 GiB, stop the VM, delete its disk image again, and start it without `LAB_DISK_BYTES`. Resetting the VM's folder, as the next paragraph says, also brings back the 64 GiB disk.
 
-To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
+To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`, or `~/deployarr-lab/lab<n>/uefi` in lab network `<n>`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
 
 ## Turn on the uplink
 
 The lab bridge has no uplink by default. The uplink lets the VMs reach the internet through the lab host. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step uses it, because a failed Windows Update search fails that step. Run every other check and experiment with the uplink off.
 
 The uplink uses `nft`, which [step 1](#1-install-the-packages) installs with the `nftables` package.
+
+The uplink works only on the default lab network. `up` with `LAB_UPLINK=1` and another lab network stops with `The uplink works only on the default lab network, 0.` before it changes anything.
 
 Turn on the uplink:
 
@@ -444,6 +454,153 @@ A host firewall can drop the forwarded traffic, and the lab's table cannot overr
 - Docker, when it turns on IP forwarding itself. It then sets the policy of the iptables `FORWARD` chain to `DROP`, as [Docker with iptables](https://docs.docker.com/engine/network/firewall-iptables/#docker-and-iptables-chains) says. Accept the lab's traffic out with `sudo iptables -I DOCKER-USER -i br-lab -o <interface> -j ACCEPT`. That is the rule in [Allow forwarding between host interfaces](https://docs.docker.com/engine/network/firewall-iptables/#allow-forwarding-between-host-interfaces), with `br-lab` as `src_if` and `<interface>` as `dst_if`. It accepts only the traffic out. To accept the replies too, add `sudo iptables -I DOCKER-USER -m state --state RELATED,ESTABLISHED -j ACCEPT`, the rule in [Restrict external connections to containers](https://docs.docker.com/engine/network/firewall-iptables/#restrict-external-connections-to-containers). It accepts every packet of a connection that another rule accepted already.
 
 To look for another firewall that drops forwarded traffic, look for a `hook forward` chain with `policy drop` in `sudo nft list ruleset`, or for `:FORWARD DROP` in `sudo iptables-save`.
+
+## Run several lab networks
+
+The lab host can run up to nine lab networks at once, as far as its memory and cores allow. Each lab network holds one experiment. Its VMs, DHCP server, PXE prototype, and captures see no DHCP or PXE packet of another lab network. The rest of this page uses the default lab network, number 0.
+
+### Pick a lab network
+
+The variable `LAB_NET` picks the lab network for every script in `tools/lab/`. Its value is a number from `1` to `8`. Empty, unset, or `0` picks the default lab network, with the values in the rest of this page. Any other value makes each script stop with `LAB_NET must be empty or a number from 0 to 8, not '<value>'.` and exit code 2.
+
+`sudo` resets the environment, so a root command takes the variable after `sudo env`, as in `sudo env LAB_NET=1 tools/lab/network.sh up`. `vm.sh` needs no `sudo` on any lab network.
+
+Each lab network has its own names, addresses, and folders. `lab.conf` derives them from the number. In the last column, `<o>` is `41 + <n>`.
+
+| Value | Lab network 0, the default | Lab network 1 | Lab network `<n>` |
+| --- | --- | --- | --- |
+| Bridge | `br-lab`, with `10.41.0.1/24` | `br-lab1`, with no address | `br-lab<n>`, with no address |
+| PXE prototype's address and interface | `10.41.0.1` on `br-lab`, in the host's network stack | `10.42.0.1` on `pxe0`, in the namespace `deployarr-lab1` | `10.<o>.0.1` on `pxe0`, in `deployarr-lab<n>` |
+| Addresses that dnsmasq hands out | `10.41.0.100` to `10.41.0.199` | `10.42.0.100` to `10.42.0.199` | `10.<o>.0.100` to `10.<o>.0.199` |
+| dnsmasq's namespace and address | `deployarr-lab-dhcp`, `10.41.0.2` | `deployarr-lab1-dhcp`, `10.42.0.2` | `deployarr-lab<n>-dhcp`, `10.<o>.0.2` |
+| Folder of the dnsmasq log and leases | `/run/deployarr-lab` | `/run/deployarr-lab1` | `/run/deployarr-lab<n>` |
+| nftables table | `ip deployarr_lab_isolate` | `netdev deployarr_lab1_isolate` | `netdev deployarr_lab<n>_isolate` |
+| Tap devices | `tap-uefi`, `tap-uefi2023`, `tap-bios` | `tap1-uefi`, `tap1-uefi2023`, `tap1-bios` | `tap<n>-<vm>` |
+| MAC addresses of `uefi`, `uefi2023`, `bios` | `52:54:00:41:00:11`, `:12`, `:21` | `52:54:00:42:00:11`, `:12`, `:21` | `52:54:00:4<n+1>:00:11`, `:12`, `:21` |
+| SMBIOS UUIDs of `uefi`, `uefi2023`, `bios` | `4c414200-0000-4000-8000-000000000011`, `...0012`, `...0021` | `4c414200-0000-4000-8000-000000010011`, `...0012`, `...0021` | `4c414200-0000-4000-8000-0000000<n>0011`, `...0012`, `...0021` |
+| VNC displays and ports | `1` to `3`, ports `5901` to `5903` | `11` to `13`, ports `5911` to `5913` | `<n>1` to `<n>3` |
+| VM folders | `~/deployarr-lab/<vm>` | `~/deployarr-lab/lab1/<vm>` | `~/deployarr-lab/lab<n>/<vm>` |
+| QEMU's name for a VM | `deployarr-lab-<vm>` | `deployarr-lab1-<vm>` | `deployarr-lab<n>-<vm>` |
+| Check evidence | `~/deployarr-lab/checks/lab-check-<time>` | `~/deployarr-lab/checks/lab1-check-<time>` | `~/deployarr-lab/checks/lab<n>-check-<time>` |
+
+The baseboard serial stays `DEPLOYARR-LAB-<VM>` on every lab network. Every lab network reads the same `OVMF_VARS_4M.win23.fd`, TFTP folders, and `venv` in `~/deployarr-lab`, and changes none of them.
+
+### Start and stop a lab network
+
+Start lab network 1:
+
+```bash
+sudo env LAB_NET=1 tools/lab/network.sh up
+```
+
+`up` creates the bridge, its table, and the tap devices. It creates the namespace of the PXE prototype and the namespace of dnsmasq, each joined to the bridge by a veth pair, and starts dnsmasq. It turns off IPv6 on the bridge, the tap devices, and the two veth ends on the bridge, so the host's network stack gives them no address. It ends with what `status` prints. The last lines show `The host takes no part in br-lab1. The rules:` and the rules of `netdev deployarr_lab1_isolate`.
+
+`up`, `down`, and `status` act on one lab network and leave the others running. Each step of `up` and `down` is safe to run again. If a command fails during `up`, the script prints its line and the command. If the lab network did not exist before that `up`, the script removes what the `up` built. Otherwise it leaves the lab network as it is and names the `up` and `down` commands to run.
+
+Show its state:
+
+```bash
+sudo env LAB_NET=1 tools/lab/network.sh status
+```
+
+Remove it:
+
+```bash
+sudo env LAB_NET=1 tools/lab/network.sh down
+```
+
+`down` stops dnsmasq, deletes the veth pairs, the namespaces, and the tap devices, and sets the bridge down. Then it deletes the table and the bridge, and the folder `/run/deployarr-lab1`. Stop the lab network's VMs and its PXE prototype first.
+
+### Run an experiment on a lab network
+
+The steps follow [Run an experiment](#run-an-experiment), with the lab network's own names. For lab network 1, run the PXE prototype in the namespace `deployarr-lab1`, on `pxe0` with `10.42.0.1`:
+
+```bash
+sudo ip netns exec deployarr-lab1 python3 -B tools/pxe-prototype/pxe_prototype.py --server-ip 10.42.0.1 --interface pxe0 --root ~/deployarr-lab/tftp/2011 --chain two-stage --log-file two-stage.log
+```
+
+Capture on the lab network's bridge, in the host's network stack:
+
+```bash
+sudo dumpcap -i br-lab1 -f 'udp and udp[8:2] != 3' -w - > ~/deployarr-lab/captures/<name>.pcapng
+```
+
+Start a VM. It needs no `sudo`:
+
+```bash
+LAB_NET=1 tools/lab/vm.sh uefi
+```
+
+On a server, its screen is on VNC at `127.0.0.1:5911`. Its console text goes to `~/deployarr-lab/lab1/uefi/serial.log`.
+
+Check the lab network, with all three VMs or with the ones you name:
+
+```bash
+sudo env LAB_NET=1 tools/lab/check.sh uefi
+```
+
+The check runs the PXE prototype in the lab network's namespace, captures on its bridge, and writes its evidence to `~/deployarr-lab/checks/lab1-check-<time>`. Before it starts, it checks that no VM of its own lab network runs. VMs of other lab networks may run.
+
+The uplink works only on the default lab network.
+
+### How the lab networks stay apart
+
+Each lab network has its own bridge, and Linux passes no frame from one bridge to another. The bridge of a lab network other than the default has no address. Its table `netdev deployarr_lab<n>_isolate` drops every frame that the bridge passes up to the host's network stack, and every frame that the host sends out through the bridge. Frames between the bridge's ports pass, so the VMs, dnsmasq, and the PXE prototype still reach each other. The host's network stack never takes part, so it routes no packet from one lab network to another.
+
+Each PXE prototype is the only program on UDP ports 67 and 4011 in its network stack. The default lab network's prototype runs in the host's stack, and each other one runs in its lab network's namespace. So a VM's unicast request to port 4011 reaches the prototype of its own lab network, while other prototypes run.
+
+A capture on a bridge records every frame of its lab network and none of another. It gets each frame before the table drops it. `status` prints the table's rules without counters. `sudo nft list table netdev deployarr_lab1_isolate` shows them with their counters.
+
+### The limit on lab VMs
+
+The scripts refuse a start that would overcommit the host's memory or cores. They count the lab VMs of every lab network. A lab VM is a QEMU process that `vm.sh` started, which QEMU names `deployarr-lab<n>-<vm>`. Each one takes 4096 MiB and 2 cores, the values of `VM_MEM_MIB` and `VM_CORES` in `lab.conf` that `vm.sh` starts it with. The memory for lab VMs is `MemTotal` in `/proc/meminfo` minus `HOST_RESERVE_MIB=2048` MiB, and the cores are what `nproc` prints. A start of `k` VMs fits when both of these hold:
+
+- `(running + k) * 4096` is at most `MemTotal - 2048` MiB.
+- `(running + k) * 2` is at most the number of cores.
+
+On the lab host, with 15428 MiB and 6 cores, 3 lab VMs fit at once and a fourth does not.
+
+- `vm.sh` checks room for its VM before it creates any file.
+- `network.sh up` checks room for one VM when it creates a lab network. An `up` of a lab network that runs already, such as to turn the uplink on or off, does not check.
+- `check.sh` checks room for all the VMs it boots, before it starts the capture. Each `vm.sh` that it starts checks again.
+
+A refused start changes nothing, exits with code 1, and gives the numbers. For example, with 3 lab VMs running:
+
+```text
+Not starting bios in lab network 2: this host gives lab VMs 13380 MiB of memory and 6 cores. 3 lab VMs run, so 1092 MiB and 0 cores are free, and the start needs 4096 MiB and 2 cores.
+```
+
+`network.sh` starts its message with `Not starting lab network <n>` and ends it with `a lab network needs room for one VM, 4096 MiB and 2 cores.` `check.sh` starts with `Not starting the check of lab network <n>` and names what all its VMs need.
+
+The lock file `/run/lock/deployarr-lab.lock` makes each count and the start that follows it one step. So two starts at the same moment cannot both pass the count. A script waits up to 60 seconds for the lock. Then it stops with `Another lab script held the lab lock /run/lock/deployarr-lab.lock for 60 seconds.`
+
+The count misses a QEMU process that `vm.sh` did not start, and the extra memory of a VM started with QEMU arguments such as `-m 8192`.
+
+### Take the host for a timing run
+
+A run whose result is a time or a rate takes the lab host for itself, so other runs do not skew it. These runs do so:
+
+- the TFTP transfer time runs, such as [TFTP transfer time in the PXE lab](research/pxe-lab/tftp-transfer-time.md#tftp-transfer-time-in-the-pxe-lab)
+- the [M4 check](roadmap.md#m4-pxe)'s items that measure the time to transfer `boot.wim` and the time each VM takes to load it
+- any other run whose result is a time or a rate
+
+Take the host with the lab network that the run uses:
+
+```bash
+sudo env LAB_EXCLUSIVE=1 tools/lab/network.sh up
+```
+
+Add `LAB_NET=<n>` after `env` for another lab network. With a value of `LAB_EXCLUSIVE` that is not `0`, `1`, or empty, `up` stops with `LAB_EXCLUSIVE must be 0 or 1.` before it changes anything.
+
+While another lab network runs, `up` makes no change. It prints one line for each lab network that runs, such as `Not taking the lab host for a timing run: lab network 1 runs. Stop it first with sudo env LAB_NET=1 tools/lab/network.sh down.`, and exits with code 1. A lab network runs when its bridge or one of its namespaces exists, or one of its VMs runs.
+
+Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`. `status` of every lab network then ends with `The lab host is held for a timing run by lab network <n>.` While the hold lasts:
+
+- `network.sh up` of any other lab network, and `vm.sh` and `check.sh` in it, refuse before they create anything. They print `The lab host is held for a timing run by lab network <n>. Wait for it to end, or end it with sudo env LAB_NET=<n> tools/lab/network.sh down.` and exit with code 1.
+- The holding lab network's own `up`, `vm.sh`, and `check.sh` work.
+- `down` and `status` of every lab network work.
+
+The hold ends when the holding lab network runs `up` without `LAB_EXCLUSIVE=1`, or runs `down`. `/run` does not survive a reboot, so a reboot ends it too.
 
 ## Install Windows 11 on the M1 VM
 
@@ -632,3 +789,8 @@ Run both steps again after you change the sequence or download a new agent. In t
 | `media.sh` says the ISO has no `sources/boot.wim` | The file is not a Windows installation ISO. Download it again. |
 | `network.sh up` says `The host has no IPv4 default route, so the lab has no uplink.` | The uplink forwards out of the interface of the host's IPv4 default route. `ip -4 route show default` names no interface, or it names `br-lab`. Connect the host to a network that gives it a default route, then run the command again. Or run `up` without `LAB_UPLINK=1`. If the uplink was on before this `up`, it is still on, with its old rules, and `status` says `The uplink is on`. `up` without `LAB_UPLINK=1` or `down` turns it off. |
 | With the uplink on, a VM gets no answer from the internet | Check first that the lab host itself reaches the internet. If it does, a host firewall may drop the forwarded traffic. Allow it as [Turn on the uplink](#turn-on-the-uplink) says. Or the VM took its lease before the uplink was on, so it has no DNS server. Restart the VM. |
+| A script stops with `Not starting ...: this host gives lab VMs ...` | Lab VMs of all lab networks already take the memory or cores that the start needs. `pgrep -a -f '^qemu-system-x86_64 '` lists the QEMU processes. Stop a VM, then start again. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. |
+| A script stops with `The lab host is held for a timing run by lab network <n>.` | A timing run holds the host. Wait for it to end. If no run uses the host, end the hold with the `down` command that the message names. See [Take the host for a timing run](#take-the-host-for-a-timing-run). |
+| A script stops with `LAB_NET must be empty or a number from 0 to 8` or `LAB_EXCLUSIVE must be 0 or 1.` | Give the variable a value that the message allows, or leave it out. |
+| `network.sh up` stops with `The uplink works only on the default lab network, 0.` | Turn on the uplink without `LAB_NET`, as [Turn on the uplink](#turn-on-the-uplink) says. |
+| A script stops with `Another lab script held the lab lock` | Another `network.sh`, `vm.sh`, or `check.sh` held `/run/lock/deployarr-lab.lock` for 60 seconds. `sudo lslocks -o PID,COMMAND,PATH` shows which process holds it. Wait for it, then run the command again. |
