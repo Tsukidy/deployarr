@@ -30,7 +30,9 @@ use deployarr_engine::{
 use serde_json::json;
 use uuid::Uuid;
 use windows::Win32::Globalization::GetOEMCP;
-use windows::Win32::System::Console::{GetConsoleOutputCP, SetConsoleOutputCP};
+use windows::Win32::System::Console::{
+    GetConsoleCP, GetConsoleOutputCP, SetConsoleCP, SetConsoleOutputCP,
+};
 
 /// The agent that `cargo test` built.
 const AGENT: &str = env!("CARGO_BIN_EXE_deployarr-agent");
@@ -389,18 +391,20 @@ const UTF8: u32 = 65001;
 /// console.
 static CONSOLE: Mutex<()> = Mutex::new(());
 
-/// Gives the test process's console the OEM code page while it lives, and
-/// then puts back the code page it had.
+/// Gives the test process's console the OEM code page while it lives, for
+/// input and output, and then puts back the code pages it had.
 ///
 /// The agent runs as a service, with no console, so Windows gives each
 /// step's process a new console, and a new console starts in the OEM code
 /// page. The test process shares its console with its steps, and a CI
 /// runner can set that console to UTF-8, so the tests set it the way a step
-/// under the service finds it. With no console, as when the test process
-/// runs as a service, each step gets a new console, and nothing changes.
+/// under the service finds it. `chcp` shows the input code page, so both
+/// change. With no console, as when the test process runs as a service,
+/// each step gets a new console, and nothing changes.
 struct OemConsole {
     _lock: MutexGuard<'static, ()>,
-    restore: Option<u32>,
+    /// The input and output code pages to put back.
+    restore: Option<(u32, u32)>,
 }
 
 impl OemConsole {
@@ -408,8 +412,13 @@ impl OemConsole {
         let lock = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: each call takes and returns plain numbers.
         let restore = unsafe {
-            let before = GetConsoleOutputCP();
-            (before != 0 && SetConsoleOutputCP(GetOEMCP()).is_ok()).then_some(before)
+            let before = (GetConsoleCP(), GetConsoleOutputCP());
+            let oem = GetOEMCP();
+            (before.0 != 0
+                && before.1 != 0
+                && SetConsoleCP(oem).is_ok()
+                && SetConsoleOutputCP(oem).is_ok())
+            .then_some(before)
         };
         Self {
             _lock: lock,
@@ -420,9 +429,12 @@ impl OemConsole {
 
 impl Drop for OemConsole {
     fn drop(&mut self) {
-        if let Some(code_page) = self.restore {
-            // SAFETY: the call takes a plain number.
-            let _ = unsafe { SetConsoleOutputCP(code_page) };
+        if let Some((input, output)) = self.restore {
+            // SAFETY: each call takes a plain number.
+            unsafe {
+                let _ = SetConsoleCP(input);
+                let _ = SetConsoleOutputCP(output);
+            }
         }
     }
 }
@@ -430,7 +442,7 @@ impl Drop for OemConsole {
 /// What a script read with `var get`.
 #[derive(Debug)]
 struct Read {
-    /// The console's output code page when the step started.
+    /// The console's code page when the step started.
     code_page: u32,
     /// What a plain capture read.
     plain: String,
@@ -499,12 +511,11 @@ fn a_powershell_script_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
             utf8: dir.read("utf8.txt"),
         };
         let decoded = dir.read("decoded.txt");
-        eprintln!("DIAG {value:?} {read:?} decoded={decoded:?}");
         if !read.as_documented(value) || read.plain != decoded {
             wrong.push((value, read, decoded));
         }
     }
-    panic!("DIAG wrong={wrong:#?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A `RunCommand` batch file that captures `var get Sample` twice with
@@ -556,10 +567,9 @@ fn a_cmd_for_loop_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
             plain: text("Plain"),
             utf8: text("Utf8"),
         };
-        eprintln!("DIAG {value:?} {read:?}");
         if !read.as_documented(value) {
             wrong.push((value, read));
         }
     }
-    panic!("DIAG wrong={wrong:#?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -28,6 +28,16 @@
   - The pipe accepts local connections only. It is created with `PIPE_REJECT_REMOTE_CLIENTS`, which rejects remote clients, and with `FILE_FLAG_FIRST_PIPE_INSTANCE` and one instance, so the call fails if another process already made a pipe with that name, and no other process can add an instance ([`CreateNamedPipeW` page](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew)). The client opens the pipe at the identification level, so the agent cannot act as the client.
   - The agent answers one request at a time, on its own thread, while the step's process runs. A second client waits until the first is done.
   - `var get <name>` prints the value and a line break. A name that is not set fails. A name that holds a list fails too, for the reason that a list cannot be substituted into text.
+  - `var get` writes the value as UTF-8 bytes when its output is a pipe or a file. When its output is a console, Rust's standard output writes the text through `WriteConsoleW`, so the console shows each character whatever its code page. UTF-8 holds every value. A code page holds only some characters, so a value written in one could lose characters.
+  - A script that captures the output of `var get` must decode it as UTF-8. Windows PowerShell 5.1 decodes a native command's output with `[Console]::OutputEncoding`, and `cmd.exe` `for /f` decodes it with the console's code page. Under the agent service, which has no console, each step's process gets a new console, and a new console starts in the OEM code page, such as 437 on an en-US Windows. So a plain capture garbles a value outside ASCII, and `é` reads back as `├⌐`. A PowerShell script sets the code page to UTF-8 around the capture and then puts it back, so other native commands that it runs still decode as before:
+
+    ```powershell
+    $saved = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    try { $value = deployarr-agent var get Name } finally { [Console]::OutputEncoding = $saved }
+    ```
+
+    A `cmd.exe` script runs `chcp 65001` before the `for /f` loop, and `chcp` with the old code page after it. Windows CI tests run both with the console in the OEM code page. Each reads `é`, `ß`, `Ω`, and `中` exactly this way, and garbled with a plain capture. [#739](https://github.com/Tsukidy/deployarr/issues/739) asks the owner whether `var get` should change so that a plain capture works.
   - `var set <name> <value>` sets a scalar value, with the step as its source. A name that starts with `_` fails, and the variable keeps its value. A secret variable stays secret.
   - A failed command prints the reason to standard error and exits with code 1. No reason holds a value.
 - A CI check, `cargo xtask agent-imports`, reads the module names in the agent's import table and delay-load import table. It fails if a name is missing from base WinPE's [list file](../research/winpe-10.1.26100.9457.md#the-list-file), from the full-OS [list file of Windows 10 build 10240](../research/windows-10-ltsb-2015-eval-10240.16384.md#the-list-file), or from the full-OS [list file of Windows Server 2016 build 14393](../research/windows-server-2016-eval-14393-refresh.md#the-list-file). The failure names each rejected module, the table it came from, and each list that lacks it.
