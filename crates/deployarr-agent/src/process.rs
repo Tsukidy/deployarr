@@ -217,7 +217,7 @@ pub fn run_powershell(
 /// Inside the quotes, a `"` becomes `\"`. A run of backslashes stays as it is
 /// unless a `"` or the closing quote follows it. Then each backslash is
 /// doubled.
-fn push_arg(command: &mut String, arg: &str) {
+pub(crate) fn push_arg(command: &mut String, arg: &str) {
     command.push('"');
     let mut backslashes = 0;
     for c in arg.chars() {

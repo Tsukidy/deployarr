@@ -48,6 +48,16 @@
 - The agent keeps the PC awake for the whole run with `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`, as MDT does.
 - HTTPS uses `rustls`. The agent trusts only the server CA certificate that is built into the boot image.
 - Logs use the CMTrace line format, so admins can read them with CMTrace. The final copy goes to `C:\Windows\Temp\Deployarr` and to the server.
+- In M1 the agent runs a task sequence from a local file in a running Windows, with no server and no reboots ([M1](../roadmap.md#m1-engine-and-agent-in-a-running-windows)):
+  - `deployarr-agent install <sequence file>` parses the file and plans it with `plan::plan`, with no expansions and no images. It creates the deployment ID, a random version 4 UUID, and writes the run's first state to the state file, which keeps the ID. The run starts with no variables. M2 takes the deployment ID from the server instead ([Owner input on #656](https://github.com/Tsukidy/deployarr/issues/656#issuecomment-7626161692)). The command refuses to replace a state file that is already there.
+  - The same command then installs and starts the `DeployarrAgent` service, whose command line is `deployarr-agent service <content folder>`. The service starts automatically and runs as LocalSystem. It restarts one minute after each failure. The service control manager counts a failure only when the service "terminates without reporting a status of SERVICE_STOPPED" ([`SERVICE_FAILURE_ACTIONSW`](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_failure_actionsw)), so a run that finishes or fails stops the service, and the service does not restart. The service accepts no stop request.
+  - `deployarr-agent run <content folder>` runs the same deployment in the console.
+  - A `ContentRef` names a file in the folder `content` beside the sequence file, by its path relative to that folder. The agent reads it through the `ContentSource` trait. M2 replaces the folder with the server's download behind the same trait ([Owner input on #656](https://github.com/Tsukidy/deployarr/issues/656#issuecomment-7611723364)). A `ContentRef` with a `..` part, a root, or a drive names no file in the folder. It fails its step as a missing file does, with `ERROR_FILE_NOT_FOUND` as an HRESULT, and the step's log line names the `ContentRef`.
+  - For a `RunPowerShell` step, the agent writes the script to `<system drive>\Deployarr\scripts\<node ID>.ps1`, passes that path to the process runner, and deletes the file after the step.
+  - The state file and the journal live in `<system drive>\Deployarr\state`. The CMTrace log is `deployarr-agent.log` in `<Windows folder>\Temp\Deployarr`, such as `C:\Windows\Temp\Deployarr`. The agent finds both folders from `GetSystemWindowsDirectoryW`.
+  - The single-run mutex is `Global\DeployarrAgent-<deployment ID>`. An agent that finds it already there stops with an error and runs no step.
+  - The agent runs `RunCommand` and `RunPowerShell` steps. Every other action, and a step with step files, fails its step with `ERROR_NOT_SUPPORTED` as an HRESULT. A step that asks for a reboot stops the run with its state saved.
+  - The deployment does not open a variable channel for its steps yet, so `deployarr-agent var get` and `var set` fail in them.
 
 ## Chassis and VM facts
 
