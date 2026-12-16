@@ -12,13 +12,13 @@
 use std::io;
 use std::path::PathBuf;
 
-use deployarr_core::action::{ExitCodes, RestartTarget, StepFiles};
+use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef, StepFiles};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Value;
 use deployarr_core::variable::SettableVarName;
 use deployarr_engine::{
-    ContentSource, ExecAction, ExecOutcome, Executor, Server, ServerError, ServerRequest, Severity,
-    StepVars,
+    ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server, ServerError,
+    ServerRequest, Severity, StepVars,
 };
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
@@ -111,6 +111,23 @@ impl Server for NoServer {
         Err(ServerError::Failed {
             code: NOT_SUPPORTED,
         })
+    }
+}
+
+/// The [`Secrets`] that the agent uses until the server can deliver a
+/// secret. It gives no secret, so an `AddProvisioningPackage` step fails
+/// before the engine writes anything.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoSecrets;
+
+impl Secrets for NoSecrets {
+    fn read(
+        &mut self,
+        _deployment: DeploymentId,
+        _node: NodeId,
+        _secret: &SecretRef,
+    ) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

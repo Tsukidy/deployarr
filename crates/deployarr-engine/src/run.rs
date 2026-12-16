@@ -1,5 +1,6 @@
 use std::fmt;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use deployarr_core::action::BuiltinAction;
 use deployarr_core::condition::Condition;
@@ -12,9 +13,10 @@ use deployarr_core::variable::VarName;
 
 use crate::event::{Event, EventSink, Severity, StepEnd, emit};
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
+use crate::folder::{FolderError, StepFolders};
 use crate::save::{JournalEntry, SaveError, append, save};
 use crate::server::{Server, ServerRequest};
-use crate::state::{InFlight, RunState, StepFailure, StepOutcome, StepResult};
+use crate::state::{DeploymentId, InFlight, RunState, StepFailure, StepOutcome, StepResult};
 use crate::storage::Storage;
 
 /// Why the run stopped.
@@ -74,19 +76,21 @@ impl std::error::Error for Failure {}
 /// or a new [`RunState`] when there is no state file. After a reboot, the
 /// caller loads the state again and calls `run`.
 ///
-/// The run sends each `ServerCall` step to `server`. It reports each step's
-/// start and end, and each log line, to `sink`, redacted with the redactor
-/// that the run's variables give.
+/// The run sends each `ServerCall` step to `server`. It puts each step's files
+/// and each provisioning package in a private folder of `folders`. It reports
+/// each step's start and end, and each log line, to `sink`, redacted with the
+/// redactor that the run's variables give.
 pub fn run(
     state: &mut RunState,
     executor: &mut dyn Executor,
     server: &mut dyn Server,
+    folders: &mut StepFolders<'_>,
     probe: &dyn Probe,
     storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
 ) -> Stop {
     loop {
-        if let Some(stop) = advance(state, executor, server, probe, storage, sink) {
+        if let Some(stop) = advance(state, executor, server, folders, probe, storage, sink) {
             return stop;
         }
     }
@@ -97,13 +101,21 @@ pub fn run(
 /// Returns `None` when the run goes on with the instruction that `state.pc`
 /// now names, and the reason when the run stops. At [`Program::end`] it
 /// returns [`Stop::Finished`] and changes nothing. It sends a `ServerCall`
-/// to `server` and reports events to `sink` as [`run`] does.
+/// to `server`, uses `folders`, and reports events to `sink` as [`run`] does.
+///
+/// Before a `RunCommand` or `RunPowerShell` step, it sets `_StepDir` to the
+/// step's private folder, before it substitutes the step's templates. After
+/// it saves `in_flight`, it writes the step's files or package into that
+/// folder, and after the executor returns, it deletes the folder. A step
+/// whose folder cannot be prepared or deleted fails.
 ///
 /// Before a step that the executor runs, and before a `ServerCall` sends
 /// anything, it sets `in_flight` and saves the state. After the instruction,
 /// it saves the state again, so a reboot always follows a save. When `in_flight` is already set, a crash or a power loss
 /// interrupted that step. A `RunCommand` or `RunPowerShell` step then fails
 /// unless its `rerun_if_interrupted` is set. Any other step runs again.
+/// Either way, the engine first deletes the folder that the interrupted step
+/// left behind.
 ///
 /// After [`Stop::SaveFailed`], the state in memory can be ahead of the state
 /// file. The caller stops, and the next start loads the state file.
@@ -113,6 +125,7 @@ pub fn advance(
     state: &mut RunState,
     executor: &mut dyn Executor,
     server: &mut dyn Server,
+    folders: &mut StepFolders<'_>,
     probe: &dyn Probe,
     storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
@@ -166,11 +179,19 @@ pub fn advance(
         } => {
             let node = *node;
             let on_error = *on_error;
-            let outcome = if state.in_flight.take().is_some() && !reruns(action) {
+            let interrupted = state.in_flight.take().is_some();
+            let leftover = if interrupted {
+                folders.remove(node)
+            } else {
+                Ok(())
+            };
+            let outcome = if let Err(error) = leftover {
+                Err(error.log(sink, &state.vars, node))
+            } else if interrupted && !reruns(action) {
                 Err(StepFailure::Interrupted)
             } else {
                 match holds(condition.as_ref(), &state.vars, probe) {
-                    Ok(true) => match start(node, action, &state.vars, probe, sink) {
+                    Ok(true) => match start(node, action, folders, &mut state.vars, probe, sink) {
                         Ok(Prepared::SetVariable { name, value }) => {
                             if let Err(error) = append(storage, &JournalEntry::StepStarted { node })
                             {
@@ -187,13 +208,11 @@ pub fn advance(
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
-                            let outcome = executor.execute(
-                                node,
-                                exec,
-                                &mut StepVars::new(&mut state.vars, node, sink),
-                            );
+                            let step = (state.deployment, node, action);
+                            let outcome =
+                                execute(step, exec, executor, folders, &mut state.vars, sink);
                             state.in_flight = None;
-                            Ok(outcome)
+                            outcome
                         }
                         Ok(Prepared::ServerCall {
                             values,
@@ -346,11 +365,13 @@ fn log_skipped(sink: &mut dyn EventSink, vars: &Vars, node: NodeId, what: &str) 
 }
 
 /// Reports the start of a step whose condition holds, with its templates
-/// before substitution, and then [`prepare`]s it.
+/// before substitution, sets `_StepDir` for a command, and then [`prepare`]s
+/// the step.
 fn start<'a>(
     node: NodeId,
     action: &'a BuiltinAction,
-    vars: &Vars,
+    folders: &StepFolders<'_>,
+    vars: &mut Vars,
     probe: &dyn Probe,
     sink: &mut dyn EventSink,
 ) -> Result<Prepared<'a>, StepFailure> {
@@ -365,7 +386,45 @@ fn start<'a>(
                 .collect(),
         },
     );
-    prepare(action, vars, probe)
+    let dir = folders.dir(node);
+    if matches!(
+        action,
+        BuiltinAction::RunCommand { .. } | BuiltinAction::RunPowerShell { .. }
+    ) {
+        let Some(text) = dir.to_str() else {
+            let line = "the path of the step's folder is not valid Unicode".to_owned();
+            return Err(FolderError::new(line).log(sink, vars, node));
+        };
+        vars.set_by_agent(step_dir_name(), text, Sensitivity::Plain);
+    }
+    prepare(action, vars, probe, &dir)
+}
+
+/// `_StepDir`, which names the folder of the step that runs.
+fn step_dir_name() -> VarName {
+    "_StepDir"
+        .parse()
+        .expect("`_StepDir` is a valid variable name")
+}
+
+/// Writes a step's files or package into its folder, hands the step to the
+/// executor, and deletes the folder, success or failure.
+fn execute(
+    (deployment, node, action): (DeploymentId, NodeId, &BuiltinAction),
+    exec: ExecAction<'_>,
+    executor: &mut dyn Executor,
+    folders: &mut StepFolders<'_>,
+    vars: &mut Vars,
+    sink: &mut dyn EventSink,
+) -> Result<ExecOutcome, StepFailure> {
+    let outcome = match folders.fill(deployment, node, action) {
+        Ok(()) => Ok(executor.execute(node, exec, &mut StepVars::new(vars, node, sink))),
+        Err(error) => Err(error.log(sink, vars, node)),
+    };
+    match folders.remove(node) {
+        Ok(()) => outcome,
+        Err(error) => Err(error.log(sink, vars, node)),
+    }
 }
 
 /// A step's templates, in the order the action declares them and the
@@ -403,6 +462,7 @@ fn prepare<'a>(
     action: &'a BuiltinAction,
     vars: &Vars,
     probe: &dyn Probe,
+    dir: &Path,
 ) -> Result<Prepared<'a>, StepFailure> {
     let substitute = |template: &Template| {
         template
@@ -496,8 +556,11 @@ fn prepare<'a>(
                 max_runtime_secs: limits.max_runtime_secs,
             });
         }
-        BuiltinAction::AddProvisioningPackage { package, limits } => {
-            ExecAction::AddProvisioningPackage { package, limits }
+        BuiltinAction::AddProvisioningPackage { limits, .. } => {
+            ExecAction::AddProvisioningPackage {
+                package: dir.join(StepFolders::PACKAGE),
+                limits,
+            }
         }
     };
     Ok(Prepared::Exec(exec))
