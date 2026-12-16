@@ -10,6 +10,7 @@ use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
+use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, EventSink, Severity, StepEnd, emit};
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
@@ -26,7 +27,8 @@ pub enum Stop {
     Finished,
     /// The deployment failed, because no enclosing group has
     /// `continue_on_error`. The program counter stays at the instruction that
-    /// failed, and the run is over.
+    /// failed, and the run is over. The state file records the failure in
+    /// [`RunState::failed`], so a run from it returns the same failure.
     Failed(Failure),
     /// A step asked for a reboot. The state already points at the instruction
     /// to run after it: the next one with `rerun` false, the same one with
@@ -40,13 +42,20 @@ pub enum Stop {
 }
 
 /// The group or step that failed the deployment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It holds no secret value and no text from the server. The state file holds
+/// it in [`RunState::failed`], written as an object with `node` and `cause`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Failure {
     pub node: NodeId,
     pub cause: FailureCause,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// It is written in serde's externally tagged form, such as
+/// `{"step": {"code": 5}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FailureCause {
     /// The group's condition failed to evaluate.
     Group(ConditionError),
@@ -74,7 +83,9 @@ impl std::error::Error for Failure {}
 ///
 /// To start a run, the caller passes the state that [`crate::load`] returns,
 /// or a new [`RunState`] when there is no state file. After a reboot, the
-/// caller loads the state again and calls `run`.
+/// caller loads the state again and calls `run`. A run from a state that
+/// records a failure returns [`Stop::Failed`] with that failure at once, as
+/// [`advance`] does.
 ///
 /// The run sends each `ServerCall` step to `server`. It puts each step's files
 /// and each provisioning package in a private folder of `folders`. It reports
@@ -100,7 +111,10 @@ pub fn run(
 ///
 /// Returns `None` when the run goes on with the instruction that `state.pc`
 /// now names, and the reason when the run stops. At [`Program::end`] it
-/// returns [`Stop::Finished`] and changes nothing. It sends a `ServerCall`
+/// returns [`Stop::Finished`] and changes nothing. When `state.failed` holds
+/// a failure, it returns [`Stop::Failed`] with it and does nothing else: it
+/// evaluates no condition, calls neither the executor nor the server,
+/// reports no event, and saves nothing. It sends a `ServerCall`
 /// to `server`, uses `folders`, and reports events to `sink` as [`run`] does.
 ///
 /// Before a `RunCommand` or `RunPowerShell` step, it sets `_StepDir` to the
@@ -130,6 +144,9 @@ pub fn advance(
     storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
 ) -> Option<Stop> {
+    if let Some(failure) = &state.failed {
+        return Some(Stop::Failed(failure.clone()));
+    }
     let Some(instr) = state.program.instrs().get(state.pc.0) else {
         return Some(Stop::Finished);
     };
@@ -301,6 +318,11 @@ pub fn advance(
             }
         }
     };
+    // The deployment is over, so the same save that leaves `pc` at the group
+    // or step that failed records the failure.
+    if let Some(Stop::Failed(failure)) = &stop {
+        state.failed = Some(failure.clone());
+    }
     finish(state, storage, recorded, stop)
 }
 

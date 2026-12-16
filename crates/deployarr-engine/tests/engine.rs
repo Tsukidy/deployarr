@@ -460,6 +460,13 @@ fn conditions_and_on_error_decide_which_steps_run() {
         assert_eq!(called(&executor), expected, "{}", case.name);
         assert_eq!(state.last, case.last, "{}", case.name);
         assert_eq!(state.in_flight, None, "{}", case.name);
+        // Only a failure that fails the deployment is recorded. One that a
+        // group's `continue_on_error` absorbs is not.
+        let recorded = match &stop {
+            Stop::Failed(failure) => Some(failure.clone()),
+            _ => None,
+        };
+        assert_eq!(state.failed, recorded, "{}", case.name);
         if stop == Stop::Finished {
             assert_eq!(state.pc, state.program.end(), "{}", case.name);
         }
@@ -530,6 +537,103 @@ fn a_failed_step_resumes_after_the_nearest_group_with_continue_on_error() {
     // The program counter stays at the step that failed. Instructions 0 to 2
     // enter the root and groups 2 and 3.
     assert_eq!(state.pc, Pc(3));
+}
+
+/// Runs `program` until the deployment fails, with `first` as the probe, and
+/// checks that the state file records the failure. Then it starts again from
+/// the state file with `second` as the probe, and checks that the run returns
+/// the same failure and does nothing else. Returns the failure and the
+/// executor, which both runs share.
+fn fail_then_resume(
+    program: &Program,
+    executor: &mut FakeExecutor,
+    first: &FakeProbe,
+    second: &FakeProbe,
+) -> Failure {
+    let mut storage = FakeStorage::new();
+    let mut state = start(program.clone());
+    let stop = deployarr_engine::run(
+        &mut state,
+        executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        first,
+        &mut storage,
+        &mut Vec::new(),
+    );
+    let Stop::Failed(failure) = stop else {
+        panic!("the deployment did not fail: {stop:?}");
+    };
+    assert_eq!(state.failed.as_ref(), Some(&failure));
+
+    let mut storage = storage.restart();
+    let mut resumed = resume(&mut storage, program);
+    assert_eq!(resumed, state, "the saved failure loads back equal");
+    let before = storage.clone();
+    let calls = executor.calls().to_vec();
+    let mut server = FakeServer::new();
+    let mut events = Vec::new();
+    let stop = deployarr_engine::run(
+        &mut resumed,
+        executor,
+        &mut server,
+        no_files!(),
+        second,
+        &mut storage,
+        &mut events,
+    );
+    assert_eq!(stop, Stop::Failed(failure.clone()));
+    assert_eq!(resumed, state, "the run changes nothing in the state");
+    assert_eq!(storage, before, "the run writes no state and no journal");
+    assert_eq!(executor.calls(), calls, "the executor sees no step");
+    assert_eq!(server.received(), [], "the server gets no call");
+    assert_eq!(events, Vec::<Event>::new(), "the sink gets no event");
+    failure
+}
+
+/// A run from a state whose step failed the deployment returns the same
+/// failure, and does not run the step again.
+#[test]
+fn a_run_from_a_failed_step_returns_the_failure_and_runs_nothing() {
+    let program = program(vec![command(2), command(3)]);
+    let mut executor = FakeExecutor::new();
+    executor.script(id(2), Script::outcome(ExecOutcome::Failed { code: 1 }));
+    let probe = FakeProbe::new();
+    let failure = fail_then_resume(&program, &mut executor, &probe, &probe);
+    assert_eq!(
+        failure,
+        Failure {
+            node: id(2),
+            cause: FailureCause::Step(StepFailure::Code(1)),
+        }
+    );
+    assert_eq!(called(&executor), vec![id(2)]);
+}
+
+/// A run from a state whose group condition failed to evaluate returns the
+/// same failure, and does not evaluate the condition again, even when the
+/// probe now answers.
+#[test]
+fn a_run_from_a_failed_group_condition_returns_the_failure_and_evaluates_nothing() {
+    let program = program(vec![
+        command(2),
+        when(group(3, vec![command(4)]), 3),
+        command(5),
+    ]);
+    let mut executor = FakeExecutor::new();
+    let mut first = FakeProbe::new();
+    first.file(&path(3), Err(ProbeError::new(ACCESS_DENIED)));
+    let mut second = FakeProbe::new();
+    second.file(&path(3), Ok(true));
+    let failure = fail_then_resume(&program, &mut executor, &first, &second);
+    assert_eq!(
+        failure,
+        Failure {
+            node: id(3),
+            cause: FailureCause::Group(probe_error()),
+        }
+    );
+    assert_eq!(called(&executor), vec![id(2)]);
 }
 
 #[test]
