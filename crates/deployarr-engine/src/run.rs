@@ -248,6 +248,10 @@ pub fn advance(
                     },
                     Ok(false) => {
                         log_skipped(sink, &state.vars, node, "Step");
+                        // A step that a reboot or a crash left with progress
+                        // has no result to record, but its progress must not
+                        // reach the next step.
+                        state.progress = None;
                         state.pc = next;
                         return finish(state, storage, None, None);
                     }

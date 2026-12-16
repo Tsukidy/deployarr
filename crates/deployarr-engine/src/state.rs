@@ -50,7 +50,7 @@ pub struct RunState {
     pub last: Option<StepResult>,
     /// An action's own progress across its reruns. The engine keeps it across
     /// a `Reboot { rerun: true }` and clears it when it records a step's final
-    /// result.
+    /// result or skips a step.
     pub progress: Option<StepProgress>,
 }
 

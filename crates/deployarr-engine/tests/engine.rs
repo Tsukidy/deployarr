@@ -1507,6 +1507,114 @@ fn an_interrupted_step_keeps_its_progress_until_its_result() {
     assert_eq!(state.progress, None);
 }
 
+/// Step 2, then `step_3` with a condition that asks whether `C:\node-3`
+/// exists, then step 4. Step 3 is instruction 2.
+fn skip_program(step_3: Json) -> Program {
+    program(vec![command(2), when(step_3, 3), command(4)])
+}
+
+/// Runs one instruction with a fresh server, no step files, and no events
+/// that the test reads.
+fn advance_one(
+    state: &mut RunState,
+    executor: &mut FakeExecutor,
+    probe: &FakeProbe,
+    storage: &mut FakeStorage,
+) -> Option<Stop> {
+    advance(
+        state,
+        executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        probe,
+        storage,
+        &mut Vec::new(),
+    )
+}
+
+#[test]
+fn a_step_skipped_after_a_reboot_that_reruns_it_clears_its_progress() {
+    let mut executor = FakeExecutor::new();
+    executor.script(id(3), Script::outcome(ExecOutcome::Reboot { rerun: true }));
+    let mut holds = FakeProbe::new();
+    holds.file(&path(3), Ok(true));
+    let mut storage = FakeStorage::new();
+    let mut state = start(skip_program(command(3)));
+    // The root, then step 2.
+    for _ in 0..2 {
+        assert_eq!(
+            advance_one(&mut state, &mut executor, &holds, &mut storage),
+            None
+        );
+    }
+    state.progress = Some(StepProgress(vec![9]));
+    assert_eq!(
+        advance_one(&mut state, &mut executor, &holds, &mut storage),
+        Some(Stop::Reboot { rerun: true })
+    );
+    let mut state = load(&mut storage).unwrap().expect("a saved state");
+    assert_eq!(state.pc, Pc(2));
+    assert_eq!(state.progress, Some(StepProgress(vec![9])));
+
+    // After the reboot, step 3's condition is false, so the run skips it.
+    let fails = FakeProbe::new();
+    assert_eq!(
+        advance_one(&mut state, &mut executor, &fails, &mut storage),
+        None
+    );
+    let saved = load(&mut storage).unwrap().expect("a saved state");
+    assert_eq!(saved, state);
+    assert_eq!(saved.pc, Pc(3));
+    assert_eq!(saved.progress, None);
+    assert_eq!(saved.last, succeeded(2));
+    assert_eq!(called(&executor), vec![id(2), id(3)]);
+}
+
+#[test]
+fn a_step_skipped_after_a_crash_clears_its_progress() {
+    // A typed action runs again after a crash, so the engine checks its
+    // condition again.
+    let restart = step(3, json!({ "restart": { "into": "installed_os" } }));
+    let mut executor = FakeExecutor::new();
+    let mut holds = FakeProbe::new();
+    holds.file(&path(3), Ok(true));
+    let mut storage = FakeStorage::new();
+    let mut state = start(skip_program(restart));
+    // The root, then step 2.
+    for _ in 0..2 {
+        assert_eq!(
+            advance_one(&mut state, &mut executor, &holds, &mut storage),
+            None
+        );
+    }
+    state.progress = Some(StepProgress(vec![9]));
+    // Step 3 saves `in_flight` with 3 writes, and the storage stops at the
+    // journal's record of its start.
+    storage.stop_after(3);
+    let stop = advance_one(&mut state, &mut executor, &holds, &mut storage);
+    assert!(matches!(stop, Some(Stop::SaveFailed(_))), "{stop:?}");
+
+    let mut storage = storage.restart();
+    let mut state = load(&mut storage).unwrap().expect("a saved state");
+    assert_eq!(state.pc, Pc(2));
+    assert_eq!(state.in_flight, Some(InFlight { node: id(3) }));
+    assert_eq!(state.progress, Some(StepProgress(vec![9])));
+
+    // After the crash, step 3's condition is false, so the run skips it.
+    let fails = FakeProbe::new();
+    assert_eq!(
+        advance_one(&mut state, &mut executor, &fails, &mut storage),
+        None
+    );
+    let saved = load(&mut storage).unwrap().expect("a saved state");
+    assert_eq!(saved, state);
+    assert_eq!(saved.pc, Pc(3));
+    assert_eq!(saved.in_flight, None);
+    assert_eq!(saved.progress, None);
+    assert_eq!(saved.last, succeeded(2));
+    assert_eq!(called(&executor), vec![id(2)]);
+}
+
 #[test]
 fn a_state_whose_in_flight_step_is_not_at_its_pc_fails_to_load() {
     let mut state = start(program(vec![command(2), command(3)]));
