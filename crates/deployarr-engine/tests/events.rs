@@ -243,6 +243,8 @@ fn no_event_and_no_log_line_holds_a_secret() {
             id(2),
             Script {
                 set: vec![(name("Pw"), Value::from(first), Sensitivity::Secret)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Succeeded,
             },
         )
@@ -256,6 +258,8 @@ fn no_event_and_no_log_line_holds_a_secret() {
             Script {
                 // A later write keeps the variable secret.
                 set: vec![(name("Pw"), Value::from(second), Sensitivity::Plain)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Succeeded,
             },
         )
@@ -268,6 +272,8 @@ fn no_event_and_no_log_line_holds_a_secret() {
             id(5),
             Script {
                 set: vec![(name("Key"), Value::from(third), Sensitivity::Secret)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Failed { code: 5 },
             },
         )

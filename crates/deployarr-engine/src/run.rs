@@ -16,7 +16,7 @@ use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::folder::{FolderError, StepFolders};
 use crate::save::{JournalEntry, SaveError, append, save};
 use crate::server::{Server, ServerRequest};
-use crate::state::{DeploymentId, InFlight, RunState, StepFailure, StepOutcome, StepResult};
+use crate::state::{InFlight, RunState, StepFailure, StepOutcome, StepResult};
 use crate::storage::Storage;
 
 /// Why the run stopped.
@@ -110,8 +110,11 @@ pub fn run(
 /// whose folder cannot be prepared or deleted fails.
 ///
 /// Before a step that the executor runs, and before a `ServerCall` sends
-/// anything, it sets `in_flight` and saves the state. After the instruction,
-/// it saves the state again, so a reboot always follows a save. When `in_flight` is already set, a crash or a power loss
+/// anything, it sets `in_flight` and saves the state. A step that the
+/// executor runs can save the state again through its [`StepVars`]. When
+/// that save fails, the run stops with [`Stop::SaveFailed`] after the step
+/// returns, and records no result for it. After the instruction, it saves
+/// the state again, so a reboot always follows a save. When `in_flight` is already set, a crash or a power loss
 /// interrupted that step. A `RunCommand` or `RunPowerShell` step then fails
 /// unless its `rerun_if_interrupted` is set. Any other step runs again.
 /// Either way, the engine first deletes the folder that the interrupted step
@@ -179,6 +182,9 @@ pub fn advance(
         } => {
             let node = *node;
             let on_error = *on_error;
+            // The step's handle borrows the whole run state, so the action
+            // cannot borrow the program in it.
+            let action = &action.clone();
             let interrupted = state.in_flight.take().is_some();
             let leftover = if interrupted {
                 folders.remove(node)
@@ -208,9 +214,15 @@ pub fn advance(
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
-                            let step = (state.deployment, node, action);
-                            let outcome =
-                                execute(step, exec, executor, folders, &mut state.vars, sink);
+                            let step = (node, action);
+                            let outcome = match execute(
+                                step, exec, executor, folders, state, storage, sink,
+                            ) {
+                                Ok(outcome) => outcome,
+                                // The step saved through its handle, and the
+                                // save failed, so it has no result.
+                                Err(error) => return Some(Stop::SaveFailed(error)),
+                            };
                             state.in_flight = None;
                             outcome
                         }
@@ -409,22 +421,35 @@ fn step_dir_name() -> VarName {
 
 /// Writes a step's files or package into its folder, hands the step to the
 /// executor, and deletes the folder, success or failure.
+///
+/// # Errors
+///
+/// The first save that the step made through its handle and that failed.
+/// The step then has no result.
 fn execute(
-    (deployment, node, action): (DeploymentId, NodeId, &BuiltinAction),
+    (node, action): (NodeId, &BuiltinAction),
     exec: ExecAction<'_>,
     executor: &mut dyn Executor,
     folders: &mut StepFolders<'_>,
-    vars: &mut Vars,
+    state: &mut RunState,
+    storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
-) -> Result<ExecOutcome, StepFailure> {
-    let outcome = match folders.fill(deployment, node, action) {
-        Ok(()) => Ok(executor.execute(node, exec, &mut StepVars::new(vars, node, sink))),
-        Err(error) => Err(error.log(sink, vars, node)),
+) -> Result<Result<ExecOutcome, StepFailure>, SaveError> {
+    let mut save_failed = None;
+    let outcome = match folders.fill(state.deployment, node, action) {
+        Ok(()) => {
+            let mut vars = StepVars::new(state, storage, node, sink);
+            let outcome = executor.execute(node, exec, &mut vars);
+            save_failed = vars.save_failed();
+            Ok(outcome)
+        }
+        Err(error) => Err(error.log(sink, &state.vars, node)),
     };
-    match folders.remove(node) {
+    let outcome = match folders.remove(node) {
         Ok(()) => outcome,
-        Err(error) => Err(error.log(sink, vars, node)),
-    }
+        Err(error) => Err(error.log(sink, &state.vars, node)),
+    };
+    save_failed.map_or(Ok(outcome), Err)
 }
 
 /// A step's templates, in the order the action declares them and the

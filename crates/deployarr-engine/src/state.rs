@@ -48,7 +48,8 @@ pub struct RunState {
     /// `_SMSTSLastActionSucceeded`. A skipped step and a group whose condition
     /// fails to evaluate leave it unchanged.
     pub last: Option<StepResult>,
-    /// An action's own progress across its reruns. The engine keeps it across
+    /// An action's own progress across its reruns. The step reads, sets, and
+    /// saves it through its [`crate::StepVars`]. The engine keeps it across
     /// a `Reboot { rerun: true }` and clears it when it records a step's final
     /// result.
     pub progress: Option<StepProgress>,

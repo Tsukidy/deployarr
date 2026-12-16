@@ -619,6 +619,8 @@ fn the_executor_gets_substituted_templates_and_sets_variables_as_the_step() {
                     Sensitivity::Plain,
                 ),
             ],
+            progress: None,
+            save: false,
             outcome: ExecOutcome::Succeeded,
         },
     );
@@ -780,6 +782,8 @@ fn twenty_steps() -> (Program, FakeExecutor, FakeServer, FakeProbe, FakeContent)
             id(3),
             Script {
                 set: vec![(name("Result"), Value::from("ok"), Sensitivity::Plain)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Succeeded,
             },
         )
@@ -1252,6 +1256,8 @@ fn a_server_call_that_names_a_secret_fails_its_step_and_sends_nothing() {
                 ),
                 (name("Token"), Value::from(secret), Sensitivity::Secret),
             ],
+            progress: None,
+            save: false,
             outcome: ExecOutcome::Succeeded,
         },
     );
@@ -1504,6 +1510,170 @@ fn an_interrupted_step_keeps_its_progress_until_its_result() {
         &mut Vec::new(),
     );
     assert_eq!(stop, Stop::Finished);
+    assert_eq!(state.progress, None);
+}
+
+/// A typed action as node 2, followed by step 3, that starts with progress
+/// 1.
+fn progress_program() -> (Program, RunState) {
+    let program = program(vec![
+        step(2, json!({ "restart": { "into": "installed_os" } })),
+        command(3),
+    ]);
+    let mut state = start(program.clone());
+    state.progress = Some(StepProgress(vec![1]));
+    (program, state)
+}
+
+/// The writes before step 2's own save: the root's save, and the save of
+/// `in_flight` and its journal record.
+const STEP_2_OWN_SAVE: usize = STEP_2_RESULT_SAVE;
+
+#[test]
+fn a_step_saves_its_progress_with_in_flight_set() {
+    let (program, mut state) = progress_program();
+    let mut executor = FakeExecutor::new();
+    executor.script(
+        id(2),
+        Script::outcome(ExecOutcome::Succeeded).saving(StepProgress(vec![2])),
+    );
+    let mut storage = FakeStorage::new();
+    // The step's own save is 3 writes. The crash comes at the next write,
+    // the engine's save of the step's result.
+    storage.stop_after(STEP_2_OWN_SAVE + 3);
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut Vec::new(),
+    );
+    let Stop::SaveFailed(error) = stop else {
+        panic!("the run did not stop: {stop:?}");
+    };
+    assert_eq!(error.write, SaveWrite::Temp);
+    let call = &executor.calls()[0];
+    assert_eq!(call.progress, Some(StepProgress(vec![1])));
+    assert_eq!(call.save, Some(Ok(())));
+
+    let mut storage = storage.restart();
+    let mut state = resume(&mut storage, &program);
+    assert_eq!(state.in_flight, Some(InFlight { node: id(2) }));
+    assert_eq!(state.progress, Some(StepProgress(vec![2])));
+    assert_eq!(state.last, None);
+
+    // The typed action runs again and reads the progress it saved.
+    let mut executor = FakeExecutor::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut Vec::new(),
+    );
+    assert_eq!(stop, Stop::Finished);
+    assert_eq!(called(&executor), vec![id(2), id(3)]);
+    assert_eq!(executor.calls()[0].progress, Some(StepProgress(vec![2])));
+    assert_eq!(state.progress, None);
+    assert_eq!(state.last, succeeded(3));
+}
+
+#[test]
+fn a_failed_save_through_the_handle_stops_the_run_with_no_result() {
+    let (program, mut state) = progress_program();
+    let mut executor = FakeExecutor::new();
+    executor.script(
+        id(2),
+        Script::outcome(ExecOutcome::Succeeded).saving(StepProgress(vec![2])),
+    );
+    let mut storage = FakeStorage::new();
+    // The step's own save stops at its first write.
+    storage.stop_after(STEP_2_OWN_SAVE);
+    let mut events = Vec::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut events,
+    );
+    let Stop::SaveFailed(error) = stop else {
+        panic!("the run did not stop: {stop:?}");
+    };
+    assert_eq!(error.write, SaveWrite::Temp);
+    // The step got the error, and the run stopped with it before step 3,
+    // although the step returned success.
+    assert_eq!(executor.calls()[0].save, Some(Err(error)));
+    assert_eq!(called(&executor), vec![id(2)]);
+    assert_eq!(state.last, None);
+    assert_eq!(state.in_flight, Some(InFlight { node: id(2) }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::StepEnd { .. })),
+        "{events:?}"
+    );
+
+    let mut storage = storage.restart();
+    assert!(
+        !read_journal(&mut storage)
+            .unwrap()
+            .iter()
+            .any(|entry| matches!(entry, JournalEntry::StepResult(_))),
+        "the journal holds no step result"
+    );
+    let state = resume(&mut storage, &program);
+    assert_eq!(state.in_flight, Some(InFlight { node: id(2) }));
+    assert_eq!(state.progress, Some(StepProgress(vec![1])));
+    assert_eq!(state.last, None);
+}
+
+#[test]
+fn progress_set_before_a_rerun_reboot_reaches_the_rerun() {
+    let (program, mut state) = progress_program();
+    let mut executor = FakeExecutor::new();
+    executor.script(
+        id(2),
+        Script {
+            progress: Some(StepProgress(vec![5])),
+            ..Script::outcome(ExecOutcome::Reboot { rerun: true })
+        },
+    );
+    let mut storage = FakeStorage::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut Vec::new(),
+    );
+    assert_eq!(stop, Stop::Reboot { rerun: true });
+    assert_eq!(executor.calls()[0].save, None);
+
+    // The engine's save after the step wrote the progress that the step set.
+    let mut state = resume(&mut storage, &program);
+    assert_eq!(state.in_flight, None);
+    assert_eq!(state.progress, Some(StepProgress(vec![5])));
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut Vec::new(),
+    );
+    assert_eq!(stop, Stop::Finished);
+    assert_eq!(called(&executor), vec![id(2), id(2), id(3)]);
+    assert_eq!(executor.calls()[1].progress, Some(StepProgress(vec![5])));
     assert_eq!(state.progress, None);
 }
 
