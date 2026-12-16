@@ -5,16 +5,18 @@ use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::sequence::AuthoredSequence;
+use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Vars;
-use deployarr_engine::fake::{FakeProbe, FakeStorage};
+use deployarr_engine::fake::{FakeProbe, FakeServer, FakeStorage};
 use deployarr_engine::{
-    DeploymentId, Event, RunState, Severity, StepFailure, StepOutcome, StepResult, Stop, run,
+    DeploymentId, Event, RunState, Server, ServerError, ServerRequest, Severity, StepFailure,
+    StepOutcome, StepResult, Stop, run,
 };
 use serde_json::Value as Json;
 use uuid::Uuid;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
-use super::WindowsExecutor;
+use super::{NOT_SUPPORTED, NoServer, WindowsExecutor};
 use crate::content::ContentFolder;
 use crate::testing::{TestDir, id, powershell, sequence, set_variable};
 
@@ -48,6 +50,7 @@ fn run_steps(dir: &TestDir, children: Vec<Json>) -> (Stop, RunState, Vec<Event>)
     let stop = run(
         &mut state,
         &mut executor,
+        &mut FakeServer::new(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut events,
@@ -169,4 +172,20 @@ fn a_content_ref_with_dot_dot_or_an_absolute_path_fails_the_same_way() {
         );
         assert!(!marker.exists(), "{script} ran");
     }
+}
+
+#[test]
+fn no_server_fails_every_server_call_with_not_supported() {
+    let request = ServerRequest {
+        deployment: DeploymentId(Uuid::nil()),
+        node: NodeId(Uuid::nil()),
+        values: Vec::new(),
+        max_runtime_secs: None,
+    };
+    assert_eq!(
+        NoServer.call(&request),
+        Err(ServerError::Failed {
+            code: NOT_SUPPORTED
+        })
+    );
 }

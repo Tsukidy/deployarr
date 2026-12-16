@@ -37,7 +37,7 @@ use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION
 use windows::core::HSTRING;
 
 use crate::content::ContentFolder;
-use crate::executor::WindowsExecutor;
+use crate::executor::{NoServer, WindowsExecutor};
 use crate::probe::WindowsProbe;
 
 #[cfg(test)]
@@ -315,7 +315,14 @@ fn run_with_log(content: &Path, paths: &Paths, log: &mut Log) -> Result<Deployme
         );
     }
     let mut executor = WindowsExecutor::new(ContentFolder::new(content), &paths.scripts);
-    let stop = deployarr_engine::run(&mut state, &mut executor, &WindowsProbe, &mut storage, log);
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut NoServer,
+        &WindowsProbe,
+        &mut storage,
+        log,
+    );
     let reason = match stop {
         Stop::Finished => return Ok(deployment),
         Stop::Failed(failure) => format!("the deployment failed: {failure}"),

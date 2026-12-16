@@ -1,17 +1,19 @@
 use std::fmt;
+use std::num::NonZeroU32;
 
 use deployarr_core::action::BuiltinAction;
 use deployarr_core::condition::Condition;
 use deployarr_core::evaluate::{ConditionError, Probe, evaluate};
 use deployarr_core::program::{Instr, OnError, Pc};
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::{Sensitivity, SetSource, Vars};
+use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
 
 use crate::event::{Event, EventSink, Severity, StepEnd, emit};
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::save::{JournalEntry, SaveError, append, save};
+use crate::server::{Server, ServerRequest};
 use crate::state::{InFlight, RunState, StepFailure, StepOutcome, StepResult};
 use crate::storage::Storage;
 
@@ -72,17 +74,19 @@ impl std::error::Error for Failure {}
 /// or a new [`RunState`] when there is no state file. After a reboot, the
 /// caller loads the state again and calls `run`.
 ///
-/// The run reports each step's start and end, and each log line, to `sink`,
-/// redacted with the redactor that the run's variables give.
+/// The run sends each `ServerCall` step to `server`. It reports each step's
+/// start and end, and each log line, to `sink`, redacted with the redactor
+/// that the run's variables give.
 pub fn run(
     state: &mut RunState,
     executor: &mut dyn Executor,
+    server: &mut dyn Server,
     probe: &dyn Probe,
     storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
 ) -> Stop {
     loop {
-        if let Some(stop) = advance(state, executor, probe, storage, sink) {
+        if let Some(stop) = advance(state, executor, server, probe, storage, sink) {
             return stop;
         }
     }
@@ -92,12 +96,12 @@ pub fn run(
 ///
 /// Returns `None` when the run goes on with the instruction that `state.pc`
 /// now names, and the reason when the run stops. At [`Program::end`] it
-/// returns [`Stop::Finished`] and changes nothing. It reports events to
-/// `sink` as [`run`] does.
+/// returns [`Stop::Finished`] and changes nothing. It sends a `ServerCall`
+/// to `server` and reports events to `sink` as [`run`] does.
 ///
-/// Before a step that the executor runs, it sets `in_flight` and saves the
-/// state. After the instruction, it saves the state again, so a reboot always
-/// follows a save. When `in_flight` is already set, a crash or a power loss
+/// Before a step that the executor runs, and before a `ServerCall` sends
+/// anything, it sets `in_flight` and saves the state. After the instruction,
+/// it saves the state again, so a reboot always follows a save. When `in_flight` is already set, a crash or a power loss
 /// interrupted that step. A `RunCommand` or `RunPowerShell` step then fails
 /// unless its `rerun_if_interrupted` is set. Any other step runs again.
 ///
@@ -108,6 +112,7 @@ pub fn run(
 pub fn advance(
     state: &mut RunState,
     executor: &mut dyn Executor,
+    server: &mut dyn Server,
     probe: &dyn Probe,
     storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
@@ -179,9 +184,7 @@ pub fn advance(
                         }
                         Ok(Prepared::Exec(exec)) => {
                             state.in_flight = Some(InFlight { node });
-                            if let Err(error) = save(storage, state)
-                                .and_then(|()| append(storage, &JournalEntry::StepStarted { node }))
-                            {
+                            if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
                             let outcome = executor.execute(
@@ -191,6 +194,36 @@ pub fn advance(
                             );
                             state.in_flight = None;
                             Ok(outcome)
+                        }
+                        Ok(Prepared::ServerCall {
+                            values,
+                            max_runtime_secs,
+                        }) => {
+                            state.in_flight = Some(InFlight { node });
+                            if let Err(error) = begin(state, storage, node) {
+                                return Some(Stop::SaveFailed(error));
+                            }
+                            let answer = server.call(&ServerRequest {
+                                deployment: state.deployment,
+                                node,
+                                values,
+                                max_runtime_secs,
+                            });
+                            state.in_flight = None;
+                            answer.map_err(StepFailure::Server).map(|assigned| {
+                                for (name, value) in assigned {
+                                    state
+                                        .vars
+                                        .set(
+                                            name.into(),
+                                            value,
+                                            Sensitivity::Plain,
+                                            SetSource::Step(node),
+                                        )
+                                        .expect("a `SettableVarName` never starts with `_`");
+                                }
+                                ExecOutcome::Succeeded
+                            })
                         }
                         Err(failure) => Err(failure),
                     },
@@ -250,6 +283,12 @@ pub fn advance(
         }
     };
     finish(state, storage, recorded, stop)
+}
+
+/// Saves the state before a step that reaches outside the engine, with
+/// `in_flight` set, and journals the step's start.
+fn begin(state: &RunState, storage: &mut dyn Storage, node: NodeId) -> Result<(), SaveError> {
+    save(storage, state).and_then(|()| append(storage, &JournalEntry::StepStarted { node }))
 }
 
 /// Saves the state after an instruction, and journals the step result it
@@ -350,9 +389,16 @@ enum Prepared<'a> {
     SetVariable { name: VarName, value: String },
     /// The executor runs it.
     Exec(ExecAction<'a>),
+    /// The engine sends it to the server.
+    ServerCall {
+        values: Vec<(VarName, Option<Value>)>,
+        max_runtime_secs: Option<NonZeroU32>,
+    },
 }
 
-/// Substitutes a step's templates.
+/// Substitutes a step's templates, or reads the values that a `ServerCall`
+/// sends. A `ServerCall` that names a variable marked secret fails here, so
+/// nothing reaches the server.
 fn prepare<'a>(
     action: &'a BuiltinAction,
     vars: &Vars,
@@ -435,7 +481,21 @@ fn prepare<'a>(
         BuiltinAction::ActivateWindows { online } => {
             ExecAction::ActivateWindows { online: *online }
         }
-        BuiltinAction::ServerCall { send, limits } => ExecAction::ServerCall { send, limits },
+        BuiltinAction::ServerCall { send, limits } => {
+            let values = send
+                .iter()
+                .map(|name| match vars.get(name) {
+                    Some(var) if var.is_secret() => {
+                        Err(StepFailure::SecretSend { name: name.clone() })
+                    }
+                    var => Ok((name.clone(), var.map(|var| var.value().clone()))),
+                })
+                .collect::<Result<_, _>>()?;
+            return Ok(Prepared::ServerCall {
+                values,
+                max_runtime_secs: limits.max_runtime_secs,
+            });
+        }
         BuiltinAction::AddProvisioningPackage { package, limits } => {
             ExecAction::AddProvisioningPackage { package, limits }
         }

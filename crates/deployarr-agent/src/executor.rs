@@ -13,7 +13,12 @@ use std::path::PathBuf;
 
 use deployarr_core::action::{ExitCodes, StepFiles};
 use deployarr_core::sequence::NodeId;
-use deployarr_engine::{ContentSource, ExecAction, ExecOutcome, Executor, Severity, StepVars};
+use deployarr_core::store::Value;
+use deployarr_core::variable::SettableVarName;
+use deployarr_engine::{
+    ContentSource, ExecAction, ExecOutcome, Executor, Server, ServerError, ServerRequest, Severity,
+    StepVars,
+};
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
 
@@ -85,6 +90,22 @@ impl<C: ContentSource> WindowsExecutor<C> {
             );
         }
         finish(result, action.exit, vars)
+    }
+}
+
+/// The [`Server`] that the agent uses until it can reach the server. It fails
+/// every `ServerCall` step with [`NOT_SUPPORTED`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoServer;
+
+impl Server for NoServer {
+    fn call(
+        &mut self,
+        _request: &ServerRequest,
+    ) -> Result<Vec<(SettableVarName, Value)>, ServerError> {
+        Err(ServerError::Failed {
+            code: NOT_SUPPORTED,
+        })
     }
 }
 
