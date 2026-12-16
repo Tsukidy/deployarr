@@ -8,12 +8,14 @@ use deployarr_core::condition::{FileVersion, MsiProduct};
 use deployarr_core::evaluate::{Probe, ProbeError, RegKey, RegValue, WmiError};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, Value};
-use deployarr_core::variable::VarName;
+use deployarr_core::variable::{SettableVarName, VarName};
 use time::OffsetDateTime;
 
 use crate::content::ContentSource;
 use crate::event::Severity;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
+use crate::server::{Server, ServerError, ServerRequest};
+use crate::state::DeploymentId;
 use crate::storage::Storage;
 
 /// The HRESULT of a missing file, which [`FakeProbe::modified`] returns.
@@ -123,6 +125,68 @@ impl Executor for FakeExecutor {
             vars.log(*severity, text.as_str());
         }
         script.outcome
+    }
+}
+
+/// What [`FakeServer`] answers to a call.
+pub type Answer = Result<Vec<(SettableVarName, Value)>, ServerError>;
+
+/// A [`Server`] scripted per node, which stores the first result for each
+/// deployment and node and replays it, as the real server will.
+///
+/// The first call for a deployment and node takes the next [`Answer`] queued
+/// for the node. A node with no answer left gets an empty answer. When the
+/// answer is a result, the server stores it, and every later call for that
+/// deployment and node gets it again and takes no new answer. An error is not
+/// stored, because the call took no effect, so the next call takes the next
+/// answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeServer {
+    answers: BTreeMap<NodeId, VecDeque<Answer>>,
+    stored: BTreeMap<(DeploymentId, NodeId), Vec<(SettableVarName, Value)>>,
+    received: Vec<ServerRequest>,
+    effective: Vec<ServerRequest>,
+}
+
+impl FakeServer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues `answer` for the next call for `node` that takes a new answer.
+    pub fn answer(&mut self, node: NodeId, answer: Answer) -> &mut Self {
+        self.answers.entry(node).or_default().push_back(answer);
+        self
+    }
+
+    /// Every request that the server received, in order, replays included.
+    pub fn received(&self) -> &[ServerRequest] {
+        &self.received
+    }
+
+    /// The requests that took effect, in order: each one that the server
+    /// stored a result for. It holds at most one request for each deployment
+    /// and node.
+    pub fn effective(&self) -> &[ServerRequest] {
+        &self.effective
+    }
+}
+
+impl Server for FakeServer {
+    fn call(&mut self, request: &ServerRequest) -> Answer {
+        self.received.push(request.clone());
+        let key = (request.deployment, request.node);
+        if let Some(stored) = self.stored.get(&key) {
+            return Ok(stored.clone());
+        }
+        let answer = self
+            .answers
+            .get_mut(&request.node)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| Ok(Vec::new()))?;
+        self.stored.insert(key, answer.clone());
+        self.effective.push(request.clone());
+        Ok(answer)
     }
 }
 

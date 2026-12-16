@@ -87,7 +87,7 @@ Scope:
 - Variable, registry, file, folder, installed-MSI, and WMI conditions.
 - The single-run mutex, the reboot marker, job objects with `max_runtime_secs`, and the `var get` and `var set` channel for step processes.
 - CMTrace logs.
-- Step files that hold content only, `ServerCall`, and `AddProvisioningPackage`, in the `Executor` trait and the fake executor. See [What runs on the PC](architecture/add-ons.md#what-runs-on-the-pc).
+- Step files that hold content only and `AddProvisioningPackage`, in the `Executor` trait and the fake executor. `ServerCall` in the engine, over a `Server` trait and a fake server. See [What runs on the PC](architecture/add-ons.md#what-runs-on-the-pc).
 
 Check:
 - A test crashes the engine at every step boundary of a 20-step sequence. Each resumed run ends in the same state as a run with no crash.
