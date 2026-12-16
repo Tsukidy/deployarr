@@ -7,6 +7,9 @@
 # needs, because the VMs run with -cpu host under KVM. It checks under TCG
 # too, where the VMs do not see the host's CPU.
 #
+# It checks that every package that step 1 of docs/lab-setup.md installs is
+# installed. tools/lab/packages.txt lists them.
+#
 # It boots each lab VM to its network boot while the PXE prototype runs, and
 # checks that:
 # - the VM gets an address from the lab's dnsmasq
@@ -150,9 +153,18 @@ read_capture -Y dhcp -T fields -E separator=/t -E occurrence=f \
     echo "os=$(. /etc/os-release && echo "$PRETTY_NAME")"
     echo "cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
     echo "kvm=$([[ -e /dev/kvm ]] && echo yes || echo no)"
-    for pkg in qemu-system-x86 ovmf swtpm swtpm-tools dnsmasq-base ipxe-qemu seabios tshark wimtools osslsigncode; do
-        echo "package_$pkg=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || echo missing)"
-    done
+    # packages.txt lists the packages of step 1 in docs/lab-setup.md, and
+    # check_summary.py fails for each one written as missing. dpkg-query also
+    # finds a package that was removed and kept its configuration, so only the
+    # status "installed" counts.
+    while read -r pkg; do
+        status=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg" 2>/dev/null || true)
+        if [[ $status == "installed "* ]]; then
+            echo "package_$pkg=${status#installed }"
+        else
+            echo "package_$pkg=missing"
+        fi
+    done <"$here/packages.txt"
     echo "virt_firmware=$("$LAB_DIR/venv/bin/pip" show virt-firmware 2>/dev/null | sed -n 's/^Version: //p' || true)"
     for f in "$OVMF_CODE" "$OVMF_VARS_MS" "$OVMF_VARS_WIN23"; do
         echo "sha256 $(sha256sum "$f")"

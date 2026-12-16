@@ -1,8 +1,9 @@
 """Summarize a check.sh run: one PASS or FAIL line per check, then RESULT.
 
 Usage: python3 check_summary.py <evidence folder>
-The folder holds cpu-flags.txt, dhcp-fields.tsv, prototype.log, and
-serial-<vm>.log, which check.sh writes. Exits 1 when a check fails.
+The folder holds cpu-flags.txt, versions.txt, dhcp-fields.tsv,
+prototype.log, and serial-<vm>.log, which check.sh writes. Exits 1 when a
+check fails.
 """
 
 import re
@@ -16,6 +17,10 @@ VMS = {
     "bios": ("52:54:00:41:00:21", "4c414200-0000-4000-8000-000000000021", "0"),
 }
 DISCOVER, ACK = "1", "5"
+
+# The packages that step 1 of docs/lab-setup.md installs, one per line.
+# check.sh writes a package_<name> line to versions.txt for each.
+PACKAGES_FILE = Path(__file__).with_name("packages.txt")
 
 # The processor features that Windows 11 needs, with their flags in
 # /proc/cpuinfo. The Test lab section of docs/roadmap.md lists the features.
@@ -55,6 +60,25 @@ def cpu_result(path):
     return True, "host CPU: has " + join(list(CPU_FEATURES))
 
 
+def packages():
+    """The packages in packages.txt, in order."""
+    return PACKAGES_FILE.read_text().split()
+
+
+def package_result(path):
+    """The result for the step 1 packages, from the package_ lines of versions.txt.
+
+    A package counts as missing when its line says missing or is not there.
+    """
+    text = path.read_text(errors="replace") if path.exists() else ""
+    versions = dict(re.findall(r"^package_(\S+?)=(.*)$", text, re.MULTILINE))
+    expected = packages()
+    missing = [name for name in expected if versions.get(name, "missing") in ("missing", "")]
+    if missing:
+        return False, "packages: missing " + join(missing)
+    return True, f"packages: all {len(expected)} packages of step 1 are installed"
+
+
 def dhcp_rows(path):
     """Rows of chaddr, message type, option 93, option 97 UUID, yiaddr."""
     rows = []
@@ -85,7 +109,7 @@ def answered_on_4011(log_lines):
 def main(out):
     rows = dhcp_rows(out / "dhcp-fields.tsv")
     answered = answered_on_4011((out / "prototype.log").read_text().splitlines())
-    results = [cpu_result(out / "cpu-flags.txt")]
+    results = [cpu_result(out / "cpu-flags.txt"), package_result(out / "versions.txt")]
     for vm, (mac, uuid, arch) in VMS.items():
         mine = [r for r in rows if r[0] == mac]
         results.append((
