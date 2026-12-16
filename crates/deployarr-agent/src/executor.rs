@@ -1,0 +1,224 @@
+//! [`WindowsExecutor`], which runs the engine's steps on the running Windows.
+//!
+//! In M1 it runs `RunCommand` and `RunPowerShell` steps with the process
+//! runner. Every other step fails with `ERROR_NOT_SUPPORTED` as an HRESULT,
+//! and so does a step that lists step files. Each failure writes a log line
+//! that says why.
+//!
+//! No log line holds a substituted command line or argument, because that
+//! text can hold a secret.
+
+use std::io;
+use std::path::PathBuf;
+
+use deployarr_core::action::{ExitCodes, StepFiles};
+use deployarr_core::sequence::NodeId;
+use deployarr_core::store::Value;
+use deployarr_core::variable::SettableVarName;
+use deployarr_engine::{
+    ContentSource, ExecAction, ExecOutcome, Executor, Server, ServerError, ServerRequest, Severity,
+    StepVars,
+};
+use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
+use windows::core::WIN32_ERROR;
+
+use crate::process::{self, Exit, RunError};
+
+#[cfg(test)]
+mod tests;
+
+/// The code that a step the agent cannot run yet fails with:
+/// `ERROR_NOT_SUPPORTED` as an HRESULT, `0x80070032`.
+pub const NOT_SUPPORTED: i32 = ERROR_NOT_SUPPORTED.to_hresult().0;
+
+/// The [`Executor`] that runs steps on the running Windows.
+#[derive(Debug)]
+pub struct WindowsExecutor<C> {
+    content: C,
+    scripts: PathBuf,
+}
+
+impl<C: ContentSource> WindowsExecutor<C> {
+    /// An executor that reads a `RunPowerShell` step's script from `content`,
+    /// and writes it to a file in `scripts` before the step runs. The
+    /// executor creates `scripts` when it needs it.
+    pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
+        Self {
+            content,
+            scripts: scripts.into(),
+        }
+    }
+
+    /// Runs a `RunPowerShell` step: reads its script from the content source,
+    /// writes it to `<scripts>\<node>.ps1`, runs it, and deletes the file.
+    fn run_powershell(
+        &self,
+        node: NodeId,
+        action: &PowerShellStep<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        let script = action.script;
+        let bytes = match self.content.read(script) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                vars.log(
+                    Severity::Error,
+                    format!("cannot read the script `{script}` from the content folder: {error}"),
+                );
+                return ExecOutcome::Failed {
+                    code: io_code(&error),
+                };
+            }
+        };
+        let path = self.scripts.join(format!("{}.ps1", node.0));
+        if let Err(error) =
+            std::fs::create_dir_all(&self.scripts).and_then(|()| std::fs::write(&path, bytes))
+        {
+            vars.log(
+                Severity::Error,
+                format!("cannot write the script `{script}` to a file: {error}"),
+            );
+            return ExecOutcome::Failed {
+                code: io_code(&error),
+            };
+        }
+        let result = process::run_powershell(&path, action.args, action.limits);
+        if let Err(error) = std::fs::remove_file(&path) {
+            vars.log(
+                Severity::Warning,
+                format!("cannot delete the file of the script `{script}`: {error}"),
+            );
+        }
+        finish(result, action.exit, vars)
+    }
+}
+
+/// The [`Server`] that the agent uses until it can reach the server. It fails
+/// every `ServerCall` step with [`NOT_SUPPORTED`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoServer;
+
+impl Server for NoServer {
+    fn call(
+        &mut self,
+        _request: &ServerRequest,
+    ) -> Result<Vec<(SettableVarName, Value)>, ServerError> {
+        Err(ServerError::Failed {
+            code: NOT_SUPPORTED,
+        })
+    }
+}
+
+/// The parts of a `RunPowerShell` step that the executor reads after the
+/// files check.
+struct PowerShellStep<'a> {
+    script: &'a deployarr_core::action::ContentRef,
+    args: &'a [String],
+    exit: &'a ExitCodes,
+    limits: &'a deployarr_core::action::StepLimits,
+}
+
+impl<C: ContentSource> Executor for WindowsExecutor<C> {
+    fn execute(
+        &mut self,
+        node: NodeId,
+        action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        match action {
+            ExecAction::RunCommand {
+                command,
+                working_dir,
+                exit,
+                limits,
+                files,
+            } => {
+                if let Some(outcome) = refuse_files(files, vars) {
+                    return outcome;
+                }
+                let result = process::run_command(&command, working_dir.as_deref(), limits);
+                finish(result, exit, vars)
+            }
+            ExecAction::RunPowerShell {
+                script,
+                args,
+                exit,
+                limits,
+                files,
+            } => {
+                if let Some(outcome) = refuse_files(files, vars) {
+                    return outcome;
+                }
+                let step = PowerShellStep {
+                    script,
+                    args: &args,
+                    exit,
+                    limits,
+                };
+                self.run_powershell(node, &step, vars)
+            }
+            other => {
+                vars.log(
+                    Severity::Error,
+                    format!("the agent cannot run {:?} steps yet", other.kind()),
+                );
+                ExecOutcome::Failed {
+                    code: NOT_SUPPORTED,
+                }
+            }
+        }
+    }
+}
+
+/// Fails a step that lists step files, which the agent cannot put in a step
+/// folder yet.
+fn refuse_files(files: &StepFiles, vars: &mut StepVars<'_>) -> Option<ExecOutcome> {
+    if files.as_slice().is_empty() {
+        return None;
+    }
+    vars.log(
+        Severity::Error,
+        "the agent cannot run a step with step files yet",
+    );
+    Some(ExecOutcome::Failed {
+        code: NOT_SUPPORTED,
+    })
+}
+
+/// The step's outcome from how its process ended, with a log line about it.
+fn finish(
+    result: Result<Exit, RunError>,
+    exit: &ExitCodes,
+    vars: &mut StepVars<'_>,
+) -> ExecOutcome {
+    match result {
+        Ok(Exit::Code(code)) => {
+            vars.log(
+                Severity::Info,
+                format!("the step's process exited with code {code}"),
+            );
+            Exit::Code(code).outcome(exit)
+        }
+        Ok(Exit::TimedOut) => {
+            vars.log(
+                Severity::Error,
+                "the step's `max_runtime_secs` passed, so the agent ended its processes",
+            );
+            Exit::TimedOut.outcome(exit)
+        }
+        Err(error) => {
+            vars.log(Severity::Error, error.to_string());
+            ExecOutcome::Failed { code: error.code() }
+        }
+    }
+}
+
+/// The HRESULT that a step fails with for an I/O error. A missing file, and a
+/// `ContentRef` outside the content folder, give `ERROR_FILE_NOT_FOUND`.
+fn io_code(error: &io::Error) -> i32 {
+    match (error.raw_os_error(), error.kind()) {
+        (Some(code), _) if code != 0 => WIN32_ERROR(code.cast_unsigned()).to_hresult().0,
+        (_, io::ErrorKind::NotFound) => ERROR_FILE_NOT_FOUND.to_hresult().0,
+        _ => E_FAIL.0,
+    }
+}

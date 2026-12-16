@@ -133,6 +133,19 @@ fn a_cmtrace_line_has_its_time_date_component_type_and_thread() {
     );
 }
 
+/// A note is a line of its own, in the same format as an event's line.
+#[test]
+fn a_note_is_a_cmtrace_line_with_its_severity() {
+    let mut log = cmtrace();
+    log.note(Severity::Error, "the deployment stopped");
+    assert_eq!(
+        text(log),
+        "<![LOG[the deployment stopped]LOG]!>\
+         <time=\"05:06:07.089+480\" date=\"03-04-2026\" component=\"deployarr\" \
+         context=\"\" type=\"3\" thread=\"42\" file=\"\">\r\n"
+    );
+}
+
 /// A step whose command names a secret reports and logs the command
 /// template. The executor still gets the value.
 #[test]
