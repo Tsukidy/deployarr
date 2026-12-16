@@ -84,8 +84,8 @@ const BUFFER: usize = 64 * 1024;
 /// milliseconds.
 const BUSY_WAIT_MS: u32 = 1000;
 
-const USAGE: &str = "usage: deployarr-agent var get <name>
-       deployarr-agent var set [--secret] <name> <value>
+const USAGE: &str =
+    "usage: deployarr-agent var get <name>\n       deployarr-agent var set [--secret] <name> <value>
        deployarr-agent var set [--secret] <name> -
 
 With `-`, `var set` reads the value from standard input and removes one line
