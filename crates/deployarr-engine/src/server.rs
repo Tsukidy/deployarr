@@ -15,9 +15,16 @@ use crate::state::DeploymentId;
 /// [`crate::fake::FakeServer`].
 ///
 /// The server finds the add-on and its config from the deployment and the
-/// node, so no config or credential travels to the PC. It stores the first
-/// result for each deployment and node and replays it, so a rerun after a
-/// crash is safe.
+/// node, so no config or credential travels to the PC. It stores only a
+/// successful result for each deployment and node, and replays it, so a rerun
+/// after a crash assigns the same variables. A failed call is not stored, a
+/// [`ServerError::Failed`] from the add-on included, so a rerun after a crash
+/// calls the add-on again. An add-on's `steps.call` must therefore be safe to
+/// repeat after it fails.
+///
+/// The engine fails the step when [`Server::call`] returns an error, and does
+/// not retry it. The retry belongs to the implementation. See
+/// `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume`.
 pub trait Server {
     /// Sends one `ServerCall` and returns the variables to assign, in the
     /// order to assign them.
@@ -26,9 +33,14 @@ pub trait Server {
     /// the agent. The implementation parses the server's answer into
     /// [`SettableVarName`]s, and fails the call when one does not parse.
     ///
+    /// The agent's implementation retries [`ServerError::Unreachable`] with
+    /// backoff until the request's `max_runtime_secs` passes, and keeps
+    /// retrying when it has none. It does not retry
+    /// [`ServerError::Failed`], because that is the server's answer.
+    ///
     /// # Errors
     ///
-    /// [`ServerError`] when the call does not get an answer.
+    /// [`ServerError`] when the call does not get a successful answer.
     fn call(
         &mut self,
         request: &ServerRequest,
@@ -47,7 +59,8 @@ pub struct ServerRequest {
     /// Each variable that the step's `send` names, in that order, with its
     /// value, or `None` when it is not set.
     pub values: Vec<(VarName, Option<Value>)>,
-    /// The step's `max_runtime_secs`: how long the call may take.
+    /// The step's `max_runtime_secs`: how long the call may take, retries of
+    /// an unreachable server included. `None` sets no limit.
     pub max_runtime_secs: Option<NonZeroU32>,
 }
 
@@ -60,9 +73,11 @@ pub struct ServerRequest {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerError {
     /// The agent could not reach the server, or lost the connection before
-    /// the answer.
+    /// the answer. The agent's implementation returns it only after its
+    /// retries run out at the step's `max_runtime_secs`.
     Unreachable,
-    /// The server failed the call with this code.
+    /// The server failed the call with this code. It is an answer, so the
+    /// implementation does not retry it, and the server does not store it.
     Failed { code: i32 },
 }
 
