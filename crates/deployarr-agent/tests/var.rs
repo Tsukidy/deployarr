@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deployarr_agent::process;
@@ -29,6 +29,8 @@ use deployarr_engine::{
 };
 use serde_json::json;
 use uuid::Uuid;
+use windows::Win32::Globalization::GetOEMCP;
+use windows::Win32::System::Console::{GetConsoleOutputCP, SetConsoleOutputCP};
 
 /// The agent that `cargo test` built.
 const AGENT: &str = env!("CARGO_BIN_EXE_deployarr-agent");
@@ -379,13 +381,54 @@ fn var_get_outside_a_step_fails() {
 /// Windows, holds the first three characters but no CJK character.
 const NON_ASCII: [&str; 5] = ["é", "ß", "Ω", "中", "Café, Straße, Ω, 中文"];
 
-/// The tests that read a console's code page or change it hold this lock,
-/// because the steps of tests that run at the same time can share the test
-/// process's console.
+/// The code page of UTF-8.
+const UTF8: u32 = 65001;
+
+/// The tests that set the console's code page hold this lock, because the
+/// steps of tests that run at the same time can share the test process's
+/// console.
 static CONSOLE: Mutex<()> = Mutex::new(());
 
+/// Gives the test process's console the OEM code page while it lives, and
+/// then puts back the code page it had.
+///
+/// The agent runs as a service, with no console, so Windows gives each
+/// step's process a new console, and a new console starts in the OEM code
+/// page. The test process shares its console with its steps, and a CI
+/// runner can set that console to UTF-8, so the tests set it the way a step
+/// under the service finds it. With no console, as when the test process
+/// runs as a service, each step gets a new console, and nothing changes.
+struct OemConsole {
+    _lock: MutexGuard<'static, ()>,
+    restore: Option<u32>,
+}
+
+impl OemConsole {
+    fn set() -> Self {
+        let lock = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: each call takes and returns plain numbers.
+        let restore = unsafe {
+            let before = GetConsoleOutputCP();
+            (before != 0 && SetConsoleOutputCP(GetOEMCP()).is_ok()).then_some(before)
+        };
+        Self {
+            _lock: lock,
+            restore,
+        }
+    }
+}
+
+impl Drop for OemConsole {
+    fn drop(&mut self) {
+        if let Some(code_page) = self.restore {
+            // SAFETY: the call takes a plain number.
+            let _ = unsafe { SetConsoleOutputCP(code_page) };
+        }
+    }
+}
+
 /// What a script read with `var get`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Read {
     /// The console's output code page when the step started.
     code_page: u32,
@@ -395,17 +438,27 @@ struct Read {
     utf8: String,
 }
 
+impl Read {
+    /// Whether a plain capture read the value as UTF-8 bytes decoded in the
+    /// console's code page, which garbles it unless that code page is UTF-8,
+    /// and a capture with the code page set to UTF-8 read it exactly.
+    fn as_documented(&self, value: &str) -> bool {
+        (self.plain == value) == (self.code_page == UTF8) && self.utf8 == value
+    }
+}
+
 /// A `RunPowerShell` script that captures `var get Sample` twice into a
 /// variable, first as it is and then with `[Console]::OutputEncoding` set to
-/// UTF-8, and writes each capture to a file as UTF-8.
+/// UTF-8, as the agent page says, and writes each capture to a file as
+/// UTF-8. It also writes what a plain capture reads when PowerShell decodes
+/// the UTF-8 bytes of `$Value` with `[Console]::OutputEncoding`.
 const READ_PS1: &str = "\
-param($Agent, $Out)\r
+param($Agent, $Value, $Out)\r
 $ErrorActionPreference = 'Stop'\r
 function Save($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $Out $Name), $Text) }\r
-Save 'code-page.txt' ([string][Console]::OutputEncoding.CodePage)\r
-$nls = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage'\r
-Add-Type -Namespace Diag -Name Con -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow(); [DllImport(\"kernel32.dll\")] public static extern uint GetConsoleOutputCP();'\r
-Save 'diag.txt' (\"OEMCP=$($nls.OEMCP) ACP=$($nls.ACP) window=$([Diag.Con]::GetConsoleWindow()) cp=$([Diag.Con]::GetConsoleOutputCP()) in=$([Console]::InputEncoding.CodePage)\")\r
+$encoding = [Console]::OutputEncoding\r
+Save 'code-page.txt' ([string]$encoding.CodePage)\r
+Save 'decoded.txt' $encoding.GetString([System.Text.Encoding]::UTF8.GetBytes($Value))\r
 $plain = & $Agent var get Sample\r
 if ($LASTEXITCODE -ne 0) { exit 10 }\r
 Save 'plain.txt' $plain\r
@@ -417,9 +470,9 @@ Save 'utf8.txt' $utf8\r
 ";
 
 #[test]
-fn a_powershell_script_reads_a_non_ascii_value() {
-    let _console = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut reads = Vec::new();
+fn a_powershell_script_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
+    let _console = OemConsole::set();
+    let mut wrong = Vec::new();
     for value in NON_ASCII {
         let dir = TestDir::create();
         std::fs::write(dir.0.join("read.ps1"), READ_PS1).expect("write the script");
@@ -429,7 +482,7 @@ fn a_powershell_script_reads_a_non_ascii_value() {
         let action = json!({
             "run_powershell": {
                 "script": "read.ps1",
-                "args": [path_text(Path::new(AGENT)), path_text(&dir.0)],
+                "args": [path_text(Path::new(AGENT)), "%Sample%", path_text(&dir.0)],
             },
         });
         let mut state = start_action(action, vars);
@@ -440,25 +493,24 @@ fn a_powershell_script_reads_a_non_ascii_value() {
 
         assert_eq!(run_step(&mut state, &mut agent), Stop::Finished, "{value}");
 
-        eprintln!("DIAG {value}: {}", dir.read("diag.txt"));
         let read = Read {
             code_page: dir.read("code-page.txt").parse().expect("a code page"),
             plain: dir.read("plain.txt"),
             utf8: dir.read("utf8.txt"),
         };
-        reads.push((value, read));
+        let decoded = dir.read("decoded.txt");
+        eprintln!("DIAG {value:?} {read:?} decoded={decoded:?}");
+        if !read.as_documented(value) || read.plain != decoded {
+            wrong.push((value, read, decoded));
+        }
     }
-    let wrong: Vec<_> = reads
-        .iter()
-        .filter(|(value, read)| read.plain != *value || read.utf8 != *value)
-        .collect();
-    panic!("DIAG {wrong:#?} {reads:#?}");
+    panic!("DIAG wrong={wrong:#?}");
 }
 
 /// A `RunCommand` batch file that captures `var get Sample` twice with
-/// `for /f`, first as it is and then after `chcp 65001`, and sets
-/// `CodePage`, `Plain`, and `Utf8` with `var set`. Its first argument is
-/// the agent's path.
+/// `for /f`, first as it is and then with `chcp 65001`, as the agent page
+/// says, and sets `CodePage`, `Plain`, and `Utf8` with `var set`. Its
+/// argument is the agent's path.
 const READ_CMD: &str = "\
 @echo off\r
 setlocal\r
@@ -473,9 +525,9 @@ chcp %CodePage% >nul\r
 ";
 
 #[test]
-fn a_cmd_for_loop_reads_a_non_ascii_value() {
-    let _console = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut reads = Vec::new();
+fn a_cmd_for_loop_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
+    let _console = OemConsole::set();
+    let mut wrong = Vec::new();
     for value in NON_ASCII {
         let dir = TestDir::create();
         std::fs::write(dir.0.join("read.cmd"), READ_CMD).expect("write the batch file");
@@ -504,11 +556,10 @@ fn a_cmd_for_loop_reads_a_non_ascii_value() {
             plain: text("Plain"),
             utf8: text("Utf8"),
         };
-        reads.push((value, read));
+        eprintln!("DIAG {value:?} {read:?}");
+        if !read.as_documented(value) {
+            wrong.push((value, read));
+        }
     }
-    let wrong: Vec<_> = reads
-        .iter()
-        .filter(|(value, read)| read.plain != *value || read.utf8 != *value)
-        .collect();
-    panic!("DIAG {wrong:#?} {reads:#?}");
+    panic!("DIAG wrong={wrong:#?}");
 }

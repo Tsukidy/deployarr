@@ -47,3 +47,6 @@ windows = { version = "0.101", features = [
 [target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dev-dependencies]
 # The tests build task sequences as JSON.
 serde_json = "1"
+# The tests that read a variable outside ASCII give the test process's
+# console the OEM code page, as a step under the agent service finds it.
+windows = { version = "0.101", features = ["Win32_Globalization", "Win32_System_Console"] }
