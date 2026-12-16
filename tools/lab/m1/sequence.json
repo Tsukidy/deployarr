@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "id": "M1-THREE-RESTARTS",
+  "version": 1,
+  "name": "M1 check: three restarts",
+  "default_vars": [],
+  "root": {
+    "meta": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "M1 check: three restarts",
+      "enabled": true,
+      "continue_on_error": false
+    },
+    "children": [
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "name": "Set the check file",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "set_variable": {
+              "name": "CheckFile",
+              "value": "%SystemRoot%\\Temp\\Deployarr\\m1-check.txt"
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "name": "Write 3 with cmd.exe",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "run_command": {
+              "command": "cmd.exe /d /c \"echo 3 runs before the first restart>> \"%CheckFile%\"\"",
+              "working_dir": null
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000004",
+            "name": "First restart: Restart step",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "restart": {
+              "into": "installed_os"
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000005",
+            "name": "Write 5 with PowerShell",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "run_powershell": {
+              "script": "append.ps1",
+              "args": [
+                "%CheckFile%",
+                "5 runs after the first restart"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000006",
+            "name": "Second restart: exit code 3010",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "run_command": {
+              "command": "cmd.exe /d /c \"echo 6 exits with 3010 to restart>> \"%CheckFile%\" & exit 3010\"",
+              "working_dir": null
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "Write 7 with cmd.exe",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "run_command": {
+              "command": "cmd.exe /d /c \"echo 7 runs after the second restart>> \"%CheckFile%\"\"",
+              "working_dir": null
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000008",
+            "name": "Third restart: Restart step",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "restart": {
+              "into": "installed_os"
+            }
+          }
+        }
+      },
+      {
+        "step": {
+          "meta": {
+            "id": "00000000-0000-4000-8000-000000000009",
+            "name": "Write 9 with PowerShell",
+            "enabled": true,
+            "continue_on_error": false
+          },
+          "run_in": "full_os",
+          "action": {
+            "run_powershell": {
+              "script": "append.ps1",
+              "args": [
+                "%CheckFile%",
+                "9 runs after the third restart"
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

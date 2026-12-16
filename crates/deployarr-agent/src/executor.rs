@@ -1,9 +1,10 @@
 //! [`WindowsExecutor`], which runs the engine's steps on the running Windows.
 //!
 //! In M1 it runs `RunCommand` and `RunPowerShell` steps with the process
-//! runner. Every other step fails with `ERROR_NOT_SUPPORTED` as an HRESULT,
-//! and so does a step that lists step files. Each failure writes a log line
-//! that says why.
+//! runner, and a `Restart` into the installed OS asks the agent to restart
+//! Windows. Every other step fails with `ERROR_NOT_SUPPORTED` as an HRESULT,
+//! and so do a `Restart` into WinPE and a step that lists step files. Each
+//! failure writes a log line that says why.
 //!
 //! No log line holds a substituted command line or argument, because that
 //! text can hold a secret.
@@ -11,7 +12,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use deployarr_core::action::{ExitCodes, StepFiles};
+use deployarr_core::action::{ExitCodes, RestartTarget, StepFiles};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Value;
 use deployarr_core::variable::SettableVarName;
@@ -30,6 +31,10 @@ mod tests;
 /// The code that a step the agent cannot run yet fails with:
 /// `ERROR_NOT_SUPPORTED` as an HRESULT, `0x80070032`.
 pub const NOT_SUPPORTED: i32 = ERROR_NOT_SUPPORTED.to_hresult().0;
+
+/// The log line of a `Restart` into WinPE, which fails its step. M3 adds
+/// those restarts.
+pub const WIN_PE_RESTART: &str = "WinPE restarts are not supported yet";
 
 /// The [`Executor`] that runs steps on the running Windows.
 #[derive(Debug)]
@@ -156,6 +161,23 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                     limits,
                 };
                 self.run_powershell(node, &step, vars)
+            }
+            ExecAction::Restart {
+                into: RestartTarget::InstalledOs,
+            } => {
+                vars.log(
+                    Severity::Info,
+                    "the step restarts Windows, and the run goes on with the next step after the restart",
+                );
+                ExecOutcome::Reboot { rerun: false }
+            }
+            ExecAction::Restart {
+                into: RestartTarget::WinPe,
+            } => {
+                vars.log(Severity::Error, WIN_PE_RESTART);
+                ExecOutcome::Failed {
+                    code: NOT_SUPPORTED,
+                }
             }
             other => {
                 vars.log(

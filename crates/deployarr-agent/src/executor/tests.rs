@@ -7,6 +7,7 @@ use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::sequence::AuthoredSequence;
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Vars;
+use deployarr_core::variable::VarName;
 use deployarr_engine::fake::{FakeProbe, FakeServer, FakeStorage};
 use deployarr_engine::{
     DeploymentId, Event, RunState, Server, ServerError, ServerRequest, Severity, StepFailure,
@@ -16,9 +17,9 @@ use serde_json::Value as Json;
 use uuid::Uuid;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
-use super::{NOT_SUPPORTED, NoServer, WindowsExecutor};
+use super::{NOT_SUPPORTED, NoServer, WIN_PE_RESTART, WindowsExecutor};
 use crate::content::ContentFolder;
-use crate::testing::{TestDir, id, powershell, sequence, set_variable};
+use crate::testing::{TestDir, id, powershell, restart, sequence, set_variable};
 
 /// The code of a step whose `ContentRef` names no file in the content folder.
 const NOT_FOUND: i32 = ERROR_FILE_NOT_FOUND.to_hresult().0;
@@ -172,6 +173,40 @@ fn a_content_ref_with_dot_dot_or_an_absolute_path_fails_the_same_way() {
         );
         assert!(!marker.exists(), "{script} ran");
     }
+}
+
+#[test]
+fn a_restart_into_the_installed_os_asks_for_a_reboot_and_goes_on_with_the_next_step() {
+    let dir = folder();
+    let (stop, state, _) = run_steps(
+        &dir,
+        vec![restart(2, "installed_os"), set_variable(3, "After", "yes")],
+    );
+    assert_eq!(stop, Stop::Reboot { rerun: false });
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Succeeded,
+        })
+    );
+    let after: VarName = "After".parse().expect("a valid name");
+    assert!(state.vars.get(&after).is_none());
+}
+
+#[test]
+fn a_restart_into_win_pe_fails_its_step_and_says_that_it_is_not_supported_yet() {
+    let dir = folder();
+    let (stop, state, events) = run_steps(&dir, vec![restart(2, "win_pe")]);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Failed(StepFailure::Code(NOT_SUPPORTED)),
+        })
+    );
+    assert_eq!(errors(&events), [WIN_PE_RESTART]);
 }
 
 #[test]

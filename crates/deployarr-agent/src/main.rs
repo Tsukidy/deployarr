@@ -6,7 +6,8 @@
 //! - `deployarr-agent service <content folder>` is the service's command line.
 //! - `deployarr-agent run <content folder>` runs the same deployment in the
 //!   console. A second agent for a deployment that an agent is running stops
-//!   with an error.
+//!   with an error. When a step asks for a restart, it restarts Windows, as
+//!   the service does.
 //! - `deployarr-agent var get <name>` and `var set <name> <value>` read and
 //!   set a task sequence variable. A step's process runs them.
 
@@ -27,7 +28,8 @@ mod windows_main {
     use std::process::ExitCode;
 
     use deployarr_agent::content::ContentFolder;
-    use deployarr_agent::deployment::{self, Paths};
+    use deployarr_agent::deployment::{self, Ended, Paths};
+    use deployarr_agent::reboot::WindowsReboot;
     use deployarr_agent::service;
 
     const USAGE: &str = "usage:
@@ -90,8 +92,15 @@ mod windows_main {
         let content = std::path::absolute(content)
             .map_err(|error| format!("cannot find the content folder: {error}"))?;
         let paths = Paths::system().map_err(|error| error.to_string())?;
-        let id = deployment::run(&content, &paths).map_err(|error| error.to_string())?;
-        println!("Deployment {} finished.", id.0);
+        match deployment::run(&content, &paths, &mut WindowsReboot::new())
+            .map_err(|error| error.to_string())?
+        {
+            Ended::Finished(id) => println!("Deployment {} finished.", id.0),
+            Ended::Restarting(id) => println!(
+                "Deployment {} restarts Windows, and goes on after the restart.",
+                id.0
+            ),
+        }
         Ok(())
     }
 }
