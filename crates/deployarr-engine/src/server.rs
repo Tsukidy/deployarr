@@ -55,7 +55,8 @@ pub struct ServerRequest {
 ///
 /// It holds no text from the server, because the add-on on the server holds
 /// secrets that a message could echo. It is written in serde's externally
-/// tagged form, such as `"unreachable"` or `{"failed": {"code": 503}}`.
+/// tagged form, such as `"unreachable"`, `"no_server"`, or
+/// `{"failed": {"code": 503}}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerError {
@@ -64,6 +65,11 @@ pub enum ServerError {
     Unreachable,
     /// The server failed the call with this code.
     Failed { code: i32 },
+    /// The agent has no server to send the call to, so it sent nothing. The
+    /// M1 agent, which runs a task sequence from a local file, returns it for
+    /// every call. It is not [`Self::Unreachable`], so a rule that retries an
+    /// unreachable server never waits on a server that does not exist.
+    NoServer,
 }
 
 impl fmt::Display for ServerError {
@@ -71,6 +77,7 @@ impl fmt::Display for ServerError {
         match self {
             Self::Unreachable => write!(f, "the server could not be reached"),
             Self::Failed { code } => write!(f, "the server failed the call with code {code}"),
+            Self::NoServer => write!(f, "the agent has no server to send the call to"),
         }
     }
 }
