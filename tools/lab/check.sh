@@ -59,6 +59,10 @@ fi
 # socket path holds its QEMU name, so the pattern starts at QEMU's own name.
 own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2023|bios)( |\$)"
 
+# A hold by another lab network also keeps this network down, so its message
+# comes before the ones that say to run network.sh up. The check under the
+# lock below still decides.
+lab_check_hold || exit 1
 for tool in dumpcap tshark qemu-system-x86_64 swtpm python3; do
     command -v "$tool" >/dev/null || die "Missing $tool. Install the packages in docs/lab-setup.md."
 done
