@@ -1,5 +1,6 @@
 use std::fmt;
 
+use deployarr_core::action::{ContentRef, SecretRef, SecretSource};
 use deployarr_core::evaluate::ConditionError;
 use deployarr_core::program::{Pc, Program};
 use deployarr_core::sequence::NodeId;
@@ -131,6 +132,15 @@ pub enum StepFailure {
     SecretSend { name: VarName },
     /// A `ServerCall` got no answer from the server.
     Server(ServerError),
+    /// The content source could not give the content of a step file, so the
+    /// step did not run.
+    Content { content: ContentRef },
+    /// The secret source could not give the package of an
+    /// `AddProvisioningPackage` step, so the step did not run.
+    Secret { secret: SecretRef },
+    /// The engine could not create the step's private folder, write a file
+    /// into it, or delete it. A log line of the step says why.
+    StepFolder,
 }
 
 impl fmt::Display for StepFailure {
@@ -150,6 +160,25 @@ impl fmt::Display for StepFailure {
                 "the step sends `{name}`, which is marked secret, so nothing was sent"
             ),
             Self::Server(error) => write!(f, "the server call failed: {error}"),
+            Self::Content { content } => {
+                write!(f, "cannot read the content `{content}` of a step file")
+            }
+            Self::Secret { secret } => {
+                let source = match secret.source {
+                    SecretSource::StepConfig => "step_config",
+                    SecretSource::JoinProfile => "join_profile",
+                    SecretSource::AddOnSettings => "addon_settings",
+                };
+                write!(
+                    f,
+                    "cannot read the secret `{}` of `{source}`",
+                    secret.field.as_str()
+                )
+            }
+            Self::StepFolder => write!(
+                f,
+                "the engine could not prepare or delete the step's private folder"
+            ),
         }
     }
 }

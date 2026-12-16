@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
+use std::path::Path;
 
-use deployarr_core::action::{ActionKind, ContentRef};
+use deployarr_core::action::{ActionKind, ContentRef, SecretRef};
 use deployarr_core::condition::{FileVersion, MsiProduct};
 use deployarr_core::evaluate::{Probe, ProbeError, RegKey, RegValue, WmiError};
 use deployarr_core::sequence::NodeId;
@@ -14,6 +15,7 @@ use time::OffsetDateTime;
 use crate::content::ContentSource;
 use crate::event::Severity;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
+use crate::folder::Secrets;
 use crate::server::{Server, ServerError, ServerRequest};
 use crate::state::DeploymentId;
 use crate::storage::Storage;
@@ -48,6 +50,11 @@ pub struct Call {
     /// them: a `RunCommand`'s command and working folder, or a
     /// `RunPowerShell`'s arguments.
     pub texts: Vec<String>,
+    /// The files in the step's folder when the step ran, by name, with their
+    /// bytes: the folder that `_StepDir` names for a `RunCommand` or a
+    /// `RunPowerShell`, and the package's folder for an
+    /// `AddProvisioningPackage`. Empty when there is no folder.
+    pub files: BTreeMap<String, Vec<u8>>,
 }
 
 /// An [`Executor`] scripted per node.
@@ -107,10 +114,23 @@ impl Executor for FakeExecutor {
             ExecAction::RunPowerShell { args, .. } => args.clone(),
             _ => Vec::new(),
         };
+        let dir = match &action {
+            ExecAction::RunCommand { .. } | ExecAction::RunPowerShell { .. } => vars
+                .get(&"_StepDir".parse().expect("a valid variable name"))
+                .map(|var| match var.value() {
+                    Value::Scalar(dir) => Path::new(dir).to_owned(),
+                    Value::List(_) => panic!("`_StepDir` is a list"),
+                }),
+            ExecAction::AddProvisioningPackage { package, .. } => {
+                package.parent().map(Path::to_owned)
+            }
+            _ => None,
+        };
         self.calls.push(Call {
             node,
             kind: action.kind(),
             texts,
+            files: dir.map_or_else(BTreeMap::new, |dir| read_folder(&dir)),
         });
         let script = self
             .scripts
@@ -126,6 +146,22 @@ impl Executor for FakeExecutor {
         }
         script.outcome
     }
+}
+
+/// The files in `dir` by name, with their bytes. Empty when `dir` does not
+/// exist.
+fn read_folder(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeMap::new();
+    };
+    entries
+        .map(|entry| {
+            let entry = entry.expect("the folder lists");
+            let name = entry.file_name().into_string().expect("a Unicode name");
+            let bytes = std::fs::read(entry.path()).expect("the file reads");
+            (name, bytes)
+        })
+        .collect()
 }
 
 /// What [`FakeServer`] answers to a call.
@@ -416,5 +452,44 @@ impl Storage for FakeStorage {
 
     fn read_journal(&mut self) -> io::Result<Vec<u8>> {
         Ok(self.journal.clone())
+    }
+}
+
+/// A [`Secrets`] that answers from a table, and records each read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeSecrets {
+    secrets: HashMap<SecretRef, Vec<u8>>,
+    reads: Vec<(DeploymentId, NodeId, SecretRef)>,
+}
+
+impl FakeSecrets {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the bytes that `secret` names.
+    pub fn insert(&mut self, secret: SecretRef, bytes: Vec<u8>) -> &mut Self {
+        self.secrets.insert(secret, bytes);
+        self
+    }
+
+    /// Every secret that the engine read, in order.
+    pub fn reads(&self) -> &[(DeploymentId, NodeId, SecretRef)] {
+        &self.reads
+    }
+}
+
+impl Secrets for FakeSecrets {
+    fn read(
+        &mut self,
+        deployment: DeploymentId,
+        node: NodeId,
+        secret: &SecretRef,
+    ) -> io::Result<Vec<u8>> {
+        self.reads.push((deployment, node, secret.clone()));
+        self.secrets
+            .get(secret)
+            .cloned()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 }

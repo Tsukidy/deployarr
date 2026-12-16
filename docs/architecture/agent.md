@@ -57,6 +57,7 @@
   - The state file and the journal live in `<system drive>\Deployarr\state`. The CMTrace log is `deployarr-agent.log` in `<Windows folder>\Temp\Deployarr`, such as `C:\Windows\Temp\Deployarr`. The agent finds both folders from `GetSystemWindowsDirectoryW`.
   - The single-run mutex is `Global\DeployarrAgent-<deployment ID>`. An agent that finds it already there stops with an error and runs no step.
   - The agent runs `RunCommand` and `RunPowerShell` steps. Every other action, and a step with step files, fails its step with `ERROR_NOT_SUPPORTED` as an HRESULT. A step that asks for a reboot stops the run with its state saved.
+  - The engine's step folders are `<system drive>\Deployarr\scripts\<node ID>` (see [State on disk and resume](task-sequence-engine.md#state-on-disk-and-resume)). The agent gives the engine no secrets yet, so an `AddProvisioningPackage` step fails before the engine writes a package.
   - The deployment does not open a variable channel for its steps yet, so `deployarr-agent var get` and `var set` fail in them.
 
 ## Chassis and VM facts

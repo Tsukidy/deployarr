@@ -1,9 +1,10 @@
 use std::num::{NonZeroU8, NonZeroU32};
+use std::path::PathBuf;
 
 use deployarr_core::action::{
     ActionKind, AppSelection, ContentRef, DiskLayoutId, DiskSelector, DriverSelection,
     EncryptionMethod, ExitCodes, MissingDriverPolicy, MissingUpdatePolicy, OsImageRef,
-    ReadinessChecks, RestartTarget, SecretRef, StepFiles, StepLimits, SuspendRestarts, TpmFailure,
+    ReadinessChecks, RestartTarget, StepFiles, StepLimits, SuspendRestarts, TpmFailure,
     UnattendTemplateId, UpdateExclusion, UpdateSource, UpdateTimeouts,
 };
 use deployarr_core::sequence::NodeId;
@@ -56,6 +57,10 @@ pub enum ExecOutcome {
 /// It mirrors [`deployarr_core::action::BuiltinAction`] without
 /// `SetVariable` and `ServerCall`, which the engine runs itself. The substituted text can hold
 /// a secret, so the executor must not write it to a log line or an error.
+///
+/// Before a `RunCommand` or `RunPowerShell` step, the engine sets `_StepDir`
+/// to the step's private folder. When the step lists files, the engine has
+/// written them there. See [`crate::StepFolders`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecAction<'a> {
     RunCommand {
@@ -116,8 +121,10 @@ pub enum ExecAction<'a> {
     ActivateWindows {
         online: bool,
     },
+    /// The engine has written the package to `package`, a file in the
+    /// step's private folder, and deletes the folder after the step.
     AddProvisioningPackage {
-        package: &'a SecretRef,
+        package: PathBuf,
         limits: &'a StepLimits,
     },
 }
