@@ -125,6 +125,35 @@ fn a_program_with_forward_jumps_up_to_the_end_loads() {
 }
 
 #[test]
+fn a_program_with_a_group_that_continues_on_error_fails_to_load() {
+    let mut saved = serde_json::to_value(sample_program()).expect("the program saves");
+    assert_eq!(
+        saved["instrs"][10]["enter"]["on_error"],
+        json!("fail_deployment")
+    );
+    saved["instrs"][10]["enter"]["on_error"] = json!("continue");
+
+    let error = load_program(saved).expect_err("a group that continues fails to load");
+
+    assert!(
+        error.contains("instruction 10 starts a group whose on_error is continue"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn a_program_with_a_step_that_continues_on_error_loads() {
+    let mut saved = serde_json::to_value(sample_program()).expect("the program saves");
+    assert_eq!(
+        saved["instrs"][3]["exec"]["on_error"],
+        json!("fail_deployment")
+    );
+    saved["instrs"][3]["exec"]["on_error"] = json!("continue");
+
+    load_program(saved).expect("a step that continues loads");
+}
+
+#[test]
 fn a_loaded_store_masks_a_secret_and_every_value_it_held_before() {
     let mut vars = Vars::new();
     vars.set(name("AdminPassword"), "Hunter2!", Secret, SetSource::Prompt)
