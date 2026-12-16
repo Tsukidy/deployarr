@@ -43,3 +43,16 @@ When a cloud session gives work on issues or pull requests to a subagent or a wo
 The agent's Bash tool description points it to `gh` for GitHub work, and its `mcp__github__*` tools start unloaded. Without these two lines, the agent reaches for `gh` first.
 
 This rule is for cloud sessions only. A local session and its agents can use `gh`, as [Tools](issue-tracker.md#tools) says.
+
+## Prompt checklist
+
+A manager agent follows this checklist to write the prompt of each subagent or workflow agent it starts. Each item links the rule it comes from.
+
+- The ticket's number and body, and its agent brief comment if it has one. See [Take a ticket](issue-tracker.md#take-a-ticket) and [Agent brief](agent-brief.md#agent-brief).
+- The read-first sections, as `python3 tools/doc_section.py` commands or as the text they print, never as whole files. See [Ticket layout](agent-brief.md#ticket-layout) and the [context map](context-map.md#context-map).
+- The row of the [context map](context-map.md#context-map) for the work.
+- The agent's own cargo target folder, when it runs `cargo` while another agent may. See [Cargo builds by agents that run at once](#cargo-builds-by-agents-that-run-at-once).
+- In a cloud session, the GitHub tool lines, when the agent works on issues or pull requests. See [GitHub work in a cloud session](#github-work-in-a-cloud-session).
+- The line that tells the agent to return the work it finds outside its task, or to file it itself. See [Work that agents find](#work-that-agents-find).
+- Input the owner gave for the ticket, and a branch the owner names as gone. See [Take a ticket](issue-tracker.md#take-a-ticket) and [Stale claims](issue-tracker.md#stale-claims).
+- For an agent that picks its own ticket, a label or a wayfinder map that limits the pick. See [Frontier](issue-tracker.md#frontier) and [Work through a map](wayfinding.md#work-through-a-map).
