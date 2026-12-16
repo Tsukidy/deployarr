@@ -14,9 +14,13 @@
 # - the PXE prototype answers it on port 4011
 # - a UEFI VM refuses an unsigned boot program, so Secure Boot is on
 #
-# Usage: sudo tools/lab/check.sh
+# Usage: sudo [env LAB_NET=<n>] tools/lab/check.sh [uefi] [uefi2023] [bios]
 # Run "sudo tools/lab/network.sh up" first. LAB_CHECK_SECONDS sets how long
-# each VM runs, 60 by default.
+# each VM runs, 60 by default. With no VM names, the check boots all three
+# VMs. LAB_NET=<n> checks lab network <n>, whose PXE prototype runs in that
+# network's namespace. The check refuses to start when the host has no room
+# for its VMs, or while another lab network holds the host for a timing run.
+# See "Run several lab networks" in docs/lab-setup.md.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,28 +34,56 @@ user=${SUDO_USER:-root}
 HOME=$(getent passwd "$user" | cut -d: -f6)
 # shellcheck source=lab.conf
 source "$here/lab.conf"
+# shellcheck source=lib.sh
+source "$here/lib.sh"
 
 die() {
     echo "$*" >&2
     exit 1
 }
 
+usage="Usage: sudo [env LAB_NET=<n>] $0 [uefi] [uefi2023] [bios]"
+checked=()
+for vm in "$@"; do
+    [[ -n ${VM_FIRMWARE[$vm]:-} ]] || { echo "$usage" >&2; exit 2; }
+    for seen in "${checked[@]}"; do
+        [[ $seen != "$vm" ]] || { echo "$usage" >&2; exit 2; }
+    done
+    checked+=("$vm")
+done
+if ((${#checked[@]} == 0)); then
+    checked=("${VMS[@]}")
+fi
+
+# This lab network's VMs, and no other network's. Every UEFI VM's swtpm
+# socket path holds its QEMU name, so the pattern starts at QEMU's own name.
+own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2023|bios)( |\$)"
+
 for tool in dumpcap tshark qemu-system-x86_64 swtpm python3; do
     command -v "$tool" >/dev/null || die "Missing $tool. Install the packages in docs/lab-setup.md."
 done
-for vm in "${VMS[@]}"; do
-    ip link show "${VM_TAP[$vm]}" >/dev/null 2>&1 || die "Run sudo tools/lab/network.sh up first."
+for vm in "${checked[@]}"; do
+    ip link show "${VM_TAP[$vm]}" >/dev/null 2>&1 || die "Run $LAB_SUDO tools/lab/network.sh up first."
 done
+if [[ -n $PXE_NETNS && ! -e /run/netns/$PXE_NETNS ]]; then
+    die "Namespace $PXE_NETNS is missing. Run $LAB_SUDO tools/lab/network.sh up first."
+fi
 if ! [[ -s $RUN_DIR/dnsmasq.pid ]] || ! kill -0 "$(cat "$RUN_DIR/dnsmasq.pid")" 2>/dev/null; then
-    die "dnsmasq is not running. Run sudo tools/lab/network.sh up first."
+    die "dnsmasq is not running. Run $LAB_SUDO tools/lab/network.sh up first."
 fi
 [[ -f $OVMF_VARS_WIN23 ]] || die "Missing $OVMF_VARS_WIN23. docs/lab-setup.md says how to create it."
-if pgrep -f 'qemu-system.*deployarr-lab-' >/dev/null; then
-    die "A lab VM is running. Stop it first."
+if pgrep -f "$own_vms" >/dev/null; then
+    die "A VM of lab network $LAB_NUM is running. Stop it first."
 fi
+# The lock covers these two checks only. Each vm.sh below takes it again for
+# its own start, so the capture and the prototype must not keep it.
+lab_lock
+lab_check_hold || exit 1
+lab_host_room "starting the check of lab network $LAB_NUM" "${#checked[@]}" "the check needs" || exit 1
+exec 9<&-
 
 seconds=${LAB_CHECK_SECONDS:-60}
-out=$LAB_DIR/checks/lab-check-$(date -u +%Y%m%dT%H%M%SZ)
+out=$LAB_DIR/checks/lab$LAB_SUFFIX-check-$(date -u +%Y%m%dT%H%M%SZ)
 root=$(mktemp -d)
 pids=()
 vm_pids=()
@@ -67,11 +99,12 @@ cleanup() {
     done
     if ((${#vm_pids[@]})); then
         for _ in $(seq 50); do
-            pgrep -f 'qemu-system.*deployarr-lab-' >/dev/null || break
+            pgrep -f "$own_vms" >/dev/null || break
             sleep 0.1
         done
-        # The check started only when no lab VM ran, so any left now are its own.
-        pkill -KILL -f 'qemu-system.*deployarr-lab-' 2>/dev/null || true
+        # The check started only when no VM of its lab network ran, so any
+        # left now are its own.
+        pkill -KILL -f "$own_vms" 2>/dev/null || true
     fi
     rm -rf "$root"
     # The evidence belongs to the user who ran sudo, also after a failed run.
@@ -81,6 +114,13 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$out"
+# The VMs that this check boots, for check_summary.py: name, MAC address,
+# SMBIOS UUID, and the option 93 value that the VM's firmware sends.
+for vm in "${checked[@]}"; do
+    arch=7
+    [[ ${VM_FIRMWARE[$vm]} == bios ]] && arch=0
+    printf '%s\t%s\t%s\t%s\n' "$vm" "${VM_MAC[$vm]}" "${VM_UUID[$vm]}" "$arch"
+done >"$out/vms.tsv"
 
 # The two-stage chain sends wdsmgfw.efi to UEFI and wdsnbp.com to BIOS. Only
 # the unsigned program is served, so a BIOS VM gets a TFTP error at that point.
@@ -99,8 +139,13 @@ echo "Writing the evidence to $out"
 # capture to stdout, and this script opens the file.
 dumpcap -q -i "$BRIDGE" -f 'udp and udp[8:2] != 3' -w - >"$out/capture.pcapng" 2>"$out/dumpcap.log" &
 pids+=($!)
-python3 -B "$repo/tools/pxe-prototype/pxe_prototype.py" \
-    --server-ip "$SERVER_IP" --interface "$BRIDGE" --root "$root" \
+# The prototype of another lab network runs in that network's namespace.
+in_netns=()
+if [[ -n $PXE_NETNS ]]; then
+    in_netns=(ip netns exec "$PXE_NETNS")
+fi
+"${in_netns[@]}" python3 -B "$repo/tools/pxe-prototype/pxe_prototype.py" \
+    --server-ip "$SERVER_IP" --interface "$PXE_IF" --root "$root" \
     --chain two-stage --no-block-log --log-file "$out/prototype.log" >"$out/prototype.out" 2>&1 &
 pids+=($!)
 sleep 2
@@ -108,12 +153,12 @@ for pid in "${pids[@]}"; do
     kill -0 "$pid" 2>/dev/null || die "dumpcap or the PXE prototype failed to start. See $out."
 done
 
-echo "Booting ${VMS[*]} for $seconds seconds"
-for vm in "${VMS[@]}"; do
-    rm -f "$LAB_DIR/$vm/serial.log"
+echo "Booting ${checked[*]} for $seconds seconds"
+for vm in "${checked[@]}"; do
+    rm -f "$VM_HOME/$vm/serial.log"
     # The VM runs as the user, and root writes its log to the evidence folder.
     # shellcheck disable=SC2024
-    sudo -u "$user" env LAB_DIR="$LAB_DIR" LAB_ALLOW_TCG="${LAB_ALLOW_TCG:-}" \
+    sudo -u "$user" env LAB_DIR="$LAB_DIR" LAB_NET="$LAB_NUM" LAB_ALLOW_TCG="${LAB_ALLOW_TCG:-}" \
         timeout "$seconds" "$here/vm.sh" "$vm" -display none >"$out/qemu-$vm.log" 2>&1 &
     vm_pids+=($!)
 done
@@ -126,8 +171,8 @@ done
 wait "${pids[@]}" 2>/dev/null || true
 pids=()
 
-for vm in "${VMS[@]}"; do
-    cp "$LAB_DIR/$vm/serial.log" "$out/serial-$vm.log" 2>/dev/null || true
+for vm in "${checked[@]}"; do
+    cp "$VM_HOME/$vm/serial.log" "$out/serial-$vm.log" 2>/dev/null || true
 done
 cp "$RUN_DIR/dnsmasq.log" "$out/dnsmasq.log"
 # Ubuntu 26.04's AppArmor profile for tshark lets it open capture files only in

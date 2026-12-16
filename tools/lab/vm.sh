@@ -2,9 +2,14 @@
 # shellcheck source-path=SCRIPTDIR disable=SC2054 # QEMU options use commas.
 # Starts one PXE lab VM. Run "sudo tools/lab/network.sh up" first.
 # See docs/lab-setup.md.
-# Usage: tools/lab/vm.sh uefi|uefi2023|bios [extra QEMU arguments]
+# Usage: [LAB_NET=<n>] tools/lab/vm.sh uefi|uefi2023|bios [extra QEMU arguments]
 # The VM keeps its disk, firmware variables, TPM state, and serial log in
 # $LAB_DIR/<name>. LAB_DIR defaults to ~/deployarr-lab.
+# LAB_NET=<n>, from 1 to 8, starts the VM in that lab network, with its files
+# in $LAB_DIR/lab<n>/<name>. It needs no sudo either. The script refuses to
+# start the VM when the host has no room for one more lab VM, or while another
+# lab network holds the host for a timing run. See "Run several lab networks"
+# in docs/lab-setup.md.
 # LAB_NO_TPM=1 starts a UEFI VM with no TPM: no swtpm and no TPM device. Its
 # TPM state stays as it is for the next start. The bios VM has no TPM anyway.
 # LAB_DISK_BYTES=<bytes> sets the size of the VM's disk image, a multiple of
@@ -14,6 +19,8 @@
 set -euo pipefail
 # shellcheck source=lab.conf
 source "$(dirname "$0")/lab.conf"
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
 
 name=${1:-}
 shift || true
@@ -22,7 +29,11 @@ if [[ -z $name || -z ${VM_FIRMWARE[$name]:-} ]]; then
     exit 2
 fi
 firmware=${VM_FIRMWARE[$name]}
-dir=$LAB_DIR/$name
+dir=$VM_HOME/$name
+# The lock holds from the count of the lab VMs until QEMU runs.
+lab_lock
+lab_check_hold || exit 1
+lab_host_room "starting $name in lab network $LAB_NUM" 1 "the start needs" || exit 1
 mkdir -p "$dir"
 
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
@@ -65,8 +76,8 @@ if [[ -n $disk_bytes ]]; then
 fi
 
 args=(
-    -name "deployarr-lab-$name"
-    -smp 2 -m 4096
+    -name "$VM_PREFIX-$name"
+    -smp "$VM_CORES" -m "$VM_MEM_MIB"
     -uuid "${VM_UUID[$name]}"
     -smbios "type=2,serial=DEPLOYARR-LAB-${name^^}"
     -netdev "tap,id=net0,ifname=${VM_TAP[$name]},script=no,downscript=no"
@@ -92,11 +103,11 @@ if [[ $firmware == uefi ]]; then
         # A Unix socket path must be short, so the socket goes in /tmp. Ubuntu's
         # AppArmor profile for swtpm lets it create a socket there, and not in
         # $XDG_RUNTIME_DIR.
-        sock=/tmp/deployarr-lab-$(id -u)-$name-swtpm.sock
+        sock=/tmp/$VM_PREFIX-$(id -u)-$name-swtpm.sock
         rm -f "$sock"
         swtpm socket --tpm2 --tpmstate "dir=$dir/tpm" \
             --ctrl "type=unixio,path=$sock" \
-            --terminate --daemon --log "file=$dir/tpm/swtpm.log"
+            --terminate --daemon --log "file=$dir/tpm/swtpm.log" 9<&-
         for _ in $(seq 50); do
             [[ -S $sock ]] && break
             sleep 0.1
@@ -127,4 +138,8 @@ else
     )
 fi
 
+# A background process keeps the lock until QEMU runs, so the next start
+# counts this VM. QEMU itself does not get the lock.
+lab_hold_lock_until "$VM_PREFIX-$name"
+exec 9<&-
 exec qemu-system-x86_64 "${accel[@]}" "${args[@]}" "${display[@]}" "$@"
