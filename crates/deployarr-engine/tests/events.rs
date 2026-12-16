@@ -11,13 +11,28 @@ use deployarr_core::program::Program;
 use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::variable::VarName;
-use deployarr_engine::fake::{FakeExecutor, FakeProbe, FakeServer, FakeStorage, Script};
+use deployarr_engine::fake::{
+    FakeContent, FakeExecutor, FakeProbe, FakeSecrets, FakeServer, FakeStorage, Script,
+};
 use deployarr_engine::{
-    CmTrace, DeploymentId, Event, EventSink, ExecOutcome, RunState, Severity, StepEnd, Stop, run,
+    CmTrace, DeploymentId, Event, EventSink, ExecOutcome, RunState, Severity, StepEnd, StepFolders,
+    Stop, run,
 };
 use serde_json::{Value as Json, json};
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
+
+/// Step folders under a root that no step of the test writes to, with no
+/// content and no secrets.
+macro_rules! no_files {
+    () => {
+        &mut StepFolders::new(
+            std::env::temp_dir().join("deployarr-engine-no-files"),
+            &FakeContent::new(),
+            &mut FakeSecrets::new(),
+        )
+    };
+}
 
 fn id_text(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
@@ -167,6 +182,7 @@ fn a_step_logs_its_command_template_and_not_the_secret() {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut Tee(&mut events, &mut log),
@@ -283,6 +299,7 @@ fn no_event_and_no_log_line_holds_a_secret() {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut Tee(&mut events, &mut log),

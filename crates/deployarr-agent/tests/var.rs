@@ -21,10 +21,10 @@ use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::variable::VarName;
-use deployarr_engine::fake::{FakeProbe, FakeServer, FakeStorage};
+use deployarr_engine::fake::{FakeContent, FakeProbe, FakeSecrets, FakeServer, FakeStorage};
 use deployarr_engine::{
     DeploymentId, Event, ExecAction, ExecOutcome, Executor, Failure, FailureCause, RunState,
-    StepFailure, StepVars, Stop, run,
+    StepFailure, StepFolders, StepVars, Stop, run,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -177,6 +177,11 @@ fn run_step(state: &mut RunState, agent: &mut Agent) -> Stop {
         state,
         agent,
         &mut FakeServer::new(),
+        &mut StepFolders::new(
+            std::env::temp_dir().join("deployarr-agent-var-steps"),
+            &FakeContent::new(),
+            &mut FakeSecrets::new(),
+        ),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut events,

@@ -6,7 +6,7 @@
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold the rules that
 //! these tests cover.
 
-use deployarr_core::action::{Action, ActionKind, BuiltinAction, ReadinessDefaults};
+use deployarr_core::action::{Action, ActionKind, BuiltinAction, ContentRef, ReadinessDefaults};
 use deployarr_core::evaluate::{ConditionError, ProbeError, ProbeKind};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
@@ -16,16 +16,31 @@ use deployarr_core::store::{Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
 use deployarr_core::variable::{SettableVarName, VarName};
-use deployarr_engine::fake::{FakeExecutor, FakeProbe, FakeServer, FakeStorage, Script};
+use deployarr_engine::fake::{
+    Call, FakeContent, FakeExecutor, FakeProbe, FakeSecrets, FakeServer, FakeStorage, Script,
+};
 use deployarr_engine::{
     DeploymentId, Event, EventSink, ExecOutcome, Failure, FailureCause, FileStorage, InFlight,
     JournalEntry, LoadError, RunState, SaveWrite, ServerError, ServerRequest, StepEnd, StepFailure,
-    StepOutcome, StepProgress, StepResult, Stop, Storage, advance, load, read_journal, save,
+    StepFolders, StepOutcome, StepProgress, StepResult, Stop, Storage, advance, load, read_journal,
+    save,
 };
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
 const ACCESS_DENIED: i32 = 0x8007_0005_u32.cast_signed();
+
+/// Step folders under a root that no step of the test writes to, with no
+/// content and no secrets.
+macro_rules! no_files {
+    () => {
+        &mut StepFolders::new(
+            std::env::temp_dir().join("deployarr-engine-no-files"),
+            &FakeContent::new(),
+            &mut FakeSecrets::new(),
+        )
+    };
+}
 
 fn id_text(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
@@ -67,6 +82,42 @@ fn command(n: u32) -> Json {
 
 fn run_command(command: &str) -> Json {
     json!({ "run_command": { "command": command, "working_dir": null } })
+}
+
+/// A command with one step file, `step-<n>.ps1`, whose content
+/// [`script`] names.
+fn command_with_file(n: u32) -> Json {
+    step(
+        n,
+        json!({ "run_command": {
+            "command": format!(r"powershell -File %_StepDir%\step-{n}.ps1"),
+            "working_dir": null,
+            "files": [{ "name": format!("step-{n}.ps1"), "content": script(n).as_str() }],
+        } }),
+    )
+}
+
+/// The content of step `n`'s file.
+fn script(n: u32) -> ContentRef {
+    format!("scripts/step-{n}.ps1")
+        .parse()
+        .expect("a valid content reference")
+}
+
+/// A content source that holds the file of step `n`.
+fn content_for(n: u32) -> FakeContent {
+    let mut content = FakeContent::new();
+    content.insert(script(n), format!("Write-Output {n}").into_bytes());
+    content
+}
+
+/// The files in `root`. Empty when `root` does not exist.
+fn left_in(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    match std::fs::read_dir(root) {
+        Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("cannot list {}: {error}", root.display()),
+    }
 }
 
 fn set_variable(n: u32, name: &str, value: &str) -> Json {
@@ -185,6 +236,7 @@ fn run(
         state,
         executor,
         &mut FakeServer::new(),
+        no_files!(),
         probe,
         &mut FakeStorage::new(),
         sink,
@@ -197,11 +249,20 @@ fn run_through_reboots(
     state: &mut RunState,
     executor: &mut FakeExecutor,
     server: &mut FakeServer,
+    folders: &mut StepFolders<'_>,
     probe: &FakeProbe,
     storage: &mut FakeStorage,
 ) -> Stop {
     loop {
-        match deployarr_engine::run(state, executor, server, probe, storage, &mut Vec::new()) {
+        match deployarr_engine::run(
+            state,
+            executor,
+            server,
+            folders,
+            probe,
+            storage,
+            &mut Vec::new(),
+        ) {
             Stop::Reboot { .. } => {
                 let saved = load(storage)
                     .expect("the state file loads")
@@ -615,6 +676,7 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
             &mut state,
             &mut executor,
             &mut FakeServer::new(),
+            no_files!(),
             &probe,
             &mut storage,
             &mut Vec::new()
@@ -636,6 +698,7 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
             &mut state,
             &mut executor,
             &mut FakeServer::new(),
+            no_files!(),
             &probe,
             &mut storage,
             &mut Vec::new()
@@ -653,6 +716,7 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
             &mut state,
             &mut executor,
             &mut FakeServer::new(),
+            no_files!(),
             &probe,
             &mut storage,
             &mut Vec::new()
@@ -665,8 +729,9 @@ fn reboots_go_to_the_next_step_or_run_the_same_step_again() {
 }
 
 /// A 20-step sequence with groups, conditions, variables, failures,
-/// reboots, and a `ServerCall` in an add-on step's expansion.
-fn twenty_steps() -> (Program, FakeExecutor, FakeServer, FakeProbe) {
+/// reboots, a step with files, and a `ServerCall` in an add-on step's
+/// expansion. The content source holds the step file.
+fn twenty_steps() -> (Program, FakeExecutor, FakeServer, FakeProbe, FakeContent) {
     let children = vec![
         set_variable(2, "Stage", "start"),
         command(3),
@@ -687,7 +752,7 @@ fn twenty_steps() -> (Program, FakeExecutor, FakeServer, FakeProbe) {
         group(
             19,
             vec![
-                command(20),
+                command_with_file(20),
                 command(21),
                 set_variable(22, "Drive", "%SystemDrive%"),
             ],
@@ -730,12 +795,13 @@ fn twenty_steps() -> (Program, FakeExecutor, FakeServer, FakeProbe) {
         .env("SystemDrive", "C:")
         .file(&path(6), Ok(true))
         .file(&path(18), Ok(true));
-    (program, executor, server, probe)
+    (program, executor, server, probe, content_for(20))
 }
 
 #[test]
 fn a_twenty_step_sequence_runs_to_the_end_and_two_runs_end_equal() {
-    let (program, executor, server, probe) = twenty_steps();
+    let (program, executor, server, probe, content) = twenty_steps();
+    let root = temp_dir("twenty-steps");
     let steps = program
         .instrs()
         .iter()
@@ -752,11 +818,13 @@ fn a_twenty_step_sequence_runs_to_the_end_and_two_runs_end_equal() {
             &mut state,
             &mut executor,
             &mut server,
+            &mut StepFolders::new(&root, &content, &mut FakeSecrets::new()),
             &probe,
             &mut FakeStorage::new(),
         );
         assert_eq!(stop, Stop::Finished);
         assert_eq!(state.pc, state.program.end());
+        assert_eq!(left_in(&root), Vec::<std::path::PathBuf>::new());
         ends.push((state, executor, server));
     }
     assert_eq!(ends[0], ends[1]);
@@ -789,6 +857,26 @@ fn a_twenty_step_sequence_runs_to_the_end_and_two_runs_end_equal() {
         .collect();
     assert_eq!(called(executor), expected);
     assert_eq!(state.last, succeeded(25));
+    // Step 20 found its file in its folder, and the steps without files
+    // found no folder.
+    for call in executor.calls() {
+        let files: Vec<(&str, &[u8])> = call
+            .files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        if call.node == id(20) {
+            assert_eq!(files, [("step-20.ps1", b"Write-Output 20".as_slice())]);
+            let dir = root.join(id_text(20));
+            assert_eq!(
+                call.texts,
+                [format!(r"powershell -File {}\step-20.ps1", dir.display())]
+            );
+        } else {
+            assert_eq!(files, [], "step {:?}", call.node);
+        }
+    }
+    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The end of a run with no crash: its state, the steps the executor ran,
@@ -797,17 +885,25 @@ fn run_without_crash(
     program: &Program,
     executor: &FakeExecutor,
     server: &FakeServer,
+    folders: &mut StepFolders<'_>,
     probe: &FakeProbe,
-) -> (RunState, Vec<NodeId>, Vec<ServerRequest>, FakeStorage) {
+) -> (RunState, Vec<Call>, Vec<ServerRequest>, FakeStorage) {
     let mut executor = executor.clone();
     let mut server = server.clone();
     let mut storage = FakeStorage::new();
     let mut state = start(program.clone());
-    let stop = run_through_reboots(&mut state, &mut executor, &mut server, probe, &mut storage);
+    let stop = run_through_reboots(
+        &mut state,
+        &mut executor,
+        &mut server,
+        folders,
+        probe,
+        &mut storage,
+    );
     assert_eq!(stop, Stop::Finished);
     (
         state,
-        called(&executor),
+        executor.calls().to_vec(),
         server.effective().to_vec(),
         storage,
     )
@@ -821,9 +917,22 @@ fn decode(bytes: &[u8]) -> RunState {
 /// for the world outside the agent, so they carry on.
 #[test]
 fn a_crash_at_every_step_boundary_resumes_to_the_same_end() {
-    let (program, executor, server, probe) = twenty_steps();
-    let (expected, expected_calls, expected_effective, mut expected_storage) =
-        run_without_crash(&program, &executor, &server, &probe);
+    let (program, executor, server, probe, content) = twenty_steps();
+    let root = temp_dir("crash-at-every-boundary");
+    let mut secrets = FakeSecrets::new();
+    let (expected, expected_calls, expected_effective, mut expected_storage) = run_without_crash(
+        &program,
+        &executor,
+        &server,
+        &mut StepFolders::new(&root, &content, &mut secrets),
+        &probe,
+    );
+    assert!(
+        expected_calls
+            .iter()
+            .any(|call| call.node == id(20) && call.files.len() == 1),
+        "step 20 ran with its file"
+    );
     assert_eq!(
         expected_effective
             .iter()
@@ -840,6 +949,7 @@ fn a_crash_at_every_step_boundary_resumes_to_the_same_end() {
         let mut server = server.clone();
         let mut storage = FakeStorage::new();
         let mut state = start(program.clone());
+        let mut folders = StepFolders::new(&root, &content, &mut secrets);
         // Run `boundary` instructions. Each one ends at a step boundary, or
         // inside a group's or a skipped step's instruction.
         let mut finished = false;
@@ -848,6 +958,7 @@ fn a_crash_at_every_step_boundary_resumes_to_the_same_end() {
                 &mut state,
                 &mut executor,
                 &mut server,
+                &mut folders,
                 &probe,
                 &mut storage,
                 &mut Vec::new(),
@@ -874,12 +985,18 @@ fn a_crash_at_every_step_boundary_resumes_to_the_same_end() {
             &mut resumed,
             &mut executor,
             &mut server,
+            &mut folders,
             &probe,
             &mut storage,
         );
         assert_eq!(stop, Stop::Finished, "crash at {boundary}");
         assert_eq!(resumed, expected, "crash at {boundary}");
-        assert_eq!(called(&executor), expected_calls, "crash at {boundary}");
+        assert_eq!(executor.calls(), expected_calls, "crash at {boundary}");
+        assert_eq!(
+            left_in(&root),
+            Vec::<std::path::PathBuf>::new(),
+            "crash at {boundary}"
+        );
         assert_eq!(
             server.effective(),
             expected_effective,
@@ -896,12 +1013,16 @@ fn a_crash_at_every_step_boundary_resumes_to_the_same_end() {
     // reboots and runs again, and the instructions that group 9's false
     // condition skips.
     assert!(crashes > 20, "{crashes} crashes");
+    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
 fn a_save_stopped_at_any_write_leaves_the_old_or_the_new_state() {
-    let (program, executor, server, probe) = twenty_steps();
-    let (_, _, _, full) = run_without_crash(&program, &executor, &server, &probe);
+    let (program, executor, server, probe, content) = twenty_steps();
+    let root = temp_dir("save-stopped-at-any-write");
+    let mut secrets = FakeSecrets::new();
+    let mut folders = StepFolders::new(&root, &content, &mut secrets);
+    let (_, _, _, full) = run_without_crash(&program, &executor, &server, &mut folders, &probe);
     let saves = full.saved();
 
     for writes in 0..full.writes() {
@@ -910,8 +1031,14 @@ fn a_save_stopped_at_any_write_leaves_the_old_or_the_new_state() {
         let mut storage = FakeStorage::new();
         storage.stop_after(writes);
         let mut state = start(program.clone());
-        let stop =
-            run_through_reboots(&mut state, &mut executor, &mut server, &probe, &mut storage);
+        let stop = run_through_reboots(
+            &mut state,
+            &mut executor,
+            &mut server,
+            &mut folders,
+            &probe,
+            &mut storage,
+        );
         let Stop::SaveFailed(error) = stop else {
             panic!("the run stopped at write {writes} with {stop:?}");
         };
@@ -941,7 +1068,14 @@ fn a_save_stopped_at_any_write_leaves_the_old_or_the_new_state() {
         // The run goes on from what the next start read. A command that the
         // stop interrupted fails.
         let mut resumed = loaded.unwrap_or_else(|| start(program.clone()));
-        let stop = run_through_reboots(&mut resumed, &mut executor, &mut server, &probe, &mut next);
+        let stop = run_through_reboots(
+            &mut resumed,
+            &mut executor,
+            &mut server,
+            &mut folders,
+            &probe,
+            &mut next,
+        );
         assert!(
             matches!(
                 &stop,
@@ -954,7 +1088,13 @@ fn a_save_stopped_at_any_write_leaves_the_old_or_the_new_state() {
             "write {writes}: {stop:?}"
         );
         read_journal(&mut next).expect("the journal reads past a torn record");
+        assert_eq!(
+            left_in(&root),
+            Vec::<std::path::PathBuf>::new(),
+            "write {writes}"
+        );
     }
+    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A crash at any write of a run with a `ServerCall`. The server took the
@@ -984,7 +1124,7 @@ fn a_crash_inside_a_server_call_replays_its_first_result() {
     let executor = FakeExecutor::new();
     let probe = FakeProbe::new();
     let (expected, expected_calls, expected_effective, full) =
-        run_without_crash(&program, &executor, &server, &probe);
+        run_without_crash(&program, &executor, &server, no_files!(), &probe);
     let copy = expected.vars.get(&name("Copy")).expect("step 3 set it");
     assert_eq!(copy.value(), &Value::from("first"));
 
@@ -995,8 +1135,14 @@ fn a_crash_inside_a_server_call_replays_its_first_result() {
         let mut storage = FakeStorage::new();
         storage.stop_after(writes);
         let mut state = start(program.clone());
-        let stop =
-            run_through_reboots(&mut state, &mut executor, &mut server, &probe, &mut storage);
+        let stop = run_through_reboots(
+            &mut state,
+            &mut executor,
+            &mut server,
+            no_files!(),
+            &probe,
+            &mut storage,
+        );
         assert!(
             matches!(stop, Stop::SaveFailed(_)),
             "write {writes}: {stop:?}"
@@ -1008,12 +1154,13 @@ fn a_crash_inside_a_server_call_replays_its_first_result() {
             &mut resumed,
             &mut executor,
             &mut server,
+            no_files!(),
             &probe,
             &mut storage,
         );
         assert_eq!(stop, Stop::Finished, "write {writes}");
         assert_eq!(resumed, expected, "write {writes}");
-        assert_eq!(called(&executor), expected_calls, "write {writes}");
+        assert_eq!(executor.calls(), expected_calls, "write {writes}");
         assert_eq!(server.effective(), expected_effective, "write {writes}");
         replays += server.received().len() - server.effective().len();
     }
@@ -1051,6 +1198,7 @@ fn a_server_call_sends_its_values_and_assigns_the_answer_as_the_step() {
         &mut state,
         &mut FakeExecutor::new(),
         &mut server,
+        no_files!(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut Vec::new(),
@@ -1115,6 +1263,7 @@ fn a_server_call_that_names_a_secret_fails_its_step_and_sends_nothing() {
         &mut state,
         &mut executor,
         &mut server,
+        no_files!(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut events,
@@ -1164,6 +1313,7 @@ fn a_server_call_without_an_answer_fails_its_step() {
         &mut state,
         &mut executor,
         &mut server,
+        no_files!(),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut Vec::new(),
@@ -1200,6 +1350,7 @@ fn a_failed_save_stops_the_run_before_the_next_step_and_before_a_reboot() {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &probe,
         &mut storage,
         &mut Vec::new(),
@@ -1218,6 +1369,7 @@ fn a_failed_save_stops_the_run_before_the_next_step_and_before_a_reboot() {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &probe,
         &mut storage,
         &mut Vec::new(),
@@ -1238,6 +1390,7 @@ fn interrupt(step: Json) -> (Stop, RunState, FakeExecutor) {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut storage,
         &mut Vec::new(),
@@ -1253,6 +1406,7 @@ fn interrupt(step: Json) -> (Stop, RunState, FakeExecutor) {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut storage,
         &mut Vec::new(),
@@ -1329,6 +1483,7 @@ fn an_interrupted_step_keeps_its_progress_until_its_result() {
         &mut state,
         &mut FakeExecutor::new(),
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut storage,
         &mut Vec::new(),
@@ -1343,6 +1498,7 @@ fn an_interrupted_step_keeps_its_progress_until_its_result() {
         &mut state,
         &mut FakeExecutor::new(),
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut storage,
         &mut Vec::new(),
@@ -1416,6 +1572,7 @@ fn file_storage_saves_loads_and_journals() {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut storage,
         &mut Vec::new(),
@@ -1433,6 +1590,7 @@ fn file_storage_saves_loads_and_journals() {
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        no_files!(),
         &FakeProbe::new(),
         &mut storage,
         &mut Vec::new(),

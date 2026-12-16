@@ -10,13 +10,13 @@ use deployarr_core::store::Vars;
 use deployarr_engine::fake::{FakeProbe, FakeServer, FakeStorage};
 use deployarr_engine::{
     DeploymentId, Event, RunState, Server, ServerError, ServerRequest, Severity, StepFailure,
-    StepOutcome, StepResult, Stop, run,
+    StepFolders, StepOutcome, StepResult, Stop, run,
 };
 use serde_json::Value as Json;
 use uuid::Uuid;
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
-use super::{NOT_SUPPORTED, NoServer, WindowsExecutor};
+use super::{NOT_SUPPORTED, NoSecrets, NoServer, WindowsExecutor};
 use crate::content::ContentFolder;
 use crate::testing::{TestDir, id, powershell, sequence, set_variable};
 
@@ -42,15 +42,15 @@ fn run_steps(dir: &TestDir, children: Vec<Json>) -> (Stop, RunState, Vec<Event>)
     )
     .expect("the sequence plans");
     let mut state = RunState::new(DeploymentId(Uuid::nil()), program, Vars::new());
-    let mut executor = WindowsExecutor::new(
-        ContentFolder::new(dir.file(ContentFolder::NAME)),
-        dir.file("scripts"),
-    );
+    let content = ContentFolder::new(dir.file(ContentFolder::NAME));
+    let mut executor = WindowsExecutor::new(content.clone(), dir.file("scripts"));
+    let mut secrets = NoSecrets;
     let mut events = Vec::new();
     let stop = run(
         &mut state,
         &mut executor,
         &mut FakeServer::new(),
+        &mut StepFolders::new(dir.file("scripts"), &content, &mut secrets),
         &FakeProbe::new(),
         &mut FakeStorage::new(),
         &mut events,

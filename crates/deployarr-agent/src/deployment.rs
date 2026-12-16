@@ -21,7 +21,8 @@ use deployarr_core::plan::{Expansions, PlanErrors, plan};
 use deployarr_core::sequence::{AuthoredSequence, ParseError};
 use deployarr_core::store::Vars;
 use deployarr_engine::{
-    CmTrace, DeploymentId, FileStorage, LoadError, RunState, SaveError, Severity, Stop, load, save,
+    CmTrace, DeploymentId, FileStorage, LoadError, RunState, SaveError, Severity, StepFolders,
+    Stop, load, save,
 };
 use time::{OffsetDateTime, UtcOffset};
 use windows::Win32::Foundation::{
@@ -37,7 +38,7 @@ use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION
 use windows::core::HSTRING;
 
 use crate::content::ContentFolder;
-use crate::executor::{NoServer, WindowsExecutor};
+use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
 use crate::probe::WindowsProbe;
 
 #[cfg(test)]
@@ -314,11 +315,16 @@ fn run_with_log(content: &Path, paths: &Paths, log: &mut Log) -> Result<Deployme
             "SetThreadExecutionState failed, so the PC may sleep during the run",
         );
     }
-    let mut executor = WindowsExecutor::new(ContentFolder::new(content), &paths.scripts);
+    let content = ContentFolder::new(content);
+    let mut executor = WindowsExecutor::new(content.clone(), &paths.scripts);
+    // Each step's folder is `<scripts>\<node ID>`, beside the scripts.
+    let mut secrets = NoSecrets;
+    let mut folders = StepFolders::new(&paths.scripts, &content, &mut secrets);
     let stop = deployarr_engine::run(
         &mut state,
         &mut executor,
         &mut NoServer,
+        &mut folders,
         &WindowsProbe,
         &mut storage,
         log,
