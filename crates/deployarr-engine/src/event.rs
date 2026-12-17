@@ -10,6 +10,15 @@ use deployarr_core::store::{Redactor, Vars};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A step whose condition holds starts.
+    ///
+    /// Within one run, a `StepStart` can come with no [`Event::StepEnd`]
+    /// when the run stops with [`Stop::SaveFailed`](crate::Stop::SaveFailed)
+    /// or the process dies before the step's result. The next run then starts
+    /// the step again, with a second `StepStart`, or, when the state file
+    /// marks the step in flight, ends it as an interrupted step. A consumer,
+    /// such as the UI's step list, pairs a step's events by node across runs,
+    /// and treats a second `StepStart` for a node as the same step starting
+    /// again.
     StepStart {
         node: NodeId,
         kind: ActionKind,
@@ -19,8 +28,18 @@ pub enum Event {
         /// `SetVariable`'s value.
         templates: Vec<String>,
     },
-    /// A step ends. A step whose condition fails to evaluate ends without a
-    /// start.
+    /// A step ends.
+    ///
+    /// Within one run, a `StepEnd` can come with no [`Event::StepStart`] in
+    /// two cases:
+    ///
+    /// - A step whose condition fails to evaluate ends without a start.
+    /// - A step that a crash interrupted in an earlier run, and that does not
+    ///   run again, ends with no start in this run, because the earlier run
+    ///   emitted its `StepStart`. This happens when an interrupted
+    ///   `RunCommand` or `RunPowerShell` without `rerun_if_interrupted`
+    ///   fails, and when the folder that an interrupted step left cannot be
+    ///   deleted.
     StepEnd { node: NodeId, end: StepEnd },
     /// A line of text about a step or a group.
     Log {

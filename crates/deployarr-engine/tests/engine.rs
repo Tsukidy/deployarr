@@ -1459,6 +1459,124 @@ fn an_interrupted_command_fails_unless_it_may_run_again() {
     }
 }
 
+/// The `StepStart` and `StepEnd` events of node `n`, in order.
+fn step_events(events: &[Event], n: u32) -> Vec<Event> {
+    events
+        .iter()
+        .filter(|event| match event {
+            Event::StepStart { node, .. } | Event::StepEnd { node, .. } => *node == id(n),
+            Event::Log { .. } => false,
+        })
+        .cloned()
+        .collect()
+}
+
+fn step_start(n: u32) -> Event {
+    Event::StepStart {
+        node: id(n),
+        kind: ActionKind::RunCommand,
+        templates: vec![format!("cmd /c step {n}")],
+    }
+}
+
+#[test]
+fn an_interrupted_command_ends_in_the_next_run_with_no_start_in_it() {
+    let program = program(vec![command(2), command(3)]);
+    let mut storage = FakeStorage::new();
+    storage.stop_after(STEP_2_RESULT_SAVE);
+    let mut state = start(program.clone());
+    let mut first = Vec::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut FakeExecutor::new(),
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut first,
+    );
+    assert!(matches!(stop, Stop::SaveFailed(_)), "{stop:?}");
+    let ended = Event::StepEnd {
+        node: id(2),
+        end: StepEnd::Succeeded,
+    };
+    assert_eq!(step_events(&first, 2), vec![step_start(2), ended]);
+
+    let mut storage = storage.restart();
+    let mut state = resume(&mut storage, &program);
+    assert_eq!(state.in_flight, Some(InFlight { node: id(2) }));
+    let mut next = Vec::new();
+    let mut executor = FakeExecutor::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut next,
+    );
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(called(&executor), vec![]);
+    let failed = Event::StepEnd {
+        node: id(2),
+        end: StepEnd::Failed {
+            reason: StepFailure::Interrupted.to_string(),
+        },
+    };
+    assert_eq!(step_events(&next, 2), vec![failed]);
+}
+
+#[test]
+fn a_failed_in_flight_save_leaves_a_start_with_no_end_until_the_next_run() {
+    let program = program(vec![command(2), command(3)]);
+    // The save of step 2's `in_flight` stops at its temporary file, its
+    // flush, or its rename.
+    for writes in STEP_2_IN_FLIGHT_SAVE..STEP_2_IN_FLIGHT_SAVE + 3 {
+        let mut storage = FakeStorage::new();
+        storage.stop_after(writes);
+        let mut state = start(program.clone());
+        let mut first = Vec::new();
+        let stop = deployarr_engine::run(
+            &mut state,
+            &mut FakeExecutor::new(),
+            &mut FakeServer::new(),
+            no_files!(),
+            &FakeProbe::new(),
+            &mut storage,
+            &mut first,
+        );
+        assert!(matches!(stop, Stop::SaveFailed(_)), "{writes}: {stop:?}");
+        assert_eq!(step_events(&first, 2), vec![step_start(2)], "{writes}");
+
+        let mut storage = storage.restart();
+        let mut state = resume(&mut storage, &program);
+        assert_eq!(state.in_flight, None, "{writes}");
+        let mut next = Vec::new();
+        let mut executor = FakeExecutor::new();
+        let stop = deployarr_engine::run(
+            &mut state,
+            &mut executor,
+            &mut FakeServer::new(),
+            no_files!(),
+            &FakeProbe::new(),
+            &mut storage,
+            &mut next,
+        );
+        assert_eq!(stop, Stop::Finished, "{writes}");
+        assert_eq!(called(&executor), vec![id(2), id(3)], "{writes}");
+        let ended = Event::StepEnd {
+            node: id(2),
+            end: StepEnd::Succeeded,
+        };
+        assert_eq!(
+            step_events(&next, 2),
+            vec![step_start(2), ended],
+            "{writes}"
+        );
+    }
+}
+
 #[test]
 fn an_interrupted_typed_action_runs_again() {
     let restart = step(2, json!({ "restart": { "into": "installed_os" } }));
