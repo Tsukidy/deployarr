@@ -16,7 +16,15 @@ Usage: python3 -I experiment.py <command> ...
   qmp <socket> <log>         Log every QMP event of a VM. experiment.sh only.
   mon <socket> <command...>  Send one HMP command. experiment.sh only.
   procs                      List the lab processes: QEMU, dumpcap, swtpm, the
-                             PXE prototype, and the lab check. Exit 1 when one runs.
+                             PXE prototype, and the lab check, each with its lab
+                             network. Exit 1 when one runs in LAB_NET's lab network.
+  status-check               Read network.sh status on stdin and print each
+                             reason that LAB_NET's lab network is not ready for
+                             a run. Exit 1 when there is one.
+
+LAB_NET picks the lab network, as for every script in tools/lab. check prints
+the run's VM folder and lock for it. derive takes the lab network that the
+run recorded in its env.txt, and refuses a LAB_NET that names another.
 
 docs/lab-setup.md, section Run an experiment, describes the config file and
 the run folder. In short, the config is an INI file:
@@ -91,21 +99,26 @@ class Refused(Exception):
 
 # ---------- lab.conf ----------
 
-def lab_info(lab_conf=os.path.join(HERE, "lab.conf")):
-    """Read lab.conf with bash, as the lab scripts do."""
-    script = r'''
-set -eu
-source "$1"
-printf 'LAB_DIR\t%s\n' "$LAB_DIR"
-printf 'BRIDGE\t%s\n' "$BRIDGE"
-printf 'SERVER_IP\t%s\n' "$SERVER_IP"
-printf 'RUN_DIR\t%s\n' "$RUN_DIR"
+LAB_CONF = os.path.join(HERE, "lab.conf")
+# The names that lab_info reads from lab.conf. LAB_NET picks the lab network
+# whose names they are.
+LAB_NAMES = ("LAB_DIR", "LAB_NUM", "LAB_SUFFIX", "BRIDGE", "SERVER_IP", "PREFIX", "RUN_DIR", "PXE_NETNS",
+             "PXE_IF", "DHCP_NETNS", "DHCP_IP", "VM_PREFIX", "VM_HOME")
+
+
+def lab_info(lab_conf=LAB_CONF, env=None):
+    """Read lab.conf with bash, as the lab scripts do.
+
+    env adds to or replaces variables of this process's environment, such as
+    LAB_NET or LAB_DIR. A bad LAB_NET raises Refused with lab.conf's message."""
+    script = "set -eu\nsource \"$1\"\n" + "".join(f"printf '{k}\\t%s\\n' \"${k}\"\n" for k in LAB_NAMES) + r'''
 for v in "${VMS[@]}"; do
     printf 'VM\t%s\t%s\t%s\t%s\t%s\t%s\n' "$v" "${VM_FIRMWARE[$v]}" "${VM_MAC[$v]}" "${VM_TAP[$v]}" \
         "${VM_VNC[$v]}" "${VM_VARS[$v]:-}"
 done
 '''
-    r = subprocess.run(["bash", "-c", script, "lab.conf", lab_conf], capture_output=True, text=True)
+    r = subprocess.run(["bash", "-c", script, "lab.conf", lab_conf], capture_output=True, text=True,
+                       env=dict(os.environ, **(env or {})))
     if r.returncode != 0:
         raise Refused(f"cannot read {lab_conf}: {r.stderr.strip()}")
     info = {"vms": {}}
@@ -115,7 +128,41 @@ done
             info["vms"][p[1]] = {"firmware": p[2], "mac": p[3], "tap": p[4], "vnc": p[5], "vars": p[6]}
         else:
             info[p[0]] = p[1]
+    info["LAB_NUM"] = int(info["LAB_NUM"])
     return info
+
+
+_NETS = {}
+
+
+def lab_nets(lab_conf=LAB_CONF):
+    """The names of every lab network, 0 to 8, from lab.conf: {n: {bridge, server_ip, vm_prefix, taps}}.
+
+    taps maps each VM of lab.conf to its tap device."""
+    if lab_conf in _NETS:
+        return _NETS[lab_conf]
+    script = r'''
+set -eu
+for n in 0 1 2 3 4 5 6 7 8; do
+    (
+        LAB_NET=$n
+        source "$1"
+        printf 'NET\t%s\t%s\t%s\t%s' "$LAB_NUM" "$BRIDGE" "$SERVER_IP" "$VM_PREFIX"
+        for v in "${VMS[@]}"; do printf '\t%s=%s' "$v" "${VM_TAP[$v]}"; done
+        printf '\n'
+    )
+done
+'''
+    r = subprocess.run(["bash", "-c", script, "lab.conf", lab_conf], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Refused(f"cannot read the lab networks of {lab_conf}: {r.stderr.strip()}")
+    nets = {}
+    for line in r.stdout.splitlines():
+        p = line.split("\t")
+        nets[int(p[1])] = {"bridge": p[2], "server_ip": p[3], "vm_prefix": p[4],
+                           "taps": dict(x.split("=", 1) for x in p[5:])}
+    _NETS[lab_conf] = nets
+    return nets
 
 
 # ---------- The config ----------
@@ -259,6 +306,12 @@ def load(config_path, run, info):
     c["lab_dir"] = lab_dir
     c["mac"] = vm["mac"]
     c["vars"] = vm["vars"]
+    # vm.sh runs with LAB_DIR set to the run's folder, so the VM's folder is
+    # new for the run: <out>/<vm> on the default lab network, and
+    # <out>/lab<n>/<vm> on lab network n.
+    c["vmdir"] = vm_dir(c["out"], c["vm"], info["LAB_NUM"])
+    # One harness run at a time on each lab network.
+    c["lab_lock"] = os.path.join(lab_dir, "runs", f".lab{info['LAB_SUFFIX']}-run.lock")
     # The time limits around the stop rule, as in the earlier run scripts:
     # QEMU's timeout 120 s after the hard cap, the capture's 300 s after it,
     # and the prototype's 60 s after the capture's.
@@ -267,6 +320,11 @@ def load(config_path, run, info):
     c["proto_seconds"] = c["cap_seconds"] + 60
     c["store_rel"] = f"boot/{c['fw']}.bcd"
     return c
+
+
+def vm_dir(out, vm, net):
+    """VM_HOME/<vm> of lab.conf for lab network net, with LAB_DIR set to out."""
+    return os.path.join(lab_info(env={"LAB_DIR": out, "LAB_NET": str(net)})["VM_HOME"], vm)
 
 
 def sha256(path):
@@ -357,7 +415,7 @@ def check_run(c, checkout=REPO):
 def shell(c):
     keys = ("ticket", "run_folder", "worktree", "branch", "name", "lab_pin", "run", "vm", "fw", "mac", "chain",
             "root", "store_rel", "store_sha256", "loader_wait", "no_loader_cap", "hard_cap",
-            "qemu_timeout", "cap_seconds", "proto_seconds", "out", "vars", "config")
+            "qemu_timeout", "cap_seconds", "proto_seconds", "out", "vars", "config", "vmdir", "lab_lock")
     lines = [f"{k}={shlex.quote(str(c[k]))}" for k in keys]
     lines.append(f"built={1 if c['built'] else 0}")
     lines.append(f"quiet_after={shlex.quote(c.get('quiet_after', ''))}")
@@ -702,8 +760,33 @@ def root_hash_list(root):
             if not rel.endswith("boot.wim")]
 
 
+RECORD_NET = re.compile(r"^lab_net=([0-8]) .*$", re.M)
+
+
+def run_lab_net(c, environ=None):
+    """The lab network a finished run ran on, and its VM's MAC and folder.
+
+    The run's env.txt records it in its lab_net= line. A run with no such line
+    ran before the harness knew lab networks, so on the default one. LAB_NET,
+    when set to another number, is refused, so a derive never mixes the names
+    of two lab networks. Returns {"net", "mac", "vmdir"}."""
+    environ = os.environ if environ is None else environ
+    line = RECORD_NET.search(read(os.path.join(c["out"], "env.txt")) or "")
+    net = int(line.group(1)) if line else 0
+    asked = environ.get("LAB_NET", "")
+    if asked and asked != str(net):
+        raise Refused(f"the run {c['run']} ran on lab network {net}, not LAB_NET={asked}. Unset LAB_NET.")
+    info = lab_info(env={"LAB_DIR": c["out"], "LAB_NET": str(net)})
+    vmdir = os.path.join(info["VM_HOME"], c["vm"])
+    recorded = re.search(r" vmdir=(.*)$", line.group(0)) if line else None
+    if recorded and recorded.group(1) != vmdir:
+        raise Refused(f"the run {c['run']} recorded the VM folder {recorded.group(1)} in env.txt, not {vmdir}")
+    return {"net": net, "mac": info["vms"][c["vm"]]["mac"], "vmdir": vmdir}
+
+
 def derive(c):
     out, name = c["out"], f"{c['name']}-{c['run']}"
+    net = run_lab_net(c)
     d = os.path.join(out, "derived")
     commit = os.path.join(c["run_folder"], "commit")
     full, dumplog = os.path.join(out, "capture.pcapng"), os.path.join(out, "dumpcap.log")
@@ -796,7 +879,7 @@ def derive(c):
         fail.append("a served path is outside the run's root")
 
     # The VM's DHCP packets, and WinPE's own (option 60 MSFT 5.0).
-    rc, text = tshark(["-Y", f"dhcp && eth.src == {c['mac']}", "-T", "fields", "-E", "separator=/t",
+    rc, text = tshark(["-Y", f"dhcp && eth.src == {net['mac']}", "-T", "fields", "-E", "separator=/t",
                        "-e", "frame.number", "-e", "frame.time_epoch", "-e", "dhcp.option.dhcp",
                        "-e", "dhcp.option.vendor_class_id"], copy, tlog)
     if rc != 0:
@@ -843,7 +926,7 @@ def derive(c):
     # Secure Boot, for a UEFI VM.
     if c["fw"] == "uefi":
         tool = os.path.join(c["lab_dir"], "venv", "bin", "virt-fw-vars")
-        vars_fd = os.path.join(out, c["vm"], "vars.fd")
+        vars_fd = os.path.join(net["vmdir"], "vars.fd")
         sb = ["## the copy check before the run (vmfolder.txt)", (read(os.path.join(out, "vmfolder.txt")) or "").rstrip("\n"),
               f"## virt-fw-vars --print of {vars_fd} after the run"]
         for extra in ([], ["--verbose"]):
@@ -1021,55 +1104,150 @@ def copy_run(c):
 
 # ---------- Lab processes ----------
 
-def process_kind(argv, comm):
-    """The lab process that a process is, from its name and argument vector, or None.
-
-    Only the program and its own arguments count, never a word anywhere in a
-    command line, so a shell, an editor, or a grep that names check.sh,
-    dumpcap, swtpm, or pxe_prototype.py is not a lab process."""
-    if not argv:
-        return None
-    prog = os.path.basename(argv[0])
-    if prog.startswith("qemu-system"):
-        name = argv[argv.index("-name") + 1] if "-name" in argv[:-1] else ""
-        return "a lab VM runs" if name.startswith("deployarr-lab-") else "a QEMU runs"
-    if comm == "dumpcap":
-        return "a dumpcap runs"
-    if comm == "swtpm":
-        return "a swtpm runs"
-    script = next((a for a in argv[1:] if not a.startswith("-")), "")
-    if prog.startswith("python") and os.path.basename(script) == "pxe_prototype.py":
-        return "a PXE prototype runs"
-    if prog in ("bash", "sh") and os.path.basename(script) == "check.sh":
-        return "a lab check runs"
+def option(argv, name):
+    """The value of a long or short option, as "-i x", "-ix", "--opt x", or "--opt=x", or None."""
+    for i, a in enumerate(argv):
+        if a == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if name.startswith("--") and a.startswith(name + "="):
+            return a[len(name) + 1:]
+        if not name.startswith("--") and a.startswith(name) and len(a) > len(name):
+            return a[len(name):]
     return None
 
 
+def process_kind(argv, comm, parent_argv=None, nets=None):
+    """The lab process that a process is, and its lab network: (kind, net), or (None, None).
+
+    Only the program and its own arguments count, never a word anywhere in a
+    command line, so a shell, an editor, or a grep that names check.sh,
+    dumpcap, swtpm, or pxe_prototype.py is not a lab process. The lab network
+    comes from a name of lab.conf in the process's own arguments, matched
+    whole: QEMU's -name or tap, dumpcap's bridge, swtpm's socket, or the
+    prototype's server address. A lab check takes it from LAB_NET=<n> in its
+    parent's arguments, as "sudo env LAB_NET=<n> tools/lab/check.sh" gives,
+    and otherwise is the default lab network's, because sudo resets the
+    environment. net is None when no lab network's name matches."""
+    if not argv:
+        return None, None
+    nets = lab_nets() if nets is None else nets
+    prog = os.path.basename(argv[0])
+    if prog.startswith("qemu-system"):
+        name = argv[argv.index("-name") + 1] if "-name" in argv[:-1] else ""
+        for n, x in nets.items():
+            if name in {f"{x['vm_prefix']}-{vm}" for vm in x["taps"]}:
+                return "a lab VM runs", n
+        parts = {p for a in argv for p in a.split(",")}
+        return "a QEMU runs", next((n for n, x in nets.items()
+                                    if any(f"ifname={t}" in parts for t in x["taps"].values())), None)
+    if comm == "dumpcap":
+        iface = option(argv[1:], "-i") or option(argv[1:], "--interface")
+        return "a dumpcap runs", next((n for n, x in nets.items() if x["bridge"] == iface), None)
+    if comm == "swtpm":
+        parts = {p for a in argv for p in a.split(",")}
+        for n, x in nets.items():
+            for vm in x["taps"]:
+                pat = re.compile(rf"path=/tmp/{re.escape(x['vm_prefix'])}-[0-9]+-{re.escape(vm)}-swtpm\.sock")
+                if any(pat.fullmatch(p) for p in parts):
+                    return "a swtpm runs", n
+        return "a swtpm runs", None
+    script = next((a for a in argv[1:] if not a.startswith("-")), "")
+    if prog.startswith("python") and os.path.basename(script) == "pxe_prototype.py":
+        ip = option(argv[1:], "--server-ip")
+        return "a PXE prototype runs", next((n for n, x in nets.items() if x["server_ip"] == ip), None)
+    if prog in ("bash", "sh") and os.path.basename(script) == "check.sh":
+        net = 0
+        for a in parent_argv or []:
+            m = re.fullmatch(r"LAB_NET=([0-8]?)", a)
+            if m:
+                net = int(m.group(1) or 0)
+        return "a lab check runs", net
+    return None, None
+
+
 def lab_processes(proc="/proc"):
-    """(pid, kind, argv) of each lab process under proc."""
+    """(pid, kind, net, argv) of each lab process under proc."""
+    def argv_of(pid):
+        with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+            return [a.decode("utf-8", "replace") for a in f.read().split(b"\0")[:-1]]
+
     out = []
     for pid in sorted((d for d in os.listdir(proc) if d.isdigit()), key=int):
         try:
-            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
-                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0")[:-1]]
+            argv = argv_of(pid)
             with open(os.path.join(proc, pid, "comm"), encoding="utf-8", errors="replace") as f:
                 comm = f.read().strip()
         except OSError:
             continue
-        kind = process_kind(argv, comm)
+        parent_argv = None
+        try:
+            with open(os.path.join(proc, pid, "status"), encoding="utf-8", errors="replace") as f:
+                ppid = next((x.split()[1] for x in f if x.startswith("PPid:")), "")
+            if ppid.isdigit() and ppid != "0":
+                parent_argv = argv_of(ppid)
+        except (OSError, IndexError):
+            pass
+        kind, net = process_kind(argv, comm, parent_argv)
         if kind:
-            out.append((int(pid), kind, argv))
+            out.append((int(pid), kind, net, argv))
     return out
 
 
-def procs(proc="/proc"):
-    """Print each lab process, then one BUSY line per kind. Exit 1 when any runs."""
+def procs(proc="/proc", own=None):
+    """Print each lab process with its lab network, then one line per kind.
+
+    A BUSY line names a kind that runs in this lab network, own, which is
+    LAB_NET's. An OTHER line names a kind that runs in another lab network or
+    in none, and does not make this one busy. Exit 1 when a BUSY line exists."""
+    own = lab_info()["LAB_NUM"] if own is None else own
     found = lab_processes(proc)
-    for pid, kind, argv in found:
-        print(f"{pid} {' '.join(argv)}")
-    for kind in dict.fromkeys(k for _, k, _ in found):
-        print(f"BUSY {kind}")
-    return 1 if found else 0
+    for pid, kind, net, argv in found:
+        print(f"{pid} net={'none' if net is None else net} {' '.join(argv)}")
+    busy = list(dict.fromkeys(k for _, k, n, _ in found if n == own))
+    for kind in busy:
+        print(f"BUSY {kind} in lab network {own}")
+    for kind, net in dict.fromkeys((k, n) for _, k, n, _ in found if n != own):
+        print(f"OTHER {kind} " + ("in no lab network" if net is None else f"in lab network {net}"))
+    return 1 if busy else 0
+
+
+def status_check(text, info):
+    """The reasons that network.sh status text shows a lab network that is not ready for a run.
+
+    info is lab_info() of that lab network. No reason means ready."""
+    lines = text.splitlines()
+    net, bridge, ip = info["LAB_NUM"], info["BRIDGE"], re.escape(info["SERVER_IP"])
+    reasons = []
+
+    def has(pattern):
+        return any(re.search(pattern, x) for x in lines)
+
+    if not any(f"dnsmasq is running in namespace {info['DHCP_NETNS']} at {info['DHCP_IP']}," in x for x in lines):
+        reasons.append(f"dnsmasq is not running in {info['DHCP_NETNS']} at {info['DHCP_IP']}")
+    for vm, v in info["vms"].items():
+        if not has(rf"^{re.escape(v['tap'])}\s.*NO-CARRIER"):
+            reasons.append(f"{v['tap']} of {vm} is missing or has a carrier")
+    for x in lines:
+        if x.rstrip().endswith("is missing") or x.startswith("Namespace "):
+            reasons.append(f"status says: {x.strip()}")
+        m = re.match(r"^The lab host is held for a timing run by lab network (\S+)\.$", x)
+        if m and m.group(1) != str(net):
+            reasons.append(f"the lab host is held for a timing run by lab network {m.group(1)}")
+    if net == 0:
+        if not has(rf"^{re.escape(bridge)}\s+UP\s+{ip}/{info['PREFIX']}(\s|$)"):
+            reasons.append(f"{bridge} is not UP with {info['SERVER_IP']}/{info['PREFIX']}")
+        if not has(r"^The uplink is off"):
+            reasons.append("no line starts with 'The uplink is off'")
+        if not has(rf"^The host forwards no IPv4 packet between {re.escape(bridge)} and another interface"):
+            reasons.append(f"no isolation table line: the host may forward IPv4 from {bridge}")
+    else:
+        if not has(rf"^{re.escape(bridge)}\s+UP\s"):
+            reasons.append(f"{bridge} is not UP")
+        if not has(rf"^{re.escape(info['PXE_IF'])}(@\S+)?\s+UP\s+{ip}/{info['PREFIX']}(\s|$)"):
+            reasons.append(f"{info['PXE_IF']} in {info['PXE_NETNS']} is not UP with {info['SERVER_IP']}/{info['PREFIX']}")
+        if not has(rf"^The host takes no part in {re.escape(bridge)}\. The rules:"):
+            reasons.append(f"no isolation table line: the host may take part in {bridge}")
+    return reasons
 
 
 # ---------- QEMU sockets ----------
@@ -1159,6 +1337,10 @@ def main(argv):
             return 0
         if len(a) == 1 and a[0] == "procs":
             return procs()
+        if len(a) == 1 and a[0] == "status-check":
+            reasons = status_check(sys.stdin.read(), lab_info())
+            print("\n".join(reasons))
+            return 1 if reasons else 0
         if len(a) == 3 and a[0] == "qmp":
             return qmp(a[1], a[2])
         if len(a) >= 3 and a[0] == "mon":

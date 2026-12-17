@@ -5,11 +5,21 @@
 # Runs one PXE lab experiment from a config file, and derives its results.
 # See docs/lab-setup.md, section Run an experiment.
 #
+# LAB_NET picks the lab network, as for every script in tools/lab, such as
+# LAB_NET=1 tools/lab/experiment.sh run <config> <run>. Every name comes from
+# lab.conf. A run on one lab network neither waits for nor refuses because of
+# a run on another.
+#
 # Usage:
-#   tools/lab/experiment.sh idle
-#       Print the idle check: IDLE when no lab process runs, no socket holds
-#       UDP 67, 69, or 4011, no lab VNC port is in use, every tap has no
-#       carrier, dnsmasq runs, and the uplink is off. Exit 1 when busy.
+#   [LAB_NET=<n>] tools/lab/experiment.sh idle
+#       Print the idle check of the lab network: IDLE when no lab process of
+#       it runs, the host has room for one more lab VM and no other lab
+#       network holds it, its bridge is up, no socket holds UDP 67, 69, or
+#       4011 in its PXE prototype's network stack, none of its VNC ports is in
+#       use, network.sh status shows it ready (dnsmasq runs, every tap has no
+#       carrier, and the uplink is off on the default lab network), and
+#       /dev/kvm is writable. Lab processes of other lab networks are listed
+#       as OTHER and do not make it busy. Exit 1 when busy.
 #   tools/lab/experiment.sh root <config> <run>
 #       Build the run's TFTP root from base and store (experiment.py root).
 #   tools/lab/experiment.sh run <config> <run>
@@ -22,28 +32,37 @@
 #   0  the run finished, whatever the boot did
 #   2  the config, a path, or a file stops the run (experiment.py check).
 #      Nothing was created or started.
-#   4  refused by a guard: a lock is held or the lab is not idle. Nothing was
-#      started. See <run_folder>/refused-<run>-<UTC>.txt.
+#   4  refused by a guard: a lock is held or the lab network is not idle.
+#      Nothing was started. See <run_folder>/refused-<run>-<UTC>.txt. A
+#      reason that starts "no room" or "held" names other lab networks' use
+#      of the host, and passes when they end.
 #   3  a lab fault after the start. The cleanup tried to stop what the run
 #      started. A process it could not stop is stamped *-still-running in
-#      times.txt and listed in leftovers.txt.
+#      times.txt and listed in leftovers.txt. When vm.sh refused the VM, such
+#      as for no room, fault.txt starts "vm.sh refused to start the VM".
 set -uo pipefail
 export LC_ALL=C TZ=UTC
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # shellcheck source=lab.conf
 source "$here/lab.conf"
+# lib.sh gives the hold and room checks that vm.sh makes. The harness never
+# takes its lab lock, which vm.sh holds only while it counts and starts a VM.
+# shellcheck source=lib.sh
+source "$here/lib.sh"
 
+# experiment.py reads LAB_NET from the environment, as this script does.
 py() { python3 -I "$here/experiment.py" "$@"; }
 
 idle() {
-    local busy=() vm port out rc t us up
+    local busy=() vm port out rc t us up sock line ss_in=() stack="the host stack" bridge_up=1
     t=$EPOCHREALTIME
     us=${t#*.}
     read -r up _ </proc/uptime
-    printf '## idle check %(%FT%T)T.%sZ epoch=%s uptime=%s\n' "${t%.*}" "${us:0:3}" "$t" "$up"
+    printf '## idle check of lab network %s %(%FT%T)T.%sZ epoch=%s uptime=%s\n' "$LAB_NUM" "${t%.*}" "${us:0:3}" "$t" "$up"
     # By process name and argument vector, so a shell or an editor whose
-    # command line names a lab program does not make the lab busy.
+    # command line names a lab program does not make the lab busy. Only the
+    # processes of this lab network count.
     echo "## experiment.py procs"
     out=$(py procs 2>&1)
     rc=$?
@@ -52,14 +71,40 @@ idle() {
     while IFS= read -r line; do
         busy+=("${line#BUSY }")
     done < <(grep '^BUSY ' <<<"$out")
-    echo "## sudo -n ss -ulpn 'sport = :67 or sport = :69 or sport = :4011'"
-    out=$(sudo -n ss -ulpn 'sport = :67 or sport = :69 or sport = :4011' 2>&1)
-    rc=$?
-    printf '%s\n' "$out"
-    if ((rc != 0)); then
-        busy+=("ss failed with exit $rc")
-    elif (($(printf '%s\n' "$out" | sed 1d | grep -c .) > 0)); then
-        busy+=("a socket holds UDP 67, 69, or 4011 in the host stack")
+    # The two host-wide refusals of vm.sh, so a run stops before it starts anything.
+    echo "## lab_check_hold"
+    if out=$(lab_check_hold 2>&1); then echo "not held"; else
+        printf '%s\n' "$out"
+        busy+=("held for a timing run: $out")
+    fi
+    echo "## lab_host_room"
+    if out=$(lab_host_room "starting a VM for a run in lab network $LAB_NUM" 1 "the run needs" 2>&1); then
+        echo "room for one more lab VM"
+    else
+        printf '%s\n' "$out"
+        busy+=("no room for one more lab VM: $out")
+    fi
+    # network.sh status of a lab network that is down can fail before it
+    # prints anything useful, so the bridge decides whether the network is up.
+    echo "## ip link show $BRIDGE"
+    if ! ip -br link show "$BRIDGE" 2>&1; then
+        bridge_up=0
+        busy+=("lab network $LAB_NUM is down: no $BRIDGE. Start it with $LAB_SUDO tools/lab/network.sh up.")
+    fi
+    if [[ -n $PXE_NETNS ]]; then
+        ss_in=(ip netns exec "$PXE_NETNS")
+        stack="namespace $PXE_NETNS"
+    fi
+    if ((bridge_up)); then
+        echo "## sudo -n ${ss_in[*]:+${ss_in[*]} }ss -ulpn 'sport = :67 or sport = :69 or sport = :4011'"
+        out=$(sudo -n "${ss_in[@]}" ss -ulpn 'sport = :67 or sport = :69 or sport = :4011' 2>&1)
+        rc=$?
+        printf '%s\n' "$out"
+        if ((rc != 0)); then
+            busy+=("ss in $stack failed with exit $rc")
+        elif (($(printf '%s\n' "$out" | sed 1d | grep -c .) > 0)); then
+            busy+=("a socket holds UDP 67, 69, or 4011 in $stack")
+        fi
     fi
     for vm in "${VMS[@]}"; do
         port=$((5900 + VM_VNC[$vm]))
@@ -68,25 +113,30 @@ idle() {
         printf '%s\n' "$out"
         (($(printf '%s\n' "$out" | sed 1d | grep -c .) > 0)) && busy+=("VNC port $port of $vm is in use")
         # vm.sh removes a socket that an earlier swtpm left, so it is no sign of a busy lab.
-        if [[ -e /tmp/deployarr-lab-$(id -u)-$vm-swtpm.sock ]]; then
-            echo "NOTE swtpm-socket-left: /tmp/deployarr-lab-$(id -u)-$vm-swtpm.sock. vm.sh removes it. Not BUSY."
+        sock=/tmp/$VM_PREFIX-$(id -u)-$vm-swtpm.sock
+        if [[ -e $sock ]]; then
+            echo "NOTE swtpm-socket-left: $sock. vm.sh removes it. Not BUSY."
         fi
     done
-    echo "## sudo -n $here/network.sh status"
-    out=$(sudo -n "$here/network.sh" status 2>&1)
-    rc=$?
-    printf '%s\n' "$out"
-    echo "status_rc=$rc"
-    ((rc == 0)) || busy+=("network.sh status failed with exit $rc")
-    grep -q '^The uplink is off' <<<"$out" || busy+=("no line starts with 'The uplink is off'")
-    grep -q "^The host forwards no IPv4 packet between $BRIDGE and another interface" <<<"$out" ||
-        busy+=("no isolation table line: the host may forward IPv4 from $BRIDGE")
-    grep -qF "dnsmasq is running in namespace $DHCP_NETNS at $DHCP_IP," <<<"$out" ||
-        busy+=("dnsmasq is not running in $DHCP_NETNS")
-    grep -q "^$BRIDGE .* ${SERVER_IP//./\\.}/$PREFIX " <<<"$out" || busy+=("$BRIDGE is not up with $SERVER_IP/$PREFIX")
-    for vm in "${VMS[@]}"; do
-        grep -q "^${VM_TAP[$vm]} .*NO-CARRIER" <<<"$out" || busy+=("${VM_TAP[$vm]} is missing or has a carrier")
-    done
+    if ((bridge_up)); then
+        echo "## sudo -n env LAB_NET=$LAB_NUM $here/network.sh status"
+        out=$(sudo -n env LAB_NET="$LAB_NUM" "$here/network.sh" status 2>&1)
+        rc=$?
+        printf '%s\n' "$out"
+        echo "status_rc=$rc"
+        ((rc == 0)) || busy+=("network.sh status failed with exit $rc")
+        echo "## experiment.py status-check"
+        out=$(py status-check <<<"$out" 2>&1)
+        rc=$?
+        printf '%s\n' "$out"
+        if ((rc > 1)); then
+            busy+=("experiment.py status-check failed with exit $rc")
+        elif ((rc == 1)); then
+            while IFS= read -r line; do
+                [[ -n $line ]] && busy+=("$line")
+            done <<<"$out"
+        fi
+    fi
     echo "## test -w /dev/kvm"
     if test -w /dev/kvm; then echo kvm-ok; else busy+=("/dev/kvm is not writable"); fi
     if ((${#busy[@]})); then
@@ -125,8 +175,8 @@ values=$(py check "$2" "$3") || exit 2
 ticket='' run_folder='' worktree='' branch='' name='' lab_pin='' run='' vm='' fw='' mac='' chain=''
 root='' store_rel='' store_sha256='' loader_wait='' no_loader_cap='' hard_cap=''
 qemu_timeout='' cap_seconds='' proto_seconds='' out='' vars='' config='' built='' quiet_after='' quiet_wait=''
+vmdir='' lab_lock=''
 eval "$values"
-vmdir=$out/$vm
 sock=$out/mon.sock
 qsock=$out/qmp.sock
 log=$out/prototype.log
@@ -140,19 +190,26 @@ store_bytes=$(stat -c %s "$root/$store_rel")
 proto_cmd_prefix="python3 -B $repo/tools/pxe-prototype/pxe_prototype.py "
 proto_pattern="^python3 -B $repo/tools/pxe-prototype/pxe_prototype\\.py "
 
+# The prototype of the default lab network runs in the host's network stack,
+# and the prototype of another lab network in that network's namespace.
+in_netns=()
+[[ -n $PXE_NETNS ]] && in_netns=(ip netns exec "$PXE_NETNS")
+
 # ---------- Guards ----------
-# One command at a time in the run folder, and one lab run at a time on the
-# host. Every child below gets 9>&- 8>&-, so no process outlives this script
-# holding a lock.
+# One command at a time in the run folder, and one lab run at a time on this
+# lab network: lab_lock is <LAB_DIR>/runs/.lab<n>-run.lock, .lab-run.lock on
+# the default one. Every child below gets 9>&- 8>&-, so no process outlives
+# this script holding a lock.
 exec 9>"$run_folder/.run.lock"
 flock -n 9 || { echo "another command holds $run_folder/.run.lock" >&2; exit 4; }
-exec 8>"$LAB_DIR/runs/.lab-run.lock"
-flock -n 8 || { echo "another lab run holds $LAB_DIR/runs/.lab-run.lock" >&2; exit 4; }
+exec 8>"$lab_lock"
+flock -n 8 || { echo "another lab run on lab network $LAB_NUM holds $lab_lock" >&2; exit 4; }
 utc=$(printf '%(%Y%m%dT%H%M%SZ)T' -1)
 pre=$(idle 2>&1)
 if ! grep -qx IDLE <<<"$pre"; then
     printf '%s\n' "$pre" >"$run_folder/refused-$run-$utc.txt"
-    echo "REFUSED: the lab is not idle. See $run_folder/refused-$run-$utc.txt." >&2
+    echo "REFUSED: lab network $LAB_NUM is not idle. See $run_folder/refused-$run-$utc.txt." >&2
+    grep '^BUSY: ' <<<"$pre" >&2
     exit 4
 fi
 lab_head=$(git -C "$repo" rev-parse HEAD 2>&1)
@@ -368,6 +425,7 @@ cleanup() {
     {
         echo "## after the run"
         py procs
+        echo "procs_rc=$?"
         echo "## end"
     } >"$out/leftovers.txt" 2>&1
     stamp end
@@ -381,6 +439,7 @@ stamp start
 {
     echo "ticket=$ticket run=$run vm=$vm fw=$fw chain=$chain name=$name"
     echo "config=$config sha256=$(sha256sum <"$config" | cut -c1-64)"
+    echo "lab_net=$LAB_NUM bridge=$BRIDGE server_ip=$SERVER_IP pxe_netns=${PXE_NETNS:-host} pxe_if=$PXE_IF vm_prefix=$VM_PREFIX vmdir=$vmdir"
     echo "root=$root store=$store_rel store_sha256=$store_sha256 store_bytes=$store_bytes built=$built"
     echo "stop loader_wait=$loader_wait no_loader_cap=$no_loader_cap hard_cap=$hard_cap quiet_after=${quiet_after:-none} quiet_wait=$quiet_wait"
     echo "limits qemu_timeout=$qemu_timeout cap_seconds=$cap_seconds proto_seconds=$proto_seconds"
@@ -412,11 +471,12 @@ stamp start
 } >"$out/env.txt" 2>&1
 
 # ---------- The fresh VM folder ----------
-# vm.sh runs with LAB_DIR=$out, so the VM's folder is new for this run. A
-# UEFI VM gets a checked copy of its variable store first, because vm.sh,
-# with LAB_DIR moved, would not find the 2023 template.
+# vm.sh runs with LAB_DIR=$out, so the VM's folder is new for this run:
+# $out/<vm>, or $out/lab<n>/<vm> on lab network n. A UEFI VM gets a checked
+# copy of its variable store first, because vm.sh, with LAB_DIR moved, would
+# not find the 2023 template.
 {
-    echo "vmdir=$vmdir (LAB_DIR=$out for vm.sh)"
+    echo "vmdir=$vmdir (LAB_DIR=$out LAB_NET=$LAB_NUM for vm.sh)"
     ls -la "$vmdir"
     if [[ $fw == uefi ]]; then
         cp "$vars" "$vmdir/vars.fd"
@@ -433,10 +493,12 @@ fi
 dnsmasq_lines=$(sudo -n wc -l "$RUN_DIR/dnsmasq.log" | cut -d' ' -f1)
 
 # ---------- The PXE prototype ----------
-# Under timeout, so it ends by itself even if this script is killed.
+# Under timeout, so it ends by itself even if this script is killed. ip netns
+# exec runs the prototype in place of itself, so the process tree stays sudo,
+# timeout, python3 on every lab network.
 stamp prototype-start
-sudo -n timeout -s INT -k 10 "$proto_seconds" python3 -B "$repo/tools/pxe-prototype/pxe_prototype.py" \
-    --server-ip "$SERVER_IP" --interface "$BRIDGE" --root "$root" --chain "$chain" --no-block-log \
+sudo -n timeout -s INT -k 10 "$proto_seconds" "${in_netns[@]}" python3 -B "$repo/tools/pxe-prototype/pxe_prototype.py" \
+    --server-ip "$SERVER_IP" --interface "$PXE_IF" --root "$root" --chain "$chain" --no-block-log \
     --log-file "$log" >"$out/prototype.out" 2>&1 9>&- 8>&- &
 proto_job=$!
 echo "$proto_job" >"$out/prototype-wrapper.pid"
@@ -447,7 +509,7 @@ if [[ -z $proto_pid ]]; then
     exit 3
 fi
 record_proc prototype "$proto_pid" "$proto_job"
-start_re=" started chain=$chain server_ip=${SERVER_IP//./\\.} interface=$BRIDGE root=$root dhcp_bind=0\\.0\\.0\\.0 dhcp_ports=67,4011 tftp=${SERVER_IP//./\\.}:69 bcd_uefi=boot\\\\uefi\\.bcd bcd_bios=boot\\\\bios\\.bcd .*answer_without_guid=false"
+start_re=" started chain=$chain server_ip=${SERVER_IP//./\\.} interface=$PXE_IF root=$root dhcp_bind=0\\.0\\.0\\.0 dhcp_ports=67,4011 tftp=${SERVER_IP//./\\.}:69 bcd_uefi=boot\\\\uefi\\.bcd bcd_bios=boot\\\\bios\\.bcd .*answer_without_guid=false"
 if ! grep -q "$start_re" "$log"; then
     fault "the prototype did not start with chain=$chain, root $root, ports 67 and 4011, and the default stores. See $out/prototype.out."
     exit 3
@@ -477,7 +539,7 @@ boot_id_before=$(cat /proc/sys/kernel/random/boot_id)
 stamp "host-boot-before boot_id=$boot_id_before"
 vm_start_epoch=${EPOCHREALTIME%.*}
 stamp vm-start
-LAB_DIR=$out timeout -k 15 "$qemu_timeout" "$here/vm.sh" "$vm" -display none \
+LAB_DIR=$out LAB_NET=$LAB_NUM timeout -k 15 "$qemu_timeout" "$here/vm.sh" "$vm" -display none \
     -monitor "unix:$sock,server,nowait" -qmp "unix:$qsock,server,nowait" >"$out/vm.out" 2>&1 9>&- 8>&- &
 tpid=$!
 echo "$tpid" >"$out/timeout.pid"
@@ -488,7 +550,15 @@ for _ in $(seq 300); do
     sleep 0.1
 done
 if [[ -z $qpid ]] || ! ours qemu "$qpid" "$tpid" || [[ ! -S $sock ]]; then
-    fault "QEMU did not start within 30 s. See $out/vm.out."
+    # vm.sh refuses a start with no room for one more lab VM or under another
+    # lab network's hold. Another lab network can take the room after the
+    # idle check.
+    refusal=$(grep -m 1 -E "^(Not starting |The lab host is held |Cannot read ${LAB_HOLD_FILE//./\\.}|Another lab script held the lab lock )" "$out/vm.out" 2>/dev/null)
+    if [[ -n $refusal ]]; then
+        fault "vm.sh refused to start the VM: $refusal"
+    else
+        fault "QEMU did not start within 30 s. See $out/vm.out."
+    fi
     exit 3
 fi
 record_proc qemu "$qpid" "$tpid"
@@ -496,7 +566,7 @@ py qmp "$qsock" "$out/qmp-events.log" >"$out/qmp-reader.out" 2>&1 9>&- 8>&- &
 qmp_job=$!
 echo "$qmp_job" >"$out/qmp-reader.pid"
 tr '\0' '\n' <"/proc/$qpid/cmdline" >"$out/qemu-cmdline.txt"
-if ! { grep -qx "deployarr-lab-$vm" "$out/qemu-cmdline.txt" && grep -q "ifname=$tap," "$out/qemu-cmdline.txt" &&
+if ! { grep -qx "$VM_PREFIX-$vm" "$out/qemu-cmdline.txt" && grep -q "ifname=$tap," "$out/qemu-cmdline.txt" &&
     grep -qx "unix:$sock,server,nowait" "$out/qemu-cmdline.txt" && grep -qx "unix:$qsock,server,nowait" "$out/qemu-cmdline.txt" &&
     grep -q "mac=$mac" "$out/qemu-cmdline.txt"; }; then
     fault "the QEMU command line is not the $vm VM's with this run's monitor"
@@ -580,8 +650,13 @@ if ! grep -q 'Packets received/dropped' "$dumplog"; then
     fault "dumpcap did not report its packet counts. See $dumplog."
     rc=3
 fi
-if grep -q . <(sed '1d;$d' "$out/leftovers.txt"); then
-    fault "a QEMU, dumpcap, swtpm, or prototype is still running. See $out/leftovers.txt."
+# Only a lab process of this lab network counts. Those of other lab networks
+# are OTHER lines, the runs of other tickets.
+if grep -q '^BUSY ' "$out/leftovers.txt"; then
+    fault "a QEMU, dumpcap, swtpm, prototype, or lab check of lab network $LAB_NUM is still running. See $out/leftovers.txt."
+    rc=3
+elif ! grep -qE '^procs_rc=[01]$' "$out/leftovers.txt"; then
+    fault "experiment.py procs failed after the run, so no process check was made. See $out/leftovers.txt."
     rc=3
 fi
 grep -q -E 'still-running|not-ours' "$times" && { fault "a process was not stopped cleanly. See $times."; rc=3; }

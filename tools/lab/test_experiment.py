@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zlib
 from pathlib import Path
 
@@ -81,14 +82,12 @@ class Lab:
         git_repo(self.worktree, {"docs/research/pxe-lab/captures/.keep": ""}, f"lab-{TICKET}-run-harness")
         self.checkout = self.base / "checkout"
         self.pin = git_repo(self.checkout, {"tools/lab/vm.sh": "vm\n", "tools/pxe-prototype/p.py": "p\n"}, "main")
-        self.env = dict(os.environ, LAB_DIR=str(self.lab))
-        old = os.environ.get("LAB_DIR")
-        os.environ["LAB_DIR"] = str(self.lab)
-        self.info = experiment.lab_info()
-        if old is None:
-            del os.environ["LAB_DIR"]
-        else:
-            os.environ["LAB_DIR"] = old
+        # The default lab network, whatever LAB_NET the tests run with.
+        self.env = dict(os.environ, LAB_DIR=str(self.lab), LAB_NET="")
+        self.info = self.lab_info()
+
+    def lab_info(self, net=""):
+        return experiment.lab_info(env={"LAB_DIR": str(self.lab), "LAB_NET": net})
 
     def experiment(self, **over):
         values = {"ticket": TICKET, "run_folder": str(self.run_folder), "worktree": str(self.worktree),
@@ -113,8 +112,38 @@ class Lab:
         path.write_text(text)
         return str(path)
 
-    def load(self, run="x-control", **kw):
-        return experiment.load(self.write(**kw), run, self.info)
+    def load(self, run="x-control", info=None, **kw):
+        return experiment.load(self.write(**kw), run, self.info if info is None else info)
+
+
+class LabNetTest(unittest.TestCase):
+    """lab_info reads the names of the lab network that LAB_NET picks from lab.conf."""
+
+    def test_each_lab_network_has_its_names(self):
+        cases = {
+            "": ("br-lab", "10.41.0.1", "", "br-lab", "deployarr-lab", "52:54:00:41:00:12", 0),
+            "0": ("br-lab", "10.41.0.1", "", "br-lab", "deployarr-lab", "52:54:00:41:00:12", 0),
+            "1": ("br-lab1", "10.42.0.1", "deployarr-lab1", "pxe0", "deployarr-lab1", "52:54:00:42:00:12", 1),
+            "8": ("br-lab8", "10.49.0.1", "deployarr-lab8", "pxe0", "deployarr-lab8", "52:54:00:49:00:12", 8),
+        }
+        for net, want in cases.items():
+            with self.subTest(net=net):
+                i = experiment.lab_info(env={"LAB_NET": net, "LAB_DIR": "/lab"})
+                self.assertEqual((i["BRIDGE"], i["SERVER_IP"], i["PXE_NETNS"], i["PXE_IF"], i["VM_PREFIX"],
+                                  i["vms"]["uefi2023"]["mac"], i["LAB_NUM"]), want)
+                self.assertEqual(i["VM_HOME"], "/lab" if want[-1] == 0 else f"/lab/lab{net}")
+
+    def test_a_bad_lab_net_is_refused_with_lab_confs_message(self):
+        with self.assertRaisesRegex(experiment.Refused, r"LAB_NET must be empty or a number from 0 to 8, not '9'"):
+            experiment.lab_info(env={"LAB_NET": "9"})
+
+    def test_the_table_of_every_lab_network(self):
+        nets = experiment.lab_nets()
+        self.assertEqual(sorted(nets), list(range(9)))
+        self.assertEqual(nets[0], {"bridge": "br-lab", "server_ip": "10.41.0.1", "vm_prefix": "deployarr-lab",
+                                   "taps": {"uefi": "tap-uefi", "uefi2023": "tap-uefi2023", "bios": "tap-bios"}})
+        self.assertEqual((nets[1]["bridge"], nets[1]["server_ip"], nets[1]["vm_prefix"], nets[1]["taps"]["bios"]),
+                         ("br-lab1", "10.42.0.1", "deployarr-lab1", "tap1-bios"))
 
 
 class ConfigTest(unittest.TestCase):
@@ -142,6 +171,18 @@ class ConfigTest(unittest.TestCase):
         values = experiment.shell(c)
         self.assertIn(f"run_folder={c['run_folder']}", values)
         self.assertIn("built=1", values)
+
+    def test_the_vm_folder_and_lock_follow_the_lab_network(self):
+        lab_dir = self.lab.lab.resolve()
+        c = self.lab.load()
+        values = experiment.shell(c).splitlines()
+        self.assertIn(f"vmdir={c['out']}/uefi2023", values)
+        self.assertIn(f"lab_lock={lab_dir}/runs/.lab-run.lock", values)
+        c = self.lab.load(info=self.lab.lab_info("1"))
+        values = experiment.shell(c).splitlines()
+        self.assertIn(f"vmdir={c['out']}/lab1/uefi2023", values)
+        self.assertIn(f"lab_lock={lab_dir}/runs/.lab1-run.lock", values)
+        self.assertIn("mac=52:54:00:42:00:12", values)
 
     def test_shell_values_are_quoted(self):
         c = self.lab.load()
@@ -368,8 +409,8 @@ class ShellRefusalTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_harness(self, config):
-        env = dict(self.lab.env, PATH=f"{self.bin}:{os.environ['PATH']}")
+    def run_harness(self, config, **extra):
+        env = dict(self.lab.env, PATH=f"{self.bin}:{os.environ['PATH']}", **extra)
         before = sorted(p.name for p in self.lab.run_folder.iterdir())
         r = subprocess.run(["bash", str(HERE / "experiment.sh"), "run", config, "x-control"],
                            capture_output=True, text=True, env=env)
@@ -390,6 +431,11 @@ class ShellRefusalTest(unittest.TestCase):
             store=str(other / "stores" / "uefi-x.bcd"))}))
         self.assertEqual(r.returncode, 2)
         self.assertRegex(r.stderr, r"parameter store = .*runs/445/stores/uefi-x\.bcd.*is outside")
+
+    def test_a_bad_lab_net_stops_the_run(self):
+        r = self.run_harness(self.lab.write(), LAB_NET="9")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("LAB_NET must be empty or a number from 0 to 8, not '9'.", r.stderr)
 
 
 class RequestsTest(unittest.TestCase):
@@ -590,7 +636,7 @@ class HashListTest(unittest.TestCase):
 
 
 class ProcessTest(unittest.TestCase):
-    """The idle and leftover checks match lab processes by name and argument vector."""
+    """The idle and leftover checks match lab processes by name and argument vector, with their lab network."""
 
     LAB = {
         "qemu-system-x86_64": (["qemu-system-x86_64", "-accel", "kvm", "-name", "deployarr-lab-uefi2023"],
@@ -613,38 +659,328 @@ class ProcessTest(unittest.TestCase):
         "vim": ["vim", "dumpcap", "swtpm"],
         "qemu-img": ["qemu-img", "create", "-f", "qcow2", "deployarr-lab-x"],
     }
+    PROTO = ["python3", "-B", "/x/tools/pxe-prototype/pxe_prototype.py"]
+    QEMU = ["qemu-system-x86_64", "-accel", "kvm"]
+    # (comm, argv, parent argv or None, kind, lab network)
+    NETS = [
+        ("qemu-system-x86", QEMU + ["-name", "deployarr-lab-uefi2023"], None, "a lab VM runs", 0),
+        ("qemu-system-x86", QEMU + ["-name", "deployarr-lab1-bios"], None, "a lab VM runs", 1),
+        ("qemu-system-x86", QEMU + ["-name", "deployarr-lab2-uefi"], None, "a lab VM runs", 2),
+        # A QEMU that vm.sh did not name is a lab VM of no lab network, unless it uses a tap of one.
+        ("qemu-system-x86", QEMU + ["-name", "deployarr-lab-x"], None, "a QEMU runs", None),
+        ("qemu-system-x86", QEMU + ["-netdev", "tap,id=net0,ifname=tap1-uefi,script=no"], None, "a QEMU runs", 1),
+        ("qemu-system-x86", QEMU + ["-netdev", "tap,id=net0,ifname=tap1-uefi2"], None, "a QEMU runs", None),
+        ("dumpcap", ["dumpcap", "-i", "br-lab", "-w", "-"], None, "a dumpcap runs", 0),
+        ("dumpcap", ["dumpcap", "-ibr-lab1", "-w", "-"], None, "a dumpcap runs", 1),
+        ("dumpcap", ["dumpcap", "-q", "-i", "br-lab2", "-f", "udp"], None, "a dumpcap runs", 2),
+        ("dumpcap", ["dumpcap", "-i", "eth0"], None, "a dumpcap runs", None),
+        ("swtpm", ["swtpm", "socket", "--ctrl", "type=unixio,path=/tmp/deployarr-lab2-1000-uefi2023-swtpm.sock"],
+         None, "a swtpm runs", 2),
+        ("swtpm", ["swtpm", "socket", "--ctrl", "type=unixio,path=/tmp/deployarr-lab-1000-uefi-swtpm.sock"],
+         None, "a swtpm runs", 0),
+        ("python3", PROTO + ["--server-ip", "10.43.0.1", "--interface", "pxe0"], None, "a PXE prototype runs", 2),
+        ("python3", PROTO + ["--server-ip=10.41.0.1"], None, "a PXE prototype runs", 0),
+        ("python3", PROTO + ["--server-ip", "10.41.0.10"], None, "a PXE prototype runs", None),
+        ("bash", ["bash", "tools/lab/check.sh", "uefi"], ["sudo", "env", "LAB_NET=2", "tools/lab/check.sh", "uefi"],
+         "a lab check runs", 2),
+        ("bash", ["bash", "tools/lab/check.sh"], ["sudo", "tools/lab/check.sh"], "a lab check runs", 0),
+        ("bash", ["bash", "tools/lab/check.sh"], None, "a lab check runs", 0),
+    ]
 
     def proc(self, root, entries):
-        for pid, (comm, argv) in enumerate(entries, start=100):
+        """A fake /proc: entries of (comm, argv) or (comm, argv, parent PID), from PID 100 on."""
+        for pid, entry in enumerate(entries, start=100):
+            comm, argv, ppid = (*entry, 1) if len(entry) == 2 else entry
             d = Path(root) / str(pid)
             d.mkdir()
             (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
             (d / "comm").write_text(comm + "\n")
+            (d / "status").write_text(f"Name:\t{comm}\nState:\tS (sleeping)\nPPid:\t{ppid}\n")
         (Path(root) / "self").mkdir()
+
+    def procs(self, root, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = experiment.procs(root, **kw)
+        return rc, out.getvalue().splitlines()
 
     def test_each_lab_process_is_found(self):
         for comm, (argv, kind) in self.LAB.items():
             with self.subTest(comm=comm):
-                self.assertEqual(experiment.process_kind(argv, comm), kind)
+                self.assertEqual(experiment.process_kind(argv, comm)[0], kind)
+
+    def test_each_lab_process_has_its_lab_network(self):
+        for comm, argv, parent, kind, net in self.NETS:
+            with self.subTest(argv=argv, parent=parent):
+                self.assertEqual(experiment.process_kind(argv, comm, parent), (kind, net))
 
     def test_a_command_line_that_names_a_lab_program_is_not_busy(self):
         for comm, argv in self.NOT_LAB.items():
             with self.subTest(comm=comm):
-                self.assertIsNone(experiment.process_kind(argv, comm))
+                self.assertEqual(experiment.process_kind(argv, comm), (None, None))
 
     def test_procs_on_a_proc_tree(self):
         with tempfile.TemporaryDirectory() as root:
             self.proc(root, list(self.NOT_LAB.items()))
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(experiment.procs(root), 0)
-            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(self.procs(root, own=0), (0, []))
         with tempfile.TemporaryDirectory() as root:
             self.proc(root, list(self.NOT_LAB.items()) + [("dumpcap", self.LAB["dumpcap"][0])])
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(experiment.procs(root), 1)
-            self.assertEqual(out.getvalue().splitlines(), ["107 dumpcap -i br-lab -w -", "BUSY a dumpcap runs"])
+            self.assertEqual(self.procs(root, own=0),
+                             (1, ["107 net=0 dumpcap -i br-lab -w -", "BUSY a dumpcap runs in lab network 0"]))
+
+    def test_only_the_own_lab_networks_processes_are_busy(self):
+        entries = [("dumpcap", ["dumpcap", "-i", "br-lab", "-w", "-"]),
+                   ("dumpcap", ["dumpcap", "-i", "br-lab1", "-w", "-"]),
+                   ("qemu-system-x86", ["qemu-system-x86_64", "-name", "other"]),
+                   ("sudo", ["sudo", "env", "LAB_NET=1", "tools/lab/check.sh"]),
+                   ("bash", ["bash", "tools/lab/check.sh"], 103)]
+        lines = ["100 net=0 dumpcap -i br-lab -w -", "101 net=1 dumpcap -i br-lab1 -w -",
+                 "102 net=none qemu-system-x86_64 -name other", "104 net=1 bash tools/lab/check.sh"]
+        with tempfile.TemporaryDirectory() as root:
+            self.proc(root, entries)
+            self.assertEqual(self.procs(root, own=0), (1, lines + [
+                "BUSY a dumpcap runs in lab network 0", "OTHER a dumpcap runs in lab network 1",
+                "OTHER a QEMU runs in no lab network", "OTHER a lab check runs in lab network 1"]))
+            with unittest.mock.patch.dict(os.environ, {"LAB_NET": "1"}):
+                self.assertEqual(self.procs(root), (1, lines + [
+                    "BUSY a dumpcap runs in lab network 1", "BUSY a lab check runs in lab network 1",
+                    "OTHER a dumpcap runs in lab network 0", "OTHER a QEMU runs in no lab network"]))
+        with tempfile.TemporaryDirectory() as root:
+            self.proc(root, [entries[1], entries[2], entries[3], ("bash", ["bash", "tools/lab/check.sh"], 102)])
+            rc, out = self.procs(root, own=0)
+            self.assertEqual(rc, 0, out)
+            self.assertFalse([x for x in out if x.startswith("BUSY ")], out)
+
+
+# What network.sh status printed on the lab host for a lab network that is
+# ready, copied from the lab runs of the isolated lab networks.
+STATUS_NET0 = """\
+br-lab           UP             10.41.0.1/24 fe80::64c4:eff:fe81:828d/64
+tap-uefi         DOWN           ce:77:03:b1:23:92 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap-uefi2023     DOWN           0a:2c:b6:18:11:fe <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap-bios         DOWN           72:35:3f:22:e9:d9 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>
+dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2, pid 8189, log /run/deployarr-lab/dnsmasq.log, leases /run/deployarr-lab/dnsmasq.leases
+dnsmasq options: option:router,10.41.0.1
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess
+UNCONN 0      0      0.0.0.0%dhcp0:67        0.0.0.0:*    users:(("dnsmasq",pid=8189,fd=4))
+The uplink is off. net.ipv4.ip_forward = 0.
+The host forwards no IPv4 packet between br-lab and another interface. The rules:
+table ip deployarr_lab_isolate {
+\tchain forward {
+\t\ttype filter hook forward priority filter; policy accept;
+\t\tiifname "br-lab" oifname "br-lab" accept
+\t\tiifname "br-lab" counter drop
+\t\toifname "br-lab" counter drop
+\t}
+}
+"""
+STATUS_NET1 = """\
+br-lab1          UP             d2:25:ec:d7:45:81 <BROADCAST,MULTICAST,UP,LOWER_UP>
+net.ipv6.conf.br-lab1.disable_ipv6 = 1
+tap1-uefi        DOWN           c6:13:13:e3:e0:7f <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap1-uefi2023    DOWN           de:65:d2:eb:bd:56 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap1-bios        DOWN           52:0f:15:41:02:2c <NO-CARRIER,BROADCAST,MULTICAST,UP>
+veth-lab1-pxe@if2 UP             ae:6d:aa:81:d8:7c <BROADCAST,MULTICAST,UP,LOWER_UP>
+veth-lab1-dhcp@if2 UP             9a:c8:22:e6:46:d2 <BROADCAST,MULTICAST,UP,LOWER_UP>
+The PXE prototype of lab network 1 runs in namespace deployarr-lab1:
+pxe0@if57        UP             10.42.0.1/24 fe80::185f:aff:fe6e:92b6/64
+dnsmasq is running in namespace deployarr-lab1-dhcp at 10.42.0.2, pid 14774, log /run/deployarr-lab1/dnsmasq.log, leases /run/deployarr-lab1/dnsmasq.leases
+dnsmasq options: option:router,10.42.0.1
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess
+UNCONN 0      0      0.0.0.0%dhcp0:67        0.0.0.0:*    users:(("dnsmasq",pid=14774,fd=4))
+The host takes no part in br-lab1. The rules:
+table netdev deployarr_lab1_isolate {
+\tchain ingress {
+\t\ttype filter hook ingress device "br-lab1" priority filter; policy drop;
+\t\tcounter drop
+\t}
+
+\tchain egress {
+\t\ttype filter hook egress device "br-lab1" priority filter; policy drop;
+\t\tcounter drop
+\t}
+}
+"""
+
+
+class StatusCheckTest(unittest.TestCase):
+    """status_check reads network.sh status of one lab network and names what is not ready."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.net0 = experiment.lab_info(env={"LAB_NET": ""})
+        cls.net1 = experiment.lab_info(env={"LAB_NET": "1"})
+
+    def changed(self, text, old, new):
+        self.assertIn(old, text)
+        return text.replace(old, new)
+
+    def test_a_ready_lab_network_gives_no_reason(self):
+        self.assertEqual(experiment.status_check(STATUS_NET0, self.net0), [])
+        self.assertEqual(experiment.status_check(STATUS_NET1, self.net1), [])
+        # ip -br ends each line with a space, which the texts above leave out.
+        for text, info in ((STATUS_NET0, self.net0), (STATUS_NET1, self.net1)):
+            spaced = re.sub(r"(?m)^(\S+\s+(UP|DOWN)\s.*)$", r"\1 ", text)
+            self.assertNotEqual(spaced, text)
+            self.assertEqual(experiment.status_check(spaced, info), [])
+
+    def test_one_lab_networks_status_does_not_pass_for_another(self):
+        self.assertIn("br-lab1 is not UP", experiment.status_check(STATUS_NET0, self.net1))
+        self.assertIn("br-lab is not UP with 10.41.0.1/24", experiment.status_check(STATUS_NET1, self.net0))
+
+    def test_the_default_lab_network(self):
+        cases = [
+            ("The uplink is off. net.ipv4.ip_forward = 0.\n",
+             "The uplink is on. net.ipv4.ip_forward = 1. Its rules:\n",
+             "no line starts with 'The uplink is off'"),
+            ("The host forwards no IPv4 packet between br-lab and another interface. The rules:\n", "",
+             "no isolation table line: the host may forward IPv4 from br-lab"),
+            ("tap-uefi2023     DOWN           0a:2c:b6:18:11:fe <NO-CARRIER,BROADCAST,MULTICAST,UP>",
+             "tap-uefi2023     UP             0a:2c:b6:18:11:fe <BROADCAST,MULTICAST,UP,LOWER_UP>",
+             "tap-uefi2023 of uefi2023 is missing or has a carrier"),
+            ("dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2,", "dnsmasq is not running\nx",
+             "dnsmasq is not running in deployarr-lab-dhcp at 10.41.0.2"),
+            ("veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>",
+             "veth-lab-dhcp is missing", "status says: veth-lab-dhcp is missing"),
+            ("10.41.0.1/24 fe80", "10.41.0.10/24 fe80", "br-lab is not UP with 10.41.0.1/24"),
+        ]
+        for old, new, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, experiment.status_check(self.changed(STATUS_NET0, old, new), self.net0))
+
+    def test_lab_network_1(self):
+        cases = [
+            ("The PXE prototype of lab network 1 runs in namespace deployarr-lab1:\n"
+             "pxe0@if57        UP             10.42.0.1/24 fe80::185f:aff:fe6e:92b6/64\n",
+             "Namespace deployarr-lab1 is missing\n", "status says: Namespace deployarr-lab1 is missing"),
+            ("10.42.0.1/24 fe80", "fe80", "pxe0 in deployarr-lab1 is not UP with 10.42.0.1/24"),
+            ("The host takes no part in br-lab1. The rules:",
+             "Found no table netdev deployarr_lab1_isolate, so the host's network stack can send and receive on br-lab1.",
+             "no isolation table line: the host may take part in br-lab1"),
+            ("tap1-bios        DOWN           52:0f:15:41:02:2c <NO-CARRIER,BROADCAST,MULTICAST,UP>\n",
+             "tap1-bios is missing\n", "tap1-bios of bios is missing or has a carrier"),
+        ]
+        for old, new, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, experiment.status_check(self.changed(STATUS_NET1, old, new), self.net1))
+
+    def test_a_hold_by_another_lab_network_is_a_reason(self):
+        held = "The lab host is held for a timing run by lab network {}.\n"
+        self.assertEqual(experiment.status_check(STATUS_NET1 + held.format(2), self.net1),
+                         ["the lab host is held for a timing run by lab network 2"])
+        self.assertEqual(experiment.status_check(STATUS_NET1 + held.format(1), self.net1), [])
+
+
+class ShellIdleTest(unittest.TestCase):
+    """experiment.sh idle checks its own lab network, with fake sudo, ip, and ss first on PATH.
+
+    The process list, the hold, the room, and /dev/kvm come from the machine
+    that runs the test, so the test reads only the lines it controls."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.bin, self.calls, self.status = d / "bin", d / "calls.txt", d / "status.txt"
+        self.bin.mkdir()
+        fakes = {
+            # ip -br link show <bridge> fails unless the bridge is in FAKE_BRIDGES.
+            "ip": 'echo "ip $*" >> "$CALLS"\ncase " $FAKE_BRIDGES " in *" $4 "*) echo "$4 UP";; '
+                  '*) echo "Device \\"$4\\" does not exist." >&2; exit 1;; esac\n',
+            "ss": 'echo "ss $*" >> "$CALLS"\necho "State Recv-Q Send-Q Local Address:Port"\n',
+            # sudo -n env LAB_NET=<n> .../network.sh status prints FAKE_STATUS, and
+            # sudo -n [ip netns exec <ns>] ss prints ss's header.
+            "sudo": 'echo "sudo $*" >> "$CALLS"\ncase "$*" in *network.sh\\ status) cat "$FAKE_STATUS";; '
+                    '*" ss "*) echo "State Recv-Q Send-Q Local Address:Port";; *) exit 1;; esac\n',
+        }
+        for tool, body in fakes.items():
+            (self.bin / tool).write_text("#!/bin/sh\n" + body)
+            (self.bin / tool).chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def idle(self, net, bridges, status=""):
+        self.status.write_text(status)
+        self.calls.write_text("")
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", LAB_NET=net, CALLS=str(self.calls),
+                   FAKE_BRIDGES=bridges, FAKE_STATUS=str(self.status))
+        r = subprocess.run(["bash", str(HERE / "experiment.sh"), "idle"], capture_output=True, text=True, env=env)
+        return r, [x[len("BUSY: "):] for x in r.stdout.splitlines() if x.startswith("BUSY: ")], self.calls.read_text()
+
+    def test_a_lab_network_that_is_down_is_named_and_status_is_not_asked(self):
+        r, busy, calls = self.idle("1", "")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("lab network 1 is down: no br-lab1. Start it with sudo env LAB_NET=1 tools/lab/network.sh up.",
+                      busy)
+        self.assertNotIn("network.sh status", calls)
+        self.assertNotIn("ss -ulpn", calls)
+        r, busy, calls = self.idle("", "br-lab1")
+        self.assertIn("lab network 0 is down: no br-lab. Start it with sudo tools/lab/network.sh up.", busy)
+        self.assertNotIn("network.sh status", calls)
+
+    def test_lab_network_1_is_checked_in_its_namespace_and_with_its_status(self):
+        r, busy, calls = self.idle("1", "br-lab br-lab1", STATUS_NET1)
+        self.assertIn("sudo -n ip netns exec deployarr-lab1 ss -ulpn sport = :67 or sport = :69 or sport = :4011",
+                      calls)
+        self.assertRegex(calls, r"sudo -n env LAB_NET=1 \S+/tools/lab/network\.sh status")
+        self.assertIn("status_rc=0", r.stdout)
+        self.assertEqual([x for x in busy if re.search(r"br-lab|pxe0|dnsmasq|tap|status|socket|ss ", x)], [])
+        r, busy, _ = self.idle("1", "br-lab1", STATUS_NET1.replace("The host takes no part in br-lab1.", "x"))
+        self.assertIn("no isolation table line: the host may take part in br-lab1", busy)
+
+    def test_the_default_lab_network_is_checked_in_the_host_stack(self):
+        r, busy, calls = self.idle("", "br-lab", STATUS_NET0)
+        self.assertIn("sudo -n ss -ulpn sport = :67 or sport = :69 or sport = :4011", calls)
+        self.assertRegex(calls, r"sudo -n env LAB_NET=0 \S+/tools/lab/network\.sh status")
+        self.assertEqual([x for x in busy if re.search(r"br-lab|dnsmasq|tap|uplink|status|socket|ss ", x)], [])
+        r, busy, _ = self.idle("", "br-lab", STATUS_NET0.replace("The uplink is off.", "The uplink is on."))
+        self.assertIn("no line starts with 'The uplink is off'", busy)
+
+
+class DeriveNetTest(unittest.TestCase):
+    """derive takes the lab network, the MAC, and the VM folder from the run's own record."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lab = Lab(self.tmp.name)
+        self.c = self.lab.load()
+        os.makedirs(self.c["out"])
+        self.env_txt = Path(self.c["out"]) / "env.txt"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def record(self, net=1, vmdir=None):
+        vmdir = vmdir or f"{self.c['out']}/lab{net}/uefi2023"
+        self.env_txt.write_text(
+            "ticket=570 run=x-control vm=uefi2023 fw=uefi chain=single name=test-page\n"
+            f"config={self.c['config']} sha256={'0' * 64}\n"
+            f"lab_net={net} bridge=br-lab{net} server_ip=10.4{net + 1}.0.1 pxe_netns=deployarr-lab{net} "
+            f"pxe_if=pxe0 vm_prefix=deployarr-lab{net} vmdir={vmdir}\n"
+            "root=x\n")
+
+    def test_the_recorded_lab_network_gives_its_mac_and_vm_folder(self):
+        self.record(1)
+        self.assertEqual(experiment.run_lab_net(self.c, {}),
+                         {"net": 1, "mac": "52:54:00:42:00:12", "vmdir": f"{self.c['out']}/lab1/uefi2023"})
+        self.assertEqual(experiment.run_lab_net(self.c, {"LAB_NET": "1"})["net"], 1)
+
+    def test_a_run_with_no_record_ran_on_the_default_lab_network(self):
+        self.assertEqual(experiment.run_lab_net(self.c, {}),
+                         {"net": 0, "mac": "52:54:00:41:00:12", "vmdir": f"{self.c['out']}/uefi2023"})
+        self.env_txt.write_text("ticket=570 run=x-control\n")
+        self.assertEqual(experiment.run_lab_net(self.c, {"LAB_NET": "0"})["net"], 0)
+
+    def test_another_lab_net_is_refused(self):
+        self.record(1)
+        with self.assertRaisesRegex(experiment.Refused, r"ran on lab network 1, not LAB_NET=0\. Unset LAB_NET\."):
+            experiment.run_lab_net(self.c, {"LAB_NET": "0"})
+
+    def test_a_recorded_vm_folder_that_differs_is_refused(self):
+        self.record(1, vmdir="/elsewhere/uefi2023")
+        with self.assertRaisesRegex(experiment.Refused, r"recorded the VM folder /elsewhere/uefi2023"):
+            experiment.run_lab_net(self.c, {})
 
 
 class NoPastTicketTest(unittest.TestCase):
