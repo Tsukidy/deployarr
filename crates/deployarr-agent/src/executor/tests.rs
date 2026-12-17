@@ -257,19 +257,14 @@ fn a_restart_into_win_pe_fails_its_step_and_says_that_it_is_not_supported_yet() 
 }
 
 #[test]
-fn no_server_fails_every_server_call_with_not_supported() {
+fn no_server_fails_every_server_call_because_it_has_no_server() {
     let request = ServerRequest {
         deployment: DeploymentId(Uuid::nil()),
         node: NodeId(Uuid::nil()),
         values: Vec::new(),
         max_runtime_secs: None,
     };
-    assert_eq!(
-        NoServer.call(&request),
-        Err(ServerError::Failed {
-            code: NOT_SUPPORTED
-        })
-    );
+    assert_eq!(NoServer.call(&request), Err(ServerError::NoServer));
 }
 
 #[test]

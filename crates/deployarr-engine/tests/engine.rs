@@ -1677,6 +1677,74 @@ fn a_server_call_without_an_answer_fails_its_step() {
     assert_eq!(called(&executor), []);
 }
 
+#[test]
+fn a_server_call_with_no_server_says_that_the_agent_has_no_server() {
+    let expansions = Expansions::from([(id(2), server_call(&[]))]);
+    let program = program_with(vec![add_on(2), command(3)], &expansions);
+    let node = server_call_node(&program);
+    let mut server = FakeServer::new();
+    server.answer(node, Err(ServerError::NoServer));
+    let mut executor = FakeExecutor::new();
+    let mut state = start(program);
+    let mut events = Vec::new();
+
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut server,
+        no_files!(),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    let failure = StepFailure::Server(ServerError::NoServer);
+    assert_eq!(
+        stop,
+        Stop::Failed(Failure {
+            node,
+            cause: FailureCause::Step(failure.clone()),
+        })
+    );
+    assert_eq!(called(&executor), []);
+    let reason = events
+        .iter()
+        .find_map(|event| match event {
+            Event::StepEnd {
+                node: ended,
+                end: StepEnd::Failed { reason },
+            } if *ended == node => Some(reason.clone()),
+            _ => None,
+        })
+        .expect("the step ends with a failure");
+    assert_eq!(reason, failure.to_string());
+    assert!(
+        reason.contains("the agent has no server to send the call to"),
+        "{reason}"
+    );
+    assert!(!reason.contains("failed the call with code"), "{reason}");
+}
+
+#[test]
+fn a_server_error_keeps_its_serde_form() {
+    for (error, form) in [
+        (ServerError::NoServer, json!("no_server")),
+        (ServerError::Unreachable, json!("unreachable")),
+        (
+            ServerError::Failed { code: 503 },
+            json!({"failed": {"code": 503}}),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(error).expect("a server error converts"),
+            form
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerError>(form).expect("the form parses"),
+            error
+        );
+    }
+}
+
 /// The root's instruction saves with 3 writes. Step 2 saves `in_flight` with
 /// 3 more and journals its start with a fourth. Its result's save starts at
 /// write 8.

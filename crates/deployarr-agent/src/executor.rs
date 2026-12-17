@@ -103,15 +103,14 @@ impl<C: ContentSource> WindowsExecutor<C> {
 }
 
 /// The [`Server`] that the agent uses until it can reach the server. It fails
-/// every `ServerCall` step with [`NOT_SUPPORTED`].
+/// every `ServerCall` step with [`ServerError::NoServer`], whose text says
+/// that the agent has no server to send the call to.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoServer;
 
 impl Server for NoServer {
     fn call(&mut self, _request: &ServerRequest) -> Result<Vec<Assignment>, ServerError> {
-        Err(ServerError::Failed {
-            code: NOT_SUPPORTED,
-        })
+        Err(ServerError::NoServer)
     }
 }
 
