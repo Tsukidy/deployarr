@@ -1,11 +1,14 @@
 """Tests for check_summary.py, with evidence shaped like a real check.sh run."""
 
+import re
 import tempfile
 import unittest.mock
 import unittest
 from pathlib import Path
 
 import check_summary
+
+LAB_SETUP = Path(__file__).resolve().parents[2] / "docs" / "lab-setup.md"
 
 UEFI = ("52:54:00:41:00:11", "4c414200-0000-4000-8000-000000000011")
 UEFI2023 = ("52:54:00:41:00:12", "4c414200-0000-4000-8000-000000000012")
@@ -54,6 +57,24 @@ def without(flag, line=FLAGS):
     return " ".join(word for word in words if word != flag)
 
 
+def versions(missing=()):
+    """versions.txt as check.sh writes it, with the given packages missing."""
+    lines = ["date_utc=2026-12-16T22:00:00Z", "kvm=yes"]
+    for name in check_summary.packages():
+        lines.append(f"package_{name}=" + ("missing" if name in missing else "1.0-1ubuntu1"))
+    lines.append("virt_firmware=25.2")
+    return "\n".join(lines) + "\n"
+
+
+def step_1_packages():
+    """The packages of the apt-get install command in step 1 of docs/lab-setup.md."""
+    text = LAB_SETUP.read_text()
+    section = text.split("\n## 1. Install the packages\n", 1)[1].split("\n## ", 1)[0]
+    commands = re.findall(r"^sudo .*apt-get install -y (.+)$", section, re.MULTILINE)
+    assert len(commands) == 1, commands
+    return commands[0].split()
+
+
 def dhcp_rows(bios_uuid=BIOS[1]):
     rows = []
     for (mac, uuid), arch, address in ((UEFI, "7", "10.41.0.176"), (UEFI2023, "7", "10.41.0.177"), (BIOS, "0", "10.41.0.192")):
@@ -80,11 +101,15 @@ def prototype_log(macs=(UEFI[0], UEFI2023[0], BIOS[0])):
 
 
 class CheckSummaryTest(unittest.TestCase):
-    def run_summary(self, fields, log, serial_uefi=DENIED, serial_uefi2023=DENIED, flags=cpu_flags(*[FLAGS] * 4)):
+    def run_summary(
+        self, fields, log, serial_uefi=DENIED, serial_uefi2023=DENIED, flags=cpu_flags(*[FLAGS] * 4), packages=versions()
+    ):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             if flags is not None:
                 (out / "cpu-flags.txt").write_text(flags)
+            if packages is not None:
+                (out / "versions.txt").write_text(packages)
             (out / "dhcp-fields.tsv").write_text(fields)
             (out / "prototype.log").write_text(log)
             (out / "serial-uefi.log").write_text(serial_uefi)
@@ -98,8 +123,9 @@ class CheckSummaryTest(unittest.TestCase):
         code, lines = self.run_summary(dhcp_rows(), prototype_log())
         self.assertEqual(code, 0)
         self.assertEqual(lines[-1], "RESULT PASS")
-        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 12)
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 13)
         self.assertIn("PASS host CPU: has PAE, NX, SSE4.1, CMPXCHG16B, LAHF/SAHF, PrefetchW, SSE4.2, and POPCNT", lines)
+        self.assertIn("PASS packages: all 16 packages of step 1 are installed", lines)
 
     def test_a_cpu_without_one_feature_fails(self):
         for name, flag in FEATURES:
@@ -108,8 +134,8 @@ class CheckSummaryTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(f"FAIL host CPU: lacks {name} ({flag})", lines)
                 self.assertEqual(lines[-1], "RESULT FAIL (1 checks failed)")
-                # The VM tests still run, so one run reports every problem.
-                self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 11)
+                # The other tests still run, so one run reports every problem.
+                self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 12)
 
     def test_a_cpu_without_several_features_names_each(self):
         code, lines = self.run_summary(
@@ -136,6 +162,34 @@ class CheckSummaryTest(unittest.TestCase):
                 self.assertIn("FAIL host CPU: found no flags line in cpu-flags.txt", lines)
                 self.assertEqual(lines[-1], "RESULT FAIL (1 checks failed)")
 
+    def test_a_missing_package_fails(self):
+        code, lines = self.run_summary(dhcp_rows(), prototype_log(), packages=versions(missing=("xorriso",)))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL packages: missing xorriso", lines)
+        self.assertEqual(lines[-1], "RESULT FAIL (1 checks failed)")
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 12)
+
+    def test_several_missing_packages_are_named(self):
+        code, lines = self.run_summary(
+            dhcp_rows(), prototype_log(), packages=versions(missing=("qemu-utils", "nftables", "xorriso"))
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL packages: missing qemu-utils, nftables, and xorriso", lines)
+
+    def test_a_package_without_a_line_fails(self):
+        without_git = "".join(line for line in versions().splitlines(True) if not line.startswith("package_git="))
+        code, lines = self.run_summary(dhcp_rows(), prototype_log(), packages=without_git)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL packages: missing git", lines)
+
+    def test_no_versions_file_fails_for_every_package(self):
+        every = "FAIL packages: missing " + check_summary.join(check_summary.packages())
+        for text in ("", None):
+            with self.subTest(text=text):
+                code, lines = self.run_summary(dhcp_rows(), prototype_log(), packages=text)
+                self.assertEqual(code, 1)
+                self.assertIn(every, lines)
+
     def test_a_bios_request_without_option_97_fails(self):
         code, lines = self.run_summary(dhcp_rows(bios_uuid=""), prototype_log())
         self.assertEqual(code, 1)
@@ -152,6 +206,18 @@ class CheckSummaryTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL uefi2023: the PXE prototype answered on port 4011", lines)
         self.assertIn("PASS uefi: the PXE prototype answered on port 4011", lines)
+
+
+class PackageListTest(unittest.TestCase):
+    def test_the_check_lists_the_packages_of_step_1(self):
+        # check.sh and check_summary.py read packages.txt. A package added to
+        # step 1 of docs/lab-setup.md and not to packages.txt, or the other
+        # way round, fails here.
+        self.assertEqual(check_summary.packages(), step_1_packages())
+
+    def test_each_package_is_listed_once(self):
+        names = check_summary.packages()
+        self.assertEqual(len(names), len(set(names)))
 
 
 # The VMs of lab network 1, as lab.conf gives them with LAB_NET=1.
@@ -180,6 +246,7 @@ class VmsTsvTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             (out / "cpu-flags.txt").write_text(cpu_flags(FLAGS))
+            (out / "versions.txt").write_text(versions())
             (out / "dhcp-fields.tsv").write_text("\n".join(fields) + "\n")
             (out / "prototype.log").write_text("\n".join(log) + "\n")
             for vm, (_, _, arch) in vms.items():
@@ -200,14 +267,14 @@ class VmsTsvTest(unittest.TestCase):
         code, lines = self.run_summary(NET1)
         self.assertEqual(code, 0)
         self.assertEqual(lines[-1], "RESULT PASS")
-        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 12)
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 13)
         self.assertIn(f"PASS bios: PXE DISCOVER from {NET1['bios'][0]} carries option 93 = 0 and option 97 = {NET1['bios'][1]}", lines)
 
     def test_a_run_of_one_vm_names_only_that_vm(self):
         code, lines = self.run_summary({"bios": NET1["bios"]})
         self.assertEqual(code, 0)
         self.assertEqual(lines[-1], "RESULT PASS")
-        vm_lines = lines[1:-1]
+        vm_lines = lines[2:-1]
         self.assertEqual(len(vm_lines), 3)
         for line in vm_lines:
             self.assertTrue(line.startswith("PASS bios: "), line)
@@ -222,8 +289,9 @@ class VmsTsvTest(unittest.TestCase):
         self.assertEqual(lines[-1], "RESULT FAIL (1 checks failed)")
         self.assertIn(f"FAIL bios: vm.sh refused to start it, so its tests did not run: {refusal}", lines)
         self.assertEqual([line for line in lines if line.startswith("FAIL")], [lines[-2]])
-        # The host CPU test and the four tests of each of uefi and uefi2023 pass.
-        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 9)
+        # The host CPU test, the packages test, and the four tests of each of
+        # uefi and uefi2023 pass.
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 10)
 
     def test_a_vm_that_a_hold_refused_names_the_reason(self):
         refusal = (
@@ -232,7 +300,7 @@ class VmsTsvTest(unittest.TestCase):
         )
         code, lines = self.run_summary({"uefi": NET1["uefi"]}, qemu_logs={"uefi": refusal + "\n"}, booted=())
         self.assertEqual(code, 1)
-        self.assertEqual(lines[1:], [f"FAIL uefi: vm.sh refused to start it, so its tests did not run: {refusal}",
+        self.assertEqual(lines[2:], [f"FAIL uefi: vm.sh refused to start it, so its tests did not run: {refusal}",
                                      "RESULT FAIL (1 checks failed)"])
 
     def test_a_qemu_log_of_a_vm_that_ran_changes_nothing(self):
@@ -245,7 +313,7 @@ class VmsTsvTest(unittest.TestCase):
         default = {vm: check_summary.VMS[vm] for vm in ("uefi", "uefi2023", "bios")}
         code, lines = self.run_summary(default, write_tsv=False)
         self.assertEqual(code, 0)
-        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 12)
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 13)
         self.assertIn("PASS uefi: dnsmasq gave an address (10.42.0.150)", lines)
 
     def test_a_folder_without_vms_tsv_fails_a_run_of_another_network(self):

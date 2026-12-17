@@ -1,0 +1,16 @@
+qemu-system-x86
+qemu-utils
+ovmf
+swtpm
+swtpm-tools
+dnsmasq-base
+nftables
+ipxe-qemu
+seabios
+tshark
+wimtools
+p7zip-full
+osslsigncode
+python3-venv
+git
+xorriso
