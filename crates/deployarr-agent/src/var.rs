@@ -8,11 +8,11 @@
 //! variable. [`run_cli`] is the client that the two commands run.
 //!
 //! Each connection carries one request and one response. A request is a
-//! byte, `GET` or `SET`, then the name, then for `SET` the value. A
-//! response is a byte, `ANSWERED` or `REFUSED`, then the value that
-//! `var get` asked for, empty text for `var set`, or the reason for a
-//! refusal. Each text is a little-endian `u32` byte count and then that many
-//! bytes of UTF-8.
+//! byte, `GET` or `SET`, then for `SET` a byte, `PLAIN` or `SECRET`, then
+//! the name, then for `SET` the value. A response is a byte, `ANSWERED` or
+//! `REFUSED`, then the value that `var get` asked for, empty text for
+//! `var set`, or the reason for a refusal. Each text is a little-endian
+//! `u32` byte count and then that many bytes of UTF-8.
 //!
 //! `docs/architecture/agent.md#agent` and
 //! `docs/architecture/task-sequence-engine.md#variables` hold the rules.
@@ -76,11 +76,16 @@ const SET: u8 = 2;
 const ANSWERED: u8 = 0;
 /// The agent refused the request, and the text says why.
 const REFUSED: u8 = 1;
+/// A `SET` request that keeps the variable's sensitivity.
+const PLAIN: u8 = 0;
+/// A `SET` request that marks the variable secret.
+const SECRET: u8 = 1;
 
 /// The longest text a request can hold, in bytes. A command line holds at
-/// most 32,767 UTF-16 units, so no `var set` comes near it. The limit keeps
-/// a process that is not the client from making the agent hold an endless
-/// request.
+/// most 32,767 UTF-16 units, so no `var set` with the value as an argument
+/// comes near it. `var set <name> -` refuses longer standard input before it
+/// sends a request. The limit keeps a process that is not the client from
+/// making the agent hold an endless request.
 const MAX_REQUEST_TEXT: usize = 1 << 20;
 
 /// The pipe's buffer size in each direction, and the most the server reads
@@ -95,7 +100,11 @@ const BUSY_WAIT_MS: u32 = 1000;
 const LOCAL_SYSTEM: &str = "S-1-5-18";
 
 const USAGE: &str =
-    "usage: deployarr-agent var get <name>\n       deployarr-agent var set <name> <value>";
+    "usage: deployarr-agent var get <name>\n       deployarr-agent var set [--secret] <name> <value>
+       deployarr-agent var set [--secret] <name> -
+
+With `-`, `var set` reads the value from standard input and removes one line
+ending at its end. `--secret` marks the variable secret.";
 
 /// The address of an open channel: the name of its pipe.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -242,8 +251,14 @@ enum Halt {
 
 /// A request, as the client sent it.
 enum Request {
-    Get { name: Vec<u8> },
-    Set { name: Vec<u8>, value: Vec<u8> },
+    Get {
+        name: Vec<u8>,
+    },
+    Set {
+        sensitivity: Sensitivity,
+        name: Vec<u8>,
+        value: Vec<u8>,
+    },
 }
 
 impl<'a> Server<'a> {
@@ -365,10 +380,18 @@ impl<'a> Server<'a> {
             GET => Request::Get {
                 name: self.read_text()?,
             },
-            SET => Request::Set {
-                name: self.read_text()?,
-                value: self.read_text()?,
-            },
+            SET => {
+                let sensitivity = match self.read_exact(1)?[0] {
+                    PLAIN => Sensitivity::Plain,
+                    SECRET => Sensitivity::Secret,
+                    _ => return Ok(None),
+                };
+                Request::Set {
+                    sensitivity,
+                    name: self.read_text()?,
+                    value: self.read_text()?,
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(request))
@@ -594,11 +617,17 @@ fn respond(request: Request, vars: &mut StepVars<'_>) -> Result<String, String> 
                 )),
             }
         }
-        Request::Set { name, value } => {
+        Request::Set {
+            sensitivity,
+            name,
+            value,
+        } => {
             let name = parse_name(name)?;
             let value =
                 String::from_utf8(value).map_err(|_| "the value is not valid UTF-8".to_owned())?;
-            vars.set(name, value, Sensitivity::Plain)
+            // The store keeps a secret variable secret, whatever the request
+            // says.
+            vars.set(name, value, sensitivity)
                 .map_err(|error: ReadOnlyError| error.to_string())?;
             Ok(String::new())
         }
@@ -646,6 +675,10 @@ pub enum ClientError {
     Closed,
     /// The request is too long for the channel.
     TooLong,
+    /// `var set <name> -` could not read its standard input.
+    Stdin(io::Error),
+    /// `var set <name> -` read standard input that is not valid UTF-8.
+    StdinNotUtf8,
     /// The channel failed, or the agent closed it before it answered.
     Io(io::Error),
     /// The agent sent a response that the client cannot read.
@@ -667,6 +700,8 @@ impl fmt::Display for ClientError {
                 "the variable channel that `{ADDRESS_VAR}` names is closed. A step's channel closes when the step ends"
             ),
             Self::TooLong => f.write_str("the request is too long for the variable channel"),
+            Self::Stdin(error) => write!(f, "could not read standard input: {error}"),
+            Self::StdinNotUtf8 => f.write_str("standard input is not valid UTF-8"),
             Self::Io(error) => write!(f, "the variable channel failed: {error}"),
             Self::BadResponse => f.write_str("the agent sent a response that is not valid"),
             Self::Refused(reason) => f.write_str(reason),
@@ -692,12 +727,20 @@ pub fn get(name: &str) -> Result<String, ClientError> {
 /// Sets the variable `name` to `value` through the channel that
 /// [`ADDRESS_VAR`] names. The value records the step as its source.
 ///
+/// [`Sensitivity::Secret`] marks the variable secret. With
+/// [`Sensitivity::Plain`], the variable keeps the sensitivity it has, so a
+/// secret variable stays secret.
+///
 /// # Errors
 ///
 /// A [`ClientError`] when the channel cannot be reached, or when the agent
 /// refuses, such as for a name that starts with `_`.
-pub fn set(name: &str, value: &str) -> Result<(), ClientError> {
-    let mut request = vec![SET];
+pub fn set(name: &str, value: &str, sensitivity: Sensitivity) -> Result<(), ClientError> {
+    let sensitivity = match sensitivity {
+        Sensitivity::Plain => PLAIN,
+        Sensitivity::Secret => SECRET,
+    };
+    let mut request = vec![SET, sensitivity];
     push_text(&mut request, name).ok_or(ClientError::TooLong)?;
     push_text(&mut request, value).ok_or(ClientError::TooLong)?;
     call(&request).map(drop)
@@ -768,9 +811,11 @@ fn connect() -> Result<File, ClientError> {
 
 /// Runs `deployarr-agent var`, with `args` as the words after `var`.
 ///
-/// `var get <name>` prints the value and a line break. `var set <name>
-/// <value>` prints nothing. Each exits with code 0 when it works. When it
-/// fails, it prints the reason to standard error and exits with code 1.
+/// `var get <name>` prints the value and a line break. `var set [--secret]
+/// <name> <value>` and `var set [--secret] <name> -` print nothing. Each
+/// exits with code 0 when it works. When it fails, it prints the reason to
+/// standard error and exits with code 1. A form that it does not know prints
+/// the usage text and exits with code 1.
 pub fn run_cli(args: &[OsString]) -> ExitCode {
     let Some(args) = args
         .iter()
@@ -787,7 +832,22 @@ pub fn run_cli(args: &[OsString]) -> ExitCode {
                 .and_then(|()| out.flush())
                 .map_err(ClientError::Io)
         }),
-        ["set", name, value] => set(name, value),
+        ["set", words @ ..] => match parse_set(words) {
+            Some(SetArgs {
+                sensitivity,
+                name,
+                value: "-",
+            }) => read_value(io::stdin().lock()).and_then(|value| set(name, &value, sensitivity)),
+            Some(SetArgs {
+                sensitivity,
+                name,
+                value,
+            }) => set(name, value, sensitivity),
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -800,4 +860,57 @@ pub fn run_cli(args: &[OsString]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The words after `var set`, as [`parse_set`] reads them.
+struct SetArgs<'a> {
+    sensitivity: Sensitivity,
+    name: &'a str,
+    /// The value, or `-` for standard input.
+    value: &'a str,
+}
+
+/// Reads the words after `var set`: `[--secret] <name> <value>`, where the
+/// value can be `-`. `None` for any other form.
+///
+/// Before the name, a word that starts with `--` is a flag, and `--secret`
+/// is the only one. A value of `--secret` is the flag after the name, so it
+/// is refused too.
+fn parse_set<'a>(words: &[&'a str]) -> Option<SetArgs<'a>> {
+    let (sensitivity, words) = match words {
+        ["--secret", rest @ ..] => (Sensitivity::Secret, rest),
+        _ => (Sensitivity::Plain, words),
+    };
+    match *words {
+        [name, value] if !name.starts_with("--") && value != "--secret" => Some(SetArgs {
+            sensitivity,
+            name,
+            value,
+        }),
+        _ => None,
+    }
+}
+
+/// Reads a value for `var set <name> -` from `input`, to its end, and
+/// removes one line ending, `\r\n` or `\n`, at the end.
+///
+/// No error holds a byte of the input.
+fn read_value(input: impl Read) -> Result<String, ClientError> {
+    // Room for the longest value and a line ending, and one byte more, which
+    // tells a value that is too long.
+    let limit = MAX_REQUEST_TEXT + 3;
+    let mut value = Vec::new();
+    input
+        .take(limit as u64)
+        .read_to_end(&mut value)
+        .map_err(ClientError::Stdin)?;
+    if value.ends_with(b"\r\n") {
+        value.truncate(value.len() - 2);
+    } else if value.ends_with(b"\n") {
+        value.truncate(value.len() - 1);
+    }
+    if value.len() > MAX_REQUEST_TEXT {
+        return Err(ClientError::TooLong);
+    }
+    String::from_utf8(value).map_err(|_| ClientError::StdinNotUtf8)
 }
