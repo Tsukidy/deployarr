@@ -9,14 +9,14 @@ use deployarr_core::condition::{FileVersion, MsiProduct};
 use deployarr_core::evaluate::{Probe, ProbeError, RegKey, RegValue, WmiError};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, Value};
-use deployarr_core::variable::{SettableVarName, VarName};
+use deployarr_core::variable::VarName;
 use time::OffsetDateTime;
 
 use crate::content::ContentSource;
 use crate::event::Severity;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::folder::Secrets;
-use crate::server::{Server, ServerError, ServerRequest};
+use crate::server::{Assignment, Server, ServerError, ServerRequest};
 use crate::state::DeploymentId;
 use crate::storage::Storage;
 
@@ -165,7 +165,7 @@ fn read_folder(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// What [`FakeServer`] answers to a call.
-pub type Answer = Result<Vec<(SettableVarName, Value)>, ServerError>;
+pub type Answer = Result<Vec<Assignment>, ServerError>;
 
 /// A [`Server`] scripted per node, which stores only a successful result for
 /// each deployment and node and replays it, as the real server will. The rule
@@ -182,7 +182,7 @@ pub type Answer = Result<Vec<(SettableVarName, Value)>, ServerError>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeServer {
     answers: BTreeMap<NodeId, VecDeque<Answer>>,
-    stored: BTreeMap<(DeploymentId, NodeId), Vec<(SettableVarName, Value)>>,
+    stored: BTreeMap<(DeploymentId, NodeId), Vec<Assignment>>,
     received: Vec<ServerRequest>,
     effective: Vec<ServerRequest>,
 }

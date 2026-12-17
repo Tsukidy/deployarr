@@ -2,7 +2,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::Value;
+use deployarr_core::store::{Sensitivity, Value};
 use deployarr_core::variable::{SettableVarName, VarName};
 use serde::{Deserialize, Serialize};
 
@@ -27,11 +27,17 @@ use crate::state::DeploymentId;
 /// `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume`.
 pub trait Server {
     /// Sends one `ServerCall` and returns the variables to assign, in the
-    /// order to assign them.
+    /// order to assign them, each with its value and its [`Sensitivity`].
     ///
     /// A returned name never starts with `_`, because such a name belongs to
     /// the agent. The implementation parses the server's answer into
     /// [`SettableVarName`]s, and fails the call when one does not parse.
+    ///
+    /// The add-on marks each variable plain or secret, so the redactor masks
+    /// a value that the add-on knows is sensitive, such as a token. A
+    /// variable that is already secret stays secret, whatever the answer
+    /// says. The server stores the marks with the successful result and
+    /// replays them.
     ///
     /// The agent's implementation retries [`ServerError::Unreachable`] with
     /// backoff until the request's `max_runtime_secs` passes, and keeps
@@ -41,11 +47,12 @@ pub trait Server {
     /// # Errors
     ///
     /// [`ServerError`] when the call does not get a successful answer.
-    fn call(
-        &mut self,
-        request: &ServerRequest,
-    ) -> Result<Vec<(SettableVarName, Value)>, ServerError>;
+    fn call(&mut self, request: &ServerRequest) -> Result<Vec<Assignment>, ServerError>;
 }
+
+/// One variable that a `ServerCall` answer assigns: its name, its value, and
+/// whether the add-on marks it plain or secret.
+pub type Assignment = (SettableVarName, Value, Sensitivity);
 
 /// What a `ServerCall` step sends.
 ///
