@@ -3,8 +3,13 @@
 //! In M1 it runs `RunCommand` and `RunPowerShell` steps with the process
 //! runner, and a `Restart` into the installed OS asks the agent to restart
 //! Windows. Every other step fails with `ERROR_NOT_SUPPORTED` as an HRESULT,
-//! and so do a `Restart` into WinPE and a step that lists step files. Each
-//! failure writes a log line that says why.
+//! and so does a `Restart` into WinPE. Each failure writes a log line that
+//! says why.
+//!
+//! A `RunCommand` or `RunPowerShell` step that lists step files runs like any
+//! other. The engine has already written the files to the step's folder,
+//! which the step's templates read as `%_StepDir%`, and it deletes the folder
+//! after the step. The executor does not touch the files.
 //!
 //! No log line holds a substituted command line or argument, because that
 //! text can hold a secret.
@@ -12,7 +17,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef, StepFiles};
+use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::Value;
 use deployarr_core::variable::SettableVarName;
@@ -56,6 +61,8 @@ impl<C: ContentSource> WindowsExecutor<C> {
 
     /// Runs a `RunPowerShell` step: reads its script from the content source,
     /// writes it to `<scripts>\<node>.ps1`, runs it, and deletes the file.
+    /// The file sits beside the engine's step folder `<scripts>\<node>`, not
+    /// in it, so no step file can replace the script.
     fn run_powershell(
         &self,
         node: NodeId,
@@ -131,8 +138,7 @@ impl Secrets for NoSecrets {
     }
 }
 
-/// The parts of a `RunPowerShell` step that the executor reads after the
-/// files check.
+/// The parts of a `RunPowerShell` step that the executor reads.
 struct PowerShellStep<'a> {
     script: &'a deployarr_core::action::ContentRef,
     args: &'a [String],
@@ -153,11 +159,8 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 working_dir,
                 exit,
                 limits,
-                files,
+                files: _,
             } => {
-                if let Some(outcome) = refuse_files(files, vars) {
-                    return outcome;
-                }
                 let result = process::run_command(&command, working_dir.as_deref(), limits, None);
                 finish(result, exit, vars)
             }
@@ -166,11 +169,8 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 args,
                 exit,
                 limits,
-                files,
+                files: _,
             } => {
-                if let Some(outcome) = refuse_files(files, vars) {
-                    return outcome;
-                }
                 let step = PowerShellStep {
                     script,
                     args: &args,
@@ -207,21 +207,6 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
             }
         }
     }
-}
-
-/// Fails a step that lists step files, which the agent cannot put in a step
-/// folder yet.
-fn refuse_files(files: &StepFiles, vars: &mut StepVars<'_>) -> Option<ExecOutcome> {
-    if files.as_slice().is_empty() {
-        return None;
-    }
-    vars.log(
-        Severity::Error,
-        "the agent cannot run a step with step files yet",
-    );
-    Some(ExecOutcome::Failed {
-        code: NOT_SUPPORTED,
-    })
 }
 
 /// The step's outcome from how its process ended, with a log line about it.

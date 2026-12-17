@@ -110,6 +110,84 @@ fn a_powershell_step_runs_its_script_from_the_content_folder() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// The text of the step file `data.txt` that the step-file tests write to
+/// the content folder.
+const DATA: &str = "from the step file";
+
+/// A test folder whose content folder holds `data.txt`.
+fn folder_with_data() -> TestDir {
+    let dir = folder();
+    std::fs::write(dir.file(ContentFolder::NAME).join("data.txt"), DATA)
+        .expect("write the step file's content");
+    dir
+}
+
+/// The step files of the step-file tests: `data.txt`, from `data.txt` in the
+/// content folder.
+fn data_file() -> Json {
+    serde_json::json!([{ "name": "data.txt", "content": "data.txt" }])
+}
+
+/// Checks that the run finished with node 2's success, that the step copied
+/// `data.txt` to `out`, and that no script file or step folder is left.
+fn assert_copied_data(dir: &TestDir, out: &str, run: (Stop, RunState, Vec<Event>)) {
+    let (stop, state, events) = run;
+    assert_eq!(stop, Stop::Finished, "{events:#?}");
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Succeeded,
+        })
+    );
+    assert_eq!(
+        std::fs::read_to_string(out).expect("the step copied its file"),
+        DATA
+    );
+    // The engine deletes the step's folder, and the agent the script's file.
+    let left: Vec<_> = std::fs::read_dir(dir.file("scripts"))
+        .expect("the scripts folder exists")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_command_step_reads_its_step_file_through_step_dir() {
+    let dir = folder_with_data();
+    let out = dir.file("out.txt");
+    let out = out.to_str().expect("the temp folder is valid UTF-8");
+    let step = crate::testing::step(
+        2,
+        serde_json::json!({ "run_command": {
+            "command": format!(r#"cmd.exe /d /c copy /y /b "%_StepDir%\data.txt" "{out}""#),
+            "working_dir": null,
+            "files": data_file(),
+        } }),
+    );
+    assert_copied_data(&dir, out, run_steps(&dir, vec![step]));
+}
+
+#[test]
+fn a_powershell_step_reads_its_step_file_through_step_dir_in_an_argument() {
+    let dir = folder_with_data();
+    std::fs::write(
+        dir.file(ContentFolder::NAME).join("copy.ps1"),
+        "param($From, $To)\r\nCopy-Item -LiteralPath $From -Destination $To\r\n",
+    )
+    .expect("write the script");
+    let out = dir.file("out.txt");
+    let out = out.to_str().expect("the temp folder is valid UTF-8");
+    let step = crate::testing::step(
+        2,
+        serde_json::json!({ "run_powershell": {
+            "script": "copy.ps1",
+            "args": [r"%_StepDir%\data.txt", out],
+            "files": data_file(),
+        } }),
+    );
+    assert_copied_data(&dir, out, run_steps(&dir, vec![step]));
+}
+
 #[test]
 fn a_content_ref_that_names_no_file_fails_its_step_and_the_error_names_it() {
     let dir = folder();
