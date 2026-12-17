@@ -235,15 +235,10 @@ pub fn advance(
                             });
                             state.in_flight = None;
                             answer.map_err(StepFailure::Server).map(|assigned| {
-                                for (name, value) in assigned {
+                                for (name, value, sensitivity) in assigned {
                                     state
                                         .vars
-                                        .set(
-                                            name.into(),
-                                            value,
-                                            Sensitivity::Plain,
-                                            SetSource::Step(node),
-                                        )
+                                        .set(name.into(), value, sensitivity, SetSource::Step(node))
                                         .expect("a `SettableVarName` never starts with `_`");
                                 }
                                 ExecOutcome::Succeeded

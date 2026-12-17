@@ -21,9 +21,9 @@ use deployarr_engine::fake::{
 };
 use deployarr_engine::{
     DeploymentId, Event, EventSink, ExecOutcome, Failure, FailureCause, FileStorage, InFlight,
-    JournalEntry, LoadError, RunState, SaveWrite, ServerError, ServerRequest, StepEnd, StepFailure,
-    StepFolders, StepOutcome, StepProgress, StepResult, Stop, Storage, advance, load, read_journal,
-    save,
+    JournalEntry, LoadError, RunState, SaveWrite, ServerError, ServerRequest, Severity, StepEnd,
+    StepFailure, StepFolders, StepOutcome, StepProgress, StepResult, Stop, Storage, advance, load,
+    read_journal, save,
 };
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
@@ -177,10 +177,10 @@ fn server_call(send: &[&str]) -> Vec<Step<Action>> {
     vec![serde_json::from_value(child).expect("the step parses")]
 }
 
-/// The node of the program's one `ServerCall` step, which `plan` derives
-/// from its add-on step's node.
-fn server_call_node(program: &Program) -> NodeId {
-    let nodes: Vec<NodeId> = program
+/// The nodes of the program's `ServerCall` steps, in program order. `plan`
+/// derives each one from its add-on step's node.
+fn server_call_nodes(program: &Program) -> Vec<NodeId> {
+    program
         .instrs()
         .iter()
         .filter_map(|instr| match instr {
@@ -191,7 +191,12 @@ fn server_call_node(program: &Program) -> NodeId {
             } => Some(*node),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// The node of the program's one `ServerCall` step.
+fn server_call_node(program: &Program) -> NodeId {
+    let nodes = server_call_nodes(program);
     let [node] = nodes.as_slice() else {
         panic!("expected one `ServerCall`, found {nodes:?}");
     };
@@ -763,16 +768,39 @@ fn twenty_steps() -> (Program, FakeExecutor, FakeServer, FakeProbe, FakeContent)
     ];
     let expansions = Expansions::from([(id(24), server_call(&["Done"]))]);
     let program = program_with(children, &expansions);
-    // A call that took effect a second time would assign `again`.
+    // The answer marks `Token` secret. A call that took effect a second time
+    // would assign `again` and mark `Token` plain.
     let mut server = FakeServer::new();
     server
         .answer(
             server_call_node(&program),
-            Ok(vec![(settable("Registered"), Value::from("yes"))]),
+            Ok(vec![
+                (
+                    settable("Registered"),
+                    Value::from("yes"),
+                    Sensitivity::Plain,
+                ),
+                (
+                    settable("Token"),
+                    Value::from("token-1"),
+                    Sensitivity::Secret,
+                ),
+            ]),
         )
         .answer(
             server_call_node(&program),
-            Ok(vec![(settable("Registered"), Value::from("again"))]),
+            Ok(vec![
+                (
+                    settable("Registered"),
+                    Value::from("again"),
+                    Sensitivity::Plain,
+                ),
+                (
+                    settable("Token"),
+                    Value::from("token-2"),
+                    Sensitivity::Plain,
+                ),
+            ]),
         );
     let mut executor = FakeExecutor::new();
     executor
@@ -839,6 +867,13 @@ fn a_twenty_step_sequence_runs_to_the_end_and_two_runs_end_equal() {
         .get(&name("Registered"))
         .expect("the server call set `Registered`");
     assert_eq!(registered.value(), &Value::from("yes"));
+    assert!(!registered.is_secret());
+    let token = state
+        .vars
+        .get(&name("Token"))
+        .expect("the server call set `Token`");
+    assert_eq!(token.value(), &Value::from("token-1"));
+    assert!(token.is_secret());
     let node = server_call_node(&state.program);
     assert_eq!(
         server.received(),
@@ -1111,15 +1146,38 @@ fn a_crash_inside_a_server_call_replays_its_first_result() {
     );
     let node = server_call_node(&program);
     let mut server = FakeServer::new();
-    // A call that took effect a second time would assign `second`.
+    // The answer marks `Token` secret. A call that took effect a second time
+    // would assign `second` and mark `Token` plain.
     server
         .answer(
             node,
-            Ok(vec![(settable("Registered"), Value::from("first"))]),
+            Ok(vec![
+                (
+                    settable("Registered"),
+                    Value::from("first"),
+                    Sensitivity::Plain,
+                ),
+                (
+                    settable("Token"),
+                    Value::from("token-1"),
+                    Sensitivity::Secret,
+                ),
+            ]),
         )
         .answer(
             node,
-            Ok(vec![(settable("Registered"), Value::from("second"))]),
+            Ok(vec![
+                (
+                    settable("Registered"),
+                    Value::from("second"),
+                    Sensitivity::Plain,
+                ),
+                (
+                    settable("Token"),
+                    Value::from("token-2"),
+                    Sensitivity::Plain,
+                ),
+            ]),
         );
     let executor = FakeExecutor::new();
     let probe = FakeProbe::new();
@@ -1127,6 +1185,8 @@ fn a_crash_inside_a_server_call_replays_its_first_result() {
         run_without_crash(&program, &executor, &server, no_files!(), &probe);
     let copy = expected.vars.get(&name("Copy")).expect("step 3 set it");
     assert_eq!(copy.value(), &Value::from("first"));
+    let token = expected.vars.get(&name("Token")).expect("the call set it");
+    assert!(token.is_secret());
 
     let mut replays = 0;
     for writes in 0..full.writes() {
@@ -1179,8 +1239,16 @@ fn a_server_call_sends_its_values_and_assigns_the_answer_as_the_step() {
     server.answer(
         node,
         Ok(vec![
-            (settable("Registered"), Value::from("yes")),
-            (settable("Stage"), Value::from("registered")),
+            (
+                settable("Registered"),
+                Value::from("yes"),
+                Sensitivity::Plain,
+            ),
+            (
+                settable("Stage"),
+                Value::from("registered"),
+                Sensitivity::Plain,
+            ),
         ]),
     );
     let mut vars = Vars::new();
@@ -1297,6 +1365,181 @@ fn a_server_call_that_names_a_secret_fails_its_step_and_sends_nothing() {
     assert!(events.contains(&end), "{events:?}");
     assert!(failure.to_string().contains("`Token`"));
     assert!(!format!("{events:?}").contains(secret));
+}
+
+/// The text of each log line that `node` wrote.
+fn logged(events: &[Event], node: NodeId) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Log {
+                node: logged, text, ..
+            } if *logged == node => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A server-side add-on returns a token for a later step. The answer marks
+/// it secret, so the redactor masks it. A variable that the answer marks
+/// plain stays plain and unmasked.
+#[test]
+fn a_server_call_answer_marks_each_variable_plain_or_secret() {
+    let token = "ENROLLMENT-TOKEN-5d2e8b17";
+    let device = "DEVICE-ID-0042";
+    let expansions = Expansions::from([(id(2), server_call(&[]))]);
+    let program = program_with(vec![add_on(2), command(3)], &expansions);
+    let node = server_call_node(&program);
+    let mut server = FakeServer::new();
+    server.answer(
+        node,
+        Ok(vec![
+            (settable("Token"), Value::from(token), Sensitivity::Secret),
+            (
+                settable("DeviceId"),
+                Value::from(device),
+                Sensitivity::Plain,
+            ),
+        ]),
+    );
+    let mut executor = FakeExecutor::new();
+    executor.log(
+        id(3),
+        Severity::Info,
+        &format!("token {token} for device {device}"),
+    );
+    let mut events = Vec::new();
+    let mut state = start(program);
+
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut server,
+        no_files!(),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    assert_eq!(stop, Stop::Finished);
+    let secret = state.vars.get(&name("Token")).expect("the call set it");
+    assert_eq!(secret.value(), &Value::from(token));
+    assert_eq!(secret.source(), &Source::Step(node));
+    assert!(secret.is_secret());
+    let plain = state.vars.get(&name("DeviceId")).expect("the call set it");
+    assert_eq!(plain.source(), &Source::Step(node));
+    assert!(!plain.is_secret());
+    // Step 3's line holds both values. The redactor masks the token and
+    // leaves the device ID.
+    let lines = logged(&events, id(3));
+    let [line] = lines.as_slice() else {
+        panic!("expected one line from step 3, found {events:?}");
+    };
+    assert!(!line.contains(token), "{line}");
+    assert!(line.contains(device), "{line}");
+    assert!(!format!("{events:?}").contains(token));
+}
+
+/// A token that one add-on's answer marks secret cannot go back to the
+/// server through a later `ServerCall`.
+#[test]
+fn a_server_call_cannot_send_a_secret_that_an_answer_marked() {
+    let token = "ENROLLMENT-TOKEN-5d2e8b17";
+    let expansions =
+        Expansions::from([(id(2), server_call(&[])), (id(3), server_call(&["Token"]))]);
+    let program = program_with(vec![add_on(2), add_on(3), command(4)], &expansions);
+    let [first, second] = server_call_nodes(&program)[..] else {
+        panic!("expected two `ServerCall` steps");
+    };
+    let mut server = FakeServer::new();
+    server.answer(
+        first,
+        Ok(vec![(
+            settable("Token"),
+            Value::from(token),
+            Sensitivity::Secret,
+        )]),
+    );
+    let mut executor = FakeExecutor::new();
+    let mut events = Vec::new();
+    let mut state = start(program);
+
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut server,
+        no_files!(),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    let failure = StepFailure::SecretSend {
+        name: name("Token"),
+    };
+    assert_eq!(
+        stop,
+        Stop::Failed(Failure {
+            node: second,
+            cause: FailureCause::Step(failure),
+        })
+    );
+    // The server got only the first call.
+    assert_eq!(
+        server
+            .received()
+            .iter()
+            .map(|request| request.node)
+            .collect::<Vec<_>>(),
+        [first]
+    );
+    assert_eq!(called(&executor), []);
+    assert!(!format!("{events:?}").contains(token));
+}
+
+/// An answer that marks an already secret variable plain changes its value
+/// and leaves it secret, so the redactor masks the new value too.
+#[test]
+fn an_answer_that_marks_a_secret_variable_plain_leaves_it_secret() {
+    let old = "OLD-TOKEN-91c4";
+    let new = "NEW-TOKEN-7e0a";
+    let expansions = Expansions::from([(id(2), server_call(&[]))]);
+    let program = program_with(vec![add_on(2), command(3)], &expansions);
+    let node = server_call_node(&program);
+    let mut server = FakeServer::new();
+    server.answer(
+        node,
+        Ok(vec![(
+            settable("Token"),
+            Value::from(new),
+            Sensitivity::Plain,
+        )]),
+    );
+    let mut executor = FakeExecutor::new();
+    executor.log(id(3), Severity::Info, &format!("token {new}"));
+    let mut vars = Vars::new();
+    vars.set(name("Token"), old, Sensitivity::Secret, SetSource::Prompt)
+        .unwrap();
+    let mut state = RunState::new(DeploymentId(Uuid::nil()), program, vars);
+    let mut events = Vec::new();
+
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut server,
+        no_files!(),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    assert_eq!(stop, Stop::Finished);
+    let var = state.vars.get(&name("Token")).expect("the call set it");
+    assert_eq!(var.value(), &Value::from(new));
+    assert_eq!(var.source(), &Source::Step(node));
+    assert!(var.is_secret());
+    let lines = logged(&events, id(3));
+    let [line] = lines.as_slice() else {
+        panic!("expected one line from step 3, found {events:?}");
+    };
+    assert!(!line.contains(new), "{line}");
 }
 
 #[test]
