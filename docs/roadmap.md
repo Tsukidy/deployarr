@@ -104,6 +104,7 @@ The PXE prototype from M4 runs in parallel with this milestone, because it is th
 
 Scope:
 - `deployarr-server` with SQLite, the content store, the private CA, and the agent and admin APIs.
+- The server applies a task sequence's `default_vars` after facts, rules, lookups, and prompts, and sends the resulting variables to the agent ([Owner input on #705](https://github.com/Tsukidy/deployarr/issues/705#issuecomment-7787626597)).
 - Live events over server-sent events.
 - A first web UI with a deployment list, a live log view, and a JSON editor for task sequences.
 - Windows service and systemd packaging, minimal versions.

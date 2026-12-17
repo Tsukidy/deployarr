@@ -246,6 +246,7 @@ pub fn run(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_pe::{SECTION_RVA, pe64};
 
     fn list() -> AllowList {
         AllowList::parse(
@@ -324,8 +325,6 @@ mod tests {
     }
 
     fn minimal_pe(imports: &[&str], delay_loads: &[&str]) -> Vec<u8> {
-        const SECTION_RVA: u32 = 0x1000;
-        const SECTION_OFFSET: usize = 0x200;
         let import_len = (imports.len() + 1) * 20;
         let delay_len = (delay_loads.len() + 1) * 32;
         let mut section = vec![0u8; import_len + delay_len];
@@ -347,38 +346,11 @@ mod tests {
             section[at + 4..at + 8].copy_from_slice(&rva.to_le_bytes());
         }
         section.extend_from_slice(&names);
-
-        let mut pe = vec![0u8; SECTION_OFFSET];
-        pe[..2].copy_from_slice(b"MZ");
-        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
-        let coff = 0x44;
-        pe[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
-        pe[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
-        pe[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes());
-        let opt = coff + 20;
-        pe[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
-        pe[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
-        pe[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes());
-        pe[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
-        pe[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes());
-        pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
-        let dirs = opt + 112;
-        let mut dir = |index: usize, rva: u32, size: usize| {
-            let at = dirs + index * 8;
-            pe[at..at + 4].copy_from_slice(&rva.to_le_bytes());
-            pe[at + 4..at + 8].copy_from_slice(&(size as u32).to_le_bytes());
-        };
-        dir(1, SECTION_RVA, import_len);
-        dir(13, SECTION_RVA + import_len as u32, delay_len);
-        let header = opt + 240;
-        pe[header..header + 6].copy_from_slice(b".idata");
-        pe[header + 8..header + 12].copy_from_slice(&(section.len() as u32).to_le_bytes());
-        pe[header + 12..header + 16].copy_from_slice(&SECTION_RVA.to_le_bytes());
-        pe[header + 16..header + 20].copy_from_slice(&(section.len() as u32).to_le_bytes());
-        pe[header + 20..header + 24].copy_from_slice(&(SECTION_OFFSET as u32).to_le_bytes());
-        pe.extend_from_slice(&section);
-        pe
+        pe64(
+            b".idata",
+            &section,
+            &[(1, 0, import_len), (13, import_len, delay_len)],
+        )
     }
 
     #[test]
