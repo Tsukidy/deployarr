@@ -1,6 +1,6 @@
 # Windows 10 Enterprise 2015 LTSB evaluation ISO 10240.16384 reference
 
-This page records which DLLs and API sets the full OS of Windows 10 build 10240 provides. The source is Microsoft's English Windows 10 Enterprise 2015 LTSB evaluation ISO, `10240.16384.150709-1700.TH1_CLIENTENTERPRISE_S_EVAL_X64FRE_EN-US.ISO`. [Supported Windows releases](../architecture.md#supported-windows-releases) installs client editions from build 10240 up, and `deployarr-agent` also runs in the full OS after the image is applied. [windows-10-ltsb-2015-eval-10240.16384-x64-dlls.txt](windows-10-ltsb-2015-eval-10240.16384-x64-dlls.txt) lists the names that the ISO's one edition has. Use this page when you add an import to the agent. The page about build 14393 is [Windows Server 2016 evaluation ISO 14393 refresh reference](windows-server-2016-eval-14393-refresh.md).
+This page records which DLLs and API sets the full OS of Windows 10 build 10240 provides. The source is Microsoft's English Windows 10 Enterprise 2015 LTSB evaluation ISO, `10240.16384.150709-1700.TH1_CLIENTENTERPRISE_S_EVAL_X64FRE_EN-US.ISO`. [Supported Windows releases](../architecture/supported-windows-releases.md#supported-windows-releases) installs client editions from build 10240 up, and `deployarr-agent` also runs in the full OS after the image is applied. [windows-10-ltsb-2015-eval-10240.16384-x64-dlls.txt](windows-10-ltsb-2015-eval-10240.16384-x64-dlls.txt) lists the names that the ISO's one edition has. Use this page when you add an import to the agent. The page about build 14393 is [Windows Server 2016 evaluation ISO 14393 refresh reference](windows-server-2016-eval-14393-refresh.md).
 
 ## Sources
 
@@ -16,7 +16,7 @@ This page records which DLLs and API sets the full OS of Windows 10 build 10240 
 
 - The WIM's XML describes one image, `Windows 10 Enterprise 2015 LTSB Evaluation`, with edition `EnterpriseSEval`, installation type `Client`, and `ARCH` 9. Its version is 10.0.10240 with `SPBUILD` 16384 and `SPLEVEL` 0.
 - The image has 18,074 component manifests under `Windows\WinSxS\Manifests`. 16,238 of them have version 10.0.10240.16384, and none has a higher `10.0.10240.x` version. The image therefore carries no cumulative update (inferred from those versions).
-- [Supported Windows releases](../architecture.md#supported-windows-releases) puts this image in the installed set, because its installation type is `Client` and its build is 10240.
+- [Supported Windows releases](../architecture/supported-windows-releases.md#supported-windows-releases) puts this image in the installed set, because its installation type is `Client` and its build is 10240.
 - The ISO holds one edition, so the list covers that edition only. Build 10240 has other client editions, such as Home and Pro, and this page does not record their modules or whether LTSB is the smallest edition. A module in this list can be missing from another build 10240 edition (inferred).
 - The owner accepted this LTSB evaluation list as the build 10240 list, with that gap recorded. See the [owner's answer on issue #556](https://github.com/Tsukidy/deployarr/issues/556#issuecomment-7570871740). The list may not match Home or Pro at build 10240.
 
@@ -43,6 +43,6 @@ This page records which DLLs and API sets the full OS of Windows 10 build 10240 
 
 ## What changes in deployarr
 
-1. [Agent](../architecture.md#agent) says that no check covers the agent's imports in the full OS of Windows 10 build 10240, and links #556. Make the import check read this list as well as base WinPE's, and fail on an import that either list lacks, by the same rule. The failure names the list that lacks the name. Describe the check there in place of that sentence.
+1. [Agent](../architecture/agent.md#agent) says that no check covers the agent's imports in the full OS of Windows 10 build 10240, and links #556. Make the import check read this list as well as base WinPE's, and fail on an import that either list lacks, by the same rule. The failure names the list that lacks the name. Describe the check there in place of that sentence.
 2. Add the full-OS import check to the M3 scope in the [roadmap](../roadmap.md#m3-bare-metal-deployment-from-boot-media), where the Windows 10 installs arrive.
 3. Say in Agent that the build 10240 list comes from the Enterprise 2015 LTSB evaluation edition, the only build 10240 media found on Microsoft's servers, and that no list covers Home, Pro, or Education at build 10240.

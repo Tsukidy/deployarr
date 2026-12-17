@@ -2,12 +2,15 @@
 //!
 //! The store holds each variable's value, whether it is secret, and where the
 //! value came from. It does not persist itself. The engine saves it with the
-//! rest of the run state.
+//! rest of the run state, through `Serialize` and `Deserialize`. See
+//! [`Vars`].
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::lookup::Resolver;
 use crate::sequence::NodeId;
@@ -18,7 +21,10 @@ mod redaction;
 pub use redaction::Redactor;
 
 /// A variable's value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It is written as `{"scalar": "text"}` or `{"list": ["a", "b"]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Value {
     Scalar(String),
     /// A real list, where MDT numbers variables such as `Applications001`.
@@ -62,7 +68,10 @@ impl From<Vec<String>> for Value {
 }
 
 /// Whether a value must stay out of logs and events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// It is written as `"plain"` or `"secret"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sensitivity {
     Plain,
     /// The value never reaches a log line or an event. See [`Vars::redactor`].
@@ -71,7 +80,11 @@ pub enum Sensitivity {
 
 /// Where a variable's value came from. The UI shows it as a trace for each
 /// deployment.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// It is written in serde's externally tagged form, such as `"rule"`,
+/// `{"lookup": "pre_staged"}`, or `{"step": "<node ID>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     /// A fact the agent gathered from the machine, such as its serial number.
     Fact,
@@ -155,8 +168,11 @@ impl From<SetSource> for Source {
 
 /// One variable in the store.
 ///
-/// Its `Debug` output leaves out a secret value.
-#[derive(Clone, PartialEq, Eq)]
+/// Its `Debug` output leaves out a secret value. Its saved form, an object
+/// with the fields below, holds a secret value as it is, so that a loaded
+/// store still knows it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Var {
     name: VarName,
     value: Value,
@@ -208,10 +224,76 @@ impl fmt::Debug for Var {
 ///
 /// The store also keeps every value that a secret variable has held, so its
 /// [`Redactor`] still masks a secret after a write replaces it.
+///
+/// The engine saves the store with the rest of the run state, through
+/// `Serialize` and `Deserialize`. It is written as an object with two fields.
+/// `vars` lists every variable in name order, each with its value, whether it
+/// is secret, and its source. `retired_secrets` lists the values that secret
+/// variables held before. Both hold secret values as they are, so a loaded
+/// store's [`Redactor`] masks the same text as the saved store's. Loading
+/// fails when two variables have the same name in any case, or when a retired
+/// secret is empty, because the store never holds either.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Vars {
     vars: BTreeMap<Key, Var>,
     retired: RetiredSecrets,
+}
+
+/// The saved form of [`Vars`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedVars {
+    vars: Vec<Var>,
+    retired_secrets: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SavedVarsRef<'a> {
+    vars: Vec<&'a Var>,
+    retired_secrets: &'a BTreeSet<String>,
+}
+
+impl Serialize for Vars {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SavedVarsRef {
+            vars: self.vars.values().collect(),
+            retired_secrets: &self.retired.0,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Vars {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+
+        let SavedVars {
+            vars: saved,
+            retired_secrets,
+        } = SavedVars::deserialize(deserializer)?;
+        let mut vars = BTreeMap::new();
+        for var in saved {
+            let name = var.name.clone();
+            if vars.insert(Key::of(&name), var).is_some() {
+                return Err(D::Error::custom(format_args!(
+                    "the store holds two variables named `{name}`, in any case"
+                )));
+            }
+        }
+        let mut retired = BTreeSet::new();
+        for (index, secret) in retired_secrets.into_iter().enumerate() {
+            if secret.is_empty() {
+                return Err(D::Error::custom(format_args!(
+                    "retired secret {index} is empty, and the store keeps only non-empty ones"
+                )));
+            }
+            retired.insert(secret);
+        }
+        Ok(Self {
+            vars,
+            retired: RetiredSecrets(retired),
+        })
+    }
 }
 
 impl Vars {

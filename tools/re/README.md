@@ -82,7 +82,7 @@ It writes five files to `"$SCRATCH/winpe/out"`:
 - `upper-case-map.tsv`, the upper case map that `PathMatchSpecW` applies, which `case_map.py` writes from the image's `Windows/System32/l_intl.nls`
 - `summary.txt`, the versions, sizes, hashes, and counts
 
-Copy `"$SCRATCH/winpe/out/winpe-x64-dlls.txt"` to `docs/research/winpe-<version>-x64-dlls.txt`. Copy `"$SCRATCH/winpe/out/system32-dlls.txt"` to `docs/research/winpe-<version>-system32-dlls.txt`. Copy `"$SCRATCH/winpe/out/upper-case-map.tsv"` to `crates/deployarr-core/data/winpe-<version>-upper-case-map.tsv`. `Like` reads `crates/deployarr-core/data/winpe-10.1.26100.9457-upper-case-map.tsv` (see [Conditions](../../docs/architecture.md#conditions)).
+Copy `"$SCRATCH/winpe/out/winpe-x64-dlls.txt"` to `docs/research/winpe-<version>-x64-dlls.txt`. Copy `"$SCRATCH/winpe/out/system32-dlls.txt"` to `docs/research/winpe-<version>-system32-dlls.txt`. Copy `"$SCRATCH/winpe/out/upper-case-map.tsv"` to `crates/deployarr-core/data/winpe-<version>-upper-case-map.tsv`. `Like` reads `crates/deployarr-core/data/winpe-10.1.26100.9457-upper-case-map.tsv` (see [Conditions](../../docs/architecture/task-sequence-engine.md#conditions)).
 
 `case_map.py` applies the short path of `LCMapStringEx` that [PathMatchSpecW letter case](../../docs/research/winpe-10.1.26100.9457.md#pathmatchspecw-letter-case) records to every unit from U+0000 to U+FFFF. It writes a header line and one line for each unit that changes, as four hex digits for the unit and four for its upper case form. It stops with an error when an upper case form does not map to itself, when two units map to the same other unit, or when a surrogate unit changes. For the add-on in [Sources](#sources), `summary.txt` gives an `l_intl.nls` SHA-256 of `f8e9574c1c2ee28c669e903f5faf86ac24476f692076340b23881b4d0c82112b`, 973 changed units, and a map SHA-256 of `6a35edba840da0180a4f1c87c66263f3fc8fb64952a144c117278540024f1651`. To rebuild only the map from an `l_intl.nls` you already have:
 
@@ -90,7 +90,7 @@ Copy `"$SCRATCH/winpe/out/winpe-x64-dlls.txt"` to `docs/research/winpe-<version>
 python3 -I tools/re/winpe/case_map.py "$SCRATCH/winpe/wim/files/Windows/System32/l_intl.nls" "$SCRATCH/winpe/out/upper-case-map.tsv"
 ```
 
-For a later add-on, pass the new link and SHA-256 as the second and third arguments. Then write a new research page for it, and point the import check at the new list. To have `Like` read the new map, change the `include_str!` path in `crates/deployarr-core/src/evaluate/upper_case.rs` and the file name in [Conditions](../../docs/architecture.md#conditions).
+For a later add-on, pass the new link and SHA-256 as the second and third arguments. Then write a new research page for it, and point the import check at the new list. To have `Like` read the new map, change the `include_str!` path in `crates/deployarr-core/src/evaluate/upper_case.rs` and the file name in [Conditions](../../docs/architecture/task-sequence-engine.md#conditions).
 
 ### The WinPE-Scripting package
 
@@ -129,7 +129,7 @@ For a later add-on, pass the new link and SHA-256 as the second and third argume
 
 ## Windows images
 
-`tools/re/windows-images/image_xml.py` measures the image values in the table under [Supported Windows releases](../../docs/architecture.md#supported-windows-releases). The ADK `winpe.wim` row is the exception, and the [WinPE](#winpe) steps cover it. The script starts from these links:
+`tools/re/windows-images/image_xml.py` measures the image values in the table under [Supported Windows releases](../../docs/architecture/supported-windows-releases.md#supported-windows-releases). The ADK `winpe.wim` row is the exception, and the [WinPE](#winpe) steps cover it. The script starts from these links:
 
 | Item | Link |
 | --- | --- |
@@ -171,7 +171,7 @@ Its values matched the table. Image 1 of each ESD, `Windows Setup Media`, has no
 
 ## Full OS
 
-`tools/re/full-os/reproduce.sh` rebuilds the full-OS module lists for the oldest releases in [Supported Windows releases](../../docs/architecture.md#supported-windows-releases). Pass `10240`, `14393`, or both. With no release, it does both:
+`tools/re/full-os/reproduce.sh` rebuilds the full-OS module lists for the oldest releases in [Supported Windows releases](../../docs/architecture/supported-windows-releases.md#supported-windows-releases). Pass `10240`, `14393`, or both. With no release, it does both:
 
 | Release | ISO | Research page |
 | --- | --- | --- |
@@ -192,6 +192,32 @@ It writes four files for each release to `"$SCRATCH/full-os/out"`, each named af
 - `<page>-summary.txt`, the link, the URL it resolved to, the sizes, hashes, `ETag`, and `Last-Modified` header, each image's values from the XML, and the counts
 
 Copy each `<page>-x64-dlls.txt` to `docs/research/`. For each image N, the summary's `image_N_apiset_hashed_length_ends_at_last_hyphen` and `image_N_apiset_hash_values_of_hashed_name` counts tell whether the cut at the last hyphen holds for its schema. If they are lower than `image_N_apiset_entry_count`, the import check needs another rule for that list. Record that on the research page. `tools/test_full_os_dlls.py` tests the helper `full_os_dlls.py`, and CI runs it with the other tool tests.
+
+## Virtio INF search
+
+`tools/re/virtio-inf/reproduce.sh` searches the INF files of Windows images for virtio device IDs. A virtio device's hardware IDs, and its compatible IDs that name a vendor, start with `PCI\VEN_1AF4`. Its class-code compatible IDs start with `PCI\CC_0100` for the lab's `virtio-blk-pci` disk and `PCI\CC_0200` for its `virtio-net-pci` network device, as the research pages cite. Pass the sources to read. With no source, it reads all four, one at a time:
+
+| Source | File | Check | Images read | Research page |
+| --- | --- | --- | --- | --- |
+| `server2025` | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso` from `https://go.microsoft.com/fwlink/?linkid=2293312` | 6,014,152,704 bytes, SHA-256 `d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d` | `sources/boot.wim` index 1 and 2, `sources/install.wim` index 2 | [Windows Server 2025 evaluation ISO 26100.1742 virtio INF reference](../../docs/research/windows-server-2025-eval-26100.1742.md) |
+| `win11-24h2` | The `CLIENTCONSUMER_RET` en-us x64 ESD in the catalog at `https://go.microsoft.com/fwlink/?linkid=2156292` | The file name `26100.4349.250607-1500.ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd`, the size and SHA-1 that the catalog gives, and SHA-256 `ca2d2e563b9700f7ba0569c9dc05321b81e1495c52da06861c3dc88ef9ce6eab` | Each `WindowsPE` image, Home, and Pro | [Windows 11 24H2 consumer ESD 26100.4349 virtio INF reference](../../docs/research/windows-11-24h2-consumer-esd-26100.4349.md) |
+| `win10-22h2` | The `CLIENTCONSUMER_RET` en-us x64 ESD in the catalog at `https://go.microsoft.com/fwlink/?linkid=841361` | The file name `19045.3803.231204-0204.22h2_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd`, the size and SHA-1 that the catalog gives, and SHA-256 `0c8cc284d29d6b9bee19daa3fbb7bafd7536d98069c2cd0cc7055e2703eda7e9` | Each `WindowsPE` image, Home, and Pro | [Windows 10 22H2 consumer ESD 19045.3803 virtio INF reference](../../docs/research/windows-10-22h2-consumer-esd-19045.3803.md) |
+| `winpe` | The ADK WinPE add-on's x64 `winpe.wim`, through `tools/re/winpe/reproduce.sh` | SHA-256 `fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197` | Index 1 | [Virtio drivers](../../docs/research/winpe-10.1.26100.9457.md#virtio-drivers) in the WinPE reference |
+
+The ESD sources stop when the catalog lists another file than the one the page measured. The script picks images by the `EDITIONID` and `INSTALLATIONTYPE` in each WIM's XML, and stops when a choice matches no image. Home is `Core` and Pro is `Professional`, both with installation type `Client`. For each image, it lists the WIM with `7z`, unpacks every file that ends in `.inf`, wherever it is in the image, and reads each one. 7-Zip exits with code 0 when a name in its list is not in the archive. So the script stops when the unpacked folder lacks a listed `.inf` file or holds one that the list does not name. Its message names the WIM, the image index, the number of paths listed and of `.inf` files unpacked, and the first missing or extra path. A file with a UTF-16 or UTF-8 byte order mark is read in that encoding. A file without one is read as UTF-16 when zero bytes fill more than half of its odd bytes, and as 8-bit text otherwise. A file whose first four bytes, or the four after them, are `PA30` or `PA31` holds a delta, not INF text. The script counts deltas and does not read them. It also counts the deltas whose file name matches no INF file that it read in the same image. The search ignores letter case. It counts the INF files in `Windows\INF`, in `Windows\System32\DriverStore\FileRepository`, and elsewhere. It also looks for `VEN_1AF4` with any bus prefix, for `SUBSYS_xxxx1AF4`, and for class-code IDs that start with `PCI\CC_0100` or `PCI\CC_0200`, with or without a programming interface. It counts the INF files that name the e1000 ID `PCI\VEN_8086&DEV_100E` as a control. A control count above zero shows that the search decoded the files.
+
+It needs bash 4.4 or later, `curl`, `7z`, `sha1sum`, `sha256sum`, and Python 3.10 or later with no extra packages. The `winpe` source also needs `msiinfo`, as [WinPE](#winpe) says. The ISO and the WIM files unpacked from it take about 12 GB at once. An ESD takes its own size, about 5 GB, because the script unpacks the INF files from it directly. The script deletes them when it finishes a source. Set `KEEP_DOWNLOADS=1` to keep them:
+
+```bash
+bash tools/re/virtio-inf/reproduce.sh "$SCRATCH/virtio-inf"
+```
+
+It writes two files for each source to `"$SCRATCH/virtio-inf/out"`, each named after the research page:
+
+- `<page>-virtio.tsv`, each INF that names a `PCI\VEN_1AF4` ID or one of those class-code IDs, with the IDs, and each line of another INF that only the wider search matches
+- `<page>-summary.txt`, the link, the URL it resolved to, the size, the SHA-256, the `ETag` and `Last-Modified` headers, each image's values from the XML, and the counts for each image read
+
+A run of all four sources on 2026-12-10 took 10 minutes and 26 seconds. It leaves the INF files in `"$SCRATCH/virtio-inf/inf/<page>"`, one folder for each image. The `.tsv` file holds a header line and nothing else when no INF matches. `tools/test_virtio_inf.py` tests the helper `virtio_inf.py`, and CI runs it with the other tool tests.
 
 ## Pitfalls
 

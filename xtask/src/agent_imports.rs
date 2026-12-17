@@ -16,8 +16,8 @@ macro_rules! research_list {
     };
 }
 
-/// The lists the check reads, base WinPE's first. The Agent section of
-/// `docs/architecture.md` describes them.
+/// The lists the check reads, base WinPE's first. The Agent page,
+/// `docs/architecture/agent.md`, describes them.
 const LISTS: [(&str, &str, &str); 3] = [
     research_list!("base WinPE", "winpe-10.1.26100.9457-x64-dlls.txt"),
     research_list!(

@@ -1,6 +1,6 @@
 # Run the PXE prototype in the lab
 
-`pxe_prototype.py` is a throwaway proxyDHCP and TFTP server for the PXE lab experiments, issues #27 to #32. It answers PXE clients the way [the PXE design](../../docs/architecture.md#pxe) describes, and it logs every packet. The lab uses it to choose deployarr's boot chain. The production server is the future `deployarr-pxe` crate, and it shares no code with this tool.
+`pxe_prototype.py` is a throwaway proxyDHCP and TFTP server for the PXE lab experiments, issues #27 to #32. It answers PXE clients the way [the PXE design](../../docs/architecture/pxe.md#pxe) describes, and it logs every packet. The lab uses it to choose deployarr's boot chain. The production server is the future `deployarr-pxe` crate, and it shares no code with this tool.
 
 ## Requirements
 
@@ -50,6 +50,8 @@ This was measured with dnsmasq 2.91 on Linux 6.18. In those modes, both programs
 If port 67 still cannot be shared, pass `--dhcp-ports 4011`. The prototype then serves the second stage, but it never sends an OFFER, so #31 cannot run.
 
 `--interface` names the lab bridge, and `--server-ip` is one of the bridge's addresses. The prototype ignores DHCP requests that arrive on any other interface, and it sends every DHCP reply through the bridge, from that address. It logs an ignored request as `dhcp-ignored` with `reason=other-interface`.
+
+On the default lab network, `--interface` is `br-lab` and the prototype runs in the lab host's network stack. On another lab network, the prototype runs in that network's namespace, with `sudo ip netns exec deployarr-lab<n>`, and `--interface` is `pxe0`, a veth end joined to the network's bridge. [Run several lab networks](../../docs/lab-setup.md#run-several-lab-networks) gives the commands and addresses.
 
 On port 67 the prototype answers a DISCOVER, and a REQUEST only when it carries option 250. It does not answer the broadcast REQUEST with which a PC accepts the DHCP server's lease. It logs that REQUEST as `dhcp-ignored` with `reason=lease-request`. An ACK to it made OVMF decline its lease and stop with `PXE-E07`, because the prototype and dnsmasq share one address and the ACK has no client address. The PXE REQUEST that gets the boot file arrives on port 4011.
 

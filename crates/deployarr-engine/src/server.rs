@@ -1,0 +1,78 @@
+use std::fmt;
+use std::num::NonZeroU32;
+
+use deployarr_core::sequence::NodeId;
+use deployarr_core::store::Value;
+use deployarr_core::variable::{SettableVarName, VarName};
+use serde::{Deserialize, Serialize};
+
+use crate::state::DeploymentId;
+
+/// The server's side of a `ServerCall` step.
+///
+/// The engine runs a `ServerCall` itself and sends it through this trait. The
+/// agent implements it over the agent API, which M2 adds. Tests use
+/// [`crate::fake::FakeServer`].
+///
+/// The server finds the add-on and its config from the deployment and the
+/// node, so no config or credential travels to the PC. It stores the first
+/// result for each deployment and node and replays it, so a rerun after a
+/// crash is safe.
+pub trait Server {
+    /// Sends one `ServerCall` and returns the variables to assign, in the
+    /// order to assign them.
+    ///
+    /// A returned name never starts with `_`, because such a name belongs to
+    /// the agent. The implementation parses the server's answer into
+    /// [`SettableVarName`]s, and fails the call when one does not parse.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerError`] when the call does not get an answer.
+    fn call(
+        &mut self,
+        request: &ServerRequest,
+    ) -> Result<Vec<(SettableVarName, Value)>, ServerError>;
+}
+
+/// What a `ServerCall` step sends.
+///
+/// It holds no secret value. The engine fails a step that names a variable
+/// marked secret, and sends nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRequest {
+    pub deployment: DeploymentId,
+    /// The `ServerCall` step.
+    pub node: NodeId,
+    /// Each variable that the step's `send` names, in that order, with its
+    /// value, or `None` when it is not set.
+    pub values: Vec<(VarName, Option<Value>)>,
+    /// The step's `max_runtime_secs`: how long the call may take.
+    pub max_runtime_secs: Option<NonZeroU32>,
+}
+
+/// Why a `ServerCall` got no answer.
+///
+/// It holds no text from the server, because the add-on on the server holds
+/// secrets that a message could echo. It is written in serde's externally
+/// tagged form, such as `"unreachable"` or `{"failed": {"code": 503}}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServerError {
+    /// The agent could not reach the server, or lost the connection before
+    /// the answer.
+    Unreachable,
+    /// The server failed the call with this code.
+    Failed { code: i32 },
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreachable => write!(f, "the server could not be reached"),
+            Self::Failed { code } => write!(f, "the server failed the call with code {code}"),
+        }
+    }
+}
+
+impl std::error::Error for ServerError {}

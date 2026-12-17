@@ -1,0 +1,30 @@
+# Plan
+
+This page says where deployarr stands and which milestone is the current focus. [Roadmap](roadmap.md) says what each milestone builds and the check that ends it. Each milestone's epic holds its tickets.
+
+## Where we are
+
+| Milestone | State | Epic |
+| --- | --- | --- |
+| M0. Workspace and core model | Done. Every ticket is closed. | [#5](https://github.com/Tsukidy/deployarr/issues/5) |
+| M1. Engine and agent in a running Windows | The current focus. | [#6](https://github.com/Tsukidy/deployarr/issues/6) |
+| M4. PXE | Its prototype's lab runs go on beside M1, as the roadmap's M1 section says. | [#9](https://github.com/Tsukidy/deployarr/issues/9) |
+| M2. Server core | Next. | [#7](https://github.com/Tsukidy/deployarr/issues/7) |
+| M-A. Add-on host | Starts when M2 passes. Its runtime spike, [#87](https://github.com/Tsukidy/deployarr/issues/87), waits on the M2 epic. | [#81](https://github.com/Tsukidy/deployarr/issues/81) |
+| M3. Bare-metal deployment from boot media | Starts when M2 passes. | [#8](https://github.com/Tsukidy/deployarr/issues/8) |
+| M5 to M9 | Later, in roadmap order. | [#10](https://github.com/Tsukidy/deployarr/issues/10) to [#14](https://github.com/Tsukidy/deployarr/issues/14) |
+
+## Current focus
+
+The current focus is M1.
+
+- Critical path: [#648](https://github.com/Tsukidy/deployarr/issues/648), [#650](https://github.com/Tsukidy/deployarr/issues/650), [#656](https://github.com/Tsukidy/deployarr/issues/656), [#657](https://github.com/Tsukidy/deployarr/issues/657), and the lab run [#658](https://github.com/Tsukidy/deployarr/issues/658).
+- The [frontier](agents/issue-tracker.md#frontier) decides which tickets are free now.
+
+## When the focus has no free ticket
+
+In a session whose prompt names no label, when no ticket of the current focus is on your frontier and the next milestone has no tickets, a session with the owner present asks the owner whether to break the next milestone into tickets, before it takes other work.
+
+## Move the focus
+
+The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed, or to the ticket this pull request closes. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.

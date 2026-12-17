@@ -1,6 +1,6 @@
 # Windows Server 2016 evaluation ISO 14393 refresh reference
 
-This page records which DLLs and API sets the full OS of Windows Server 2016 provides. The source is Microsoft's English Windows Server 2016 evaluation ISO, `Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO`. [Supported Windows releases](../architecture.md#supported-windows-releases) installs Server editions from build 14393 up, and `deployarr-agent` also runs in the full OS after the image is applied. [windows-server-2016-eval-14393-refresh-x64-dlls.txt](windows-server-2016-eval-14393-refresh-x64-dlls.txt) lists the names that every edition in the ISO has. Use this page when you add an import to the agent. The page about build 10240 is [Windows 10 Enterprise 2015 LTSB evaluation ISO 10240.16384 reference](windows-10-ltsb-2015-eval-10240.16384.md).
+This page records which DLLs and API sets the full OS of Windows Server 2016 provides. The source is Microsoft's English Windows Server 2016 evaluation ISO, `Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO`. [Supported Windows releases](../architecture/supported-windows-releases.md#supported-windows-releases) installs Server editions from build 14393 up, and `deployarr-agent` also runs in the full OS after the image is applied. [windows-server-2016-eval-14393-refresh-x64-dlls.txt](windows-server-2016-eval-14393-refresh-x64-dlls.txt) lists the names that every edition in the ISO has. Use this page when you add an import to the agent. The page about build 10240 is [Windows 10 Enterprise 2015 LTSB evaluation ISO 10240.16384 reference](windows-10-ltsb-2015-eval-10240.16384.md).
 
 ## Sources
 
@@ -22,7 +22,7 @@ This page records which DLLs and API sets the full OS of Windows Server 2016 pro
   | 4 | `Windows Server 2016 SERVERDATACENTER` | `ServerDatacenterEval` | `Server` |
 
 - The XML's `SPBUILD` is 0, but the images carry updates. In each image, the highest `10.0.14393.x` version among the component manifests under `Windows\WinSxS\Manifests` is 10.0.14393.693. Image 1 has 323 manifests with that version, and image 2 has 562. So the images match OS build 14393.693, not the build 14393.0 of the first release (inferred from those versions). This page does not record the modules of an image without those updates.
-- [Supported Windows releases](../architecture.md#supported-windows-releases) puts all four images in the installed set, because their installation types are `Server` and `Server Core` and their build is 14393.
+- [Supported Windows releases](../architecture/supported-windows-releases.md#supported-windows-releases) puts all four images in the installed set, because their installation types are `Server` and `Server Core` and their build is 14393.
 
 ## Modules in System32
 
@@ -44,12 +44,12 @@ This page records which DLLs and API sets the full OS of Windows Server 2016 pro
 - A name is in the list only when every image has it. So the list follows the Server Core images, less the three modules that only they have. 1,509 names are in some images only.
 - The rule in [The list file](winpe-10.1.26100.9457.md#the-list-file) of the WinPE page applies unchanged. Lower-case the import name, cut an `api-` or `ext-` name at its last hyphen, and compare other names whole.
 - Under that rule, 227 of the 1,380 names in base WinPE's list match no name in this list. 113 are modules, such as `cimfs.dll`, `dsreg.dll`, and `fveapi.dll`. 114 are API sets, such as `api-ms-win-core-console-l1-2-2.dll` and `api-ms-win-core-file-fromapp-l1-1-0.dll`. An agent import of one of them passes today's check and would fail on Windows Server 2016 (inferred).
-- The list holds each module that `docs/architecture.md` names for the agent or for the components it creates. These are `cfgmgr32.dll`, `combase.dll`, `dsrole.dll`, `kernel32.dll`, `netapi32.dll`, `ole32.dll`, `oleaut32.dll`, `tbs.dll`, and `wuapi.dll`. `api-ms-win-core-synch-l1-2-0.dll`, which `docs/architecture.md` also names, matches the stored `api-ms-win-core-synch-l1-2-1` by the rule. The list lacks `fveapi.dll`. [No pre-provisioning in WinPE](../architecture.md#no-pre-provisioning-in-winpe) says that deployarr does not use it.
+- The list holds each module that `docs/architecture.md` names for the agent or for the components it creates. These are `cfgmgr32.dll`, `combase.dll`, `dsrole.dll`, `kernel32.dll`, `netapi32.dll`, `ole32.dll`, `oleaut32.dll`, `tbs.dll`, and `wuapi.dll`. `api-ms-win-core-synch-l1-2-0.dll`, which `docs/architecture.md` also names, matches the stored `api-ms-win-core-synch-l1-2-1` by the rule. The list lacks `fveapi.dll`. [No pre-provisioning in WinPE](../architecture/bitlocker.md#no-pre-provisioning-in-winpe) says that deployarr does not use it.
 - The check covers module names only, as the WinPE list does. A module that the list holds can still lack a function that a later build added.
 - The list covers this ISO as Microsoft ships it. Other Windows Server 2016 media, such as the first 14393.0 release or a volume license ISO, needs its own page and list.
 
 ## What changes in deployarr
 
-1. [Agent](../architecture.md#agent) says that no check covers the agent's imports in the full OS of Windows Server 2016 build 14393, and links #556. Make the import check read this list as well as base WinPE's, and fail on an import that either list lacks, by the same rule. The failure names the list that lacks the name. Describe the check there in place of that sentence.
+1. [Agent](../architecture/agent.md#agent) says that no check covers the agent's imports in the full OS of Windows Server 2016 build 14393, and links #556. Make the import check read this list as well as base WinPE's, and fail on an import that either list lacks, by the same rule. The failure names the list that lacks the name. Describe the check there in place of that sentence.
 2. Add the full-OS import check to the M3 scope in the [roadmap](../roadmap.md#m3-bare-metal-deployment-from-boot-media), where the Windows Server installs arrive.
 3. Server Core lacks 1,426 modules that the Server images with the Desktop Experience have. The list follows Server Core, so the check rejects an import of a module that only the Desktop Experience has. Say in Agent that the full-OS list for Server is the Server Core list, and why.

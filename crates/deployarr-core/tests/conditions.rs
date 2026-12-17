@@ -432,7 +432,7 @@ fn mdt_var_compares_as_integers_when_both_sides_are_integers() {
 /// (`TsCore!0x1801aa10a`). That export (`CcmCore!0x180085f08`) jumps to
 /// `_wcsicmp`. That `_wcsicmp` runs in the C locale, where only `A` to `Z`
 /// match `a` to `z`, is inferred from Microsoft's `_wcsicmp` page, so `Ä`
-/// does not match `ä` (`docs/architecture.md#conditions`).
+/// does not match `ä` (`docs/architecture/task-sequence-engine.md#conditions`).
 #[test]
 fn mdt_var_compares_other_text_without_regard_to_case() {
     let cases = [
@@ -633,7 +633,7 @@ fn mdt_var_like_star_dot_star_at_the_end_matches_any_text() {
 /// (`docs/research/winpe-10.1.26100.9457.md#what-it-matches`). So `Ä` matches
 /// `ä` and `Σ` matches `σ`, but the final sigma `ς`, the Kelvin sign, `ß` and
 /// `ẞ`, and the dotless and dotted `i` match only themselves. The research does
-/// not record whether base WinPE loads the table. `docs/architecture.md#conditions`
+/// not record whether base WinPE loads the table. `docs/architecture/task-sequence-engine.md#conditions`
 /// lists that and the other cases where MDT's result departs or is not recorded.
 #[test]
 fn mdt_var_like_matches_letters_by_the_winpe_case_table() {
@@ -976,7 +976,7 @@ fn mdt_template_fields_are_substituted_when_the_condition_runs() {
 
 /// MDT leaves an undefined `%Name%` in the text and carries on
 /// (`TsCore!0x18012cc00`). deployarr's substitution fails, so the condition
-/// fails to evaluate, as `docs/architecture.md#variables` says.
+/// fails to evaluate, as `docs/architecture/task-sequence-engine.md#variables` says.
 #[test]
 fn difference_an_undefined_name_in_a_template_is_an_error() {
     let machine = Machine::new().file(r"C:\%Missing%\x.txt", None, "2026-01-01T00:00:00Z");
@@ -1249,7 +1249,7 @@ fn mdt_a_version_test_on_a_file_without_a_version_is_an_error() {
 /// start of the text
 /// (`docs/research/mdt-8450-binaries.md#ccmcoredll-string-helpers`). The
 /// agent trims neither, so a path with a space at each end reaches the probe
-/// as written, as `docs/architecture.md#conditions` says. A space that a
+/// as written, as `docs/architecture/task-sequence-engine.md#conditions` says. A space that a
 /// variable's value puts at the start reaches the probe too, where MDT
 /// removes it.
 #[test]
@@ -1289,7 +1289,7 @@ fn difference_file_and_folder_paths_are_not_trimmed() {
 /// (`TsCore!0x1801ab5c0`). Another key fails to evaluate. The parser rejects
 /// a key whose hive is fixed text and is not one of the four, so each bad
 /// hive comes from a `%VAR%` reference here, as
-/// `docs/architecture.md#conditions` says.
+/// `docs/architecture/task-sequence-engine.md#conditions` says.
 #[test]
 fn mdt_registry_keys_start_with_a_full_hive_name() {
     let machine = Machine::new()
@@ -1355,7 +1355,7 @@ fn mdt_registry_keys_start_with_a_full_hive_name() {
 /// inferred, because `CCM::Utility::RegKey::Open` is in `CcmCore.dll`. The
 /// agent trims neither, so such a key fails to evaluate with
 /// `ConditionError::RegistryHive` and the probe is asked nothing, as
-/// `docs/architecture.md#conditions` says. The parser rejects such a key when
+/// `docs/architecture/task-sequence-engine.md#conditions` says. The parser rejects such a key when
 /// the space is in the sequence, so the space comes from a variable's value
 /// here.
 #[test]
@@ -1530,7 +1530,7 @@ fn mdt_registry_compares_string_values_without_regard_to_case() {
 /// a PC whose `SystemRoot` is `C:\Windows`, MDT compares two equal texts and
 /// gives true. deployarr's registry data is not a `Template`, so the agent
 /// compares `%SystemRoot%\System32` as written and gives false, as
-/// `docs/architecture.md#conditions` says. An MDT importer disables a node
+/// `docs/architecture/task-sequence-engine.md#conditions` says. An MDT importer disables a node
 /// whose comparison data holds `%` (#356).
 #[test]
 fn difference_registry_data_is_not_substituted() {
@@ -1551,7 +1551,7 @@ fn difference_registry_data_is_not_substituted() {
 /// `CCM::Utility::String::compare_no_case` (`TsCore!0x1801a824d`). That export
 /// (`CcmCore!0x180085f08`) jumps to `_wcsicmp`. That `_wcsicmp` runs in the
 /// C locale, where only `A` to `Z` match `a` to `z`, is inferred from
-/// Microsoft's `_wcsicmp` page (`docs/architecture.md#conditions`). So
+/// Microsoft's `_wcsicmp` page (`docs/architecture/task-sequence-engine.md#conditions`). So
 /// `Ärger` matches `ÄRGER` written with the same `Ä`, and does not match
 /// `ärger`.
 #[test]
@@ -1632,7 +1632,7 @@ fn mdt_registry_comparing_another_value_type_is_an_error() {
     }
 }
 
-/// `RegData` is "compared by the `Var` rules" (`docs/architecture.md`, Core
+/// `RegData` is "compared by the `Var` rules" (`docs/architecture/core-data-shapes.md`, Core
 /// data shapes). Both sides are text: a `REG_DWORD` or `REG_QWORD` value and
 /// integer data are their decimal numbers. They compare as integers when both
 /// are integers, and otherwise as text without regard to case. `like` matches
@@ -1808,7 +1808,7 @@ fn difference_registry_like_matches_letters_by_the_var_like_rule() {
 /// this trim matters only for white space that `%VAR%` expansion adds is
 /// inferred too, because the parse-time trim comes first. So MDT most likely
 /// finds ` 5` equal to a `REG_DWORD` value of 5 and a `REG_SZ` value `5`. The
-/// agent compares the data as written, as `docs/architecture.md#conditions`
+/// agent compares the data as written, as `docs/architecture/task-sequence-engine.md#conditions`
 /// says, and an MDT importer trims the data instead (#328).
 #[test]
 fn difference_registry_data_is_not_trimmed() {
@@ -1835,7 +1835,7 @@ fn difference_registry_data_is_not_trimmed() {
 /// Variable evaluator (`TsCore!0x1801a96c0`) trims only the operator. So MDT
 /// most likely finds the value `Edition` for the value name ` Edition`, and
 /// finds `5 ` equal to a variable that holds `5`. The agent uses the value name
-/// and compares the `Value` as written, as `docs/architecture.md#conditions`
+/// and compares the `Value` as written, as `docs/architecture/task-sequence-engine.md#conditions`
 /// says, and an MDT importer trims both instead (#383).
 #[test]
 fn difference_registry_value_name_and_var_value_are_not_trimmed() {
@@ -1858,7 +1858,7 @@ fn difference_registry_value_name_and_var_value_are_not_trimmed() {
 /// in base 0, so MDT most likely reads `0x10` as 16 and `010` as 8. What
 /// `wcstoul` reads is inferred from Microsoft's documentation, because the
 /// function is in the C runtime. The agent keeps the `var` rules, as
-/// `docs/architecture.md#conditions` says. `0x10` is not an integer, so it
+/// `docs/architecture/task-sequence-engine.md#conditions` says. `0x10` is not an integer, so it
 /// compares as text with `16`, and `010` reads as the integer 10. An MDT
 /// importer writes the number that MDT reads instead (#377).
 #[test]
@@ -2158,7 +2158,7 @@ fn mdt_wmi_a_namespace_that_cannot_open_is_an_error_even_when_ignored() {
 /// characters that call upper-cases is inferred from Microsoft's
 /// documentation of `CharUpperBuffW`. deployarr runs the query exactly as
 /// substitution leaves it, with its case and the spaces at either end kept,
-/// as `docs/architecture.md#conditions` says.
+/// as `docs/architecture/task-sequence-engine.md#conditions` says.
 #[test]
 fn difference_wmi_runs_the_substituted_query_as_written() {
     let substituted = " select * from win32_battery where status = 'ok' ";
@@ -2179,7 +2179,7 @@ fn difference_wmi_runs_the_substituted_query_as_written() {
 /// at `TsCore!0x1801aa655`. That function leads to the expander
 /// `TsCore!0x18012cc00`. deployarr does not substitute the namespace, so a
 /// namespace that holds `%Name%` reaches the probe as written, as
-/// `docs/architecture.md#conditions` says.
+/// `docs/architecture/task-sequence-engine.md#conditions` says.
 #[test]
 fn difference_wmi_namespace_is_not_substituted() {
     let machine = Machine::new().wmi("SELECT * FROM Win32_Battery", Ok(true));
@@ -2213,7 +2213,7 @@ fn difference_wmi_namespace_is_not_substituted() {
 /// `trimLeft` removes space, tab, CR, and LF from the start of the text
 /// (`docs/research/mdt-8450-binaries.md#ccmcoredll-string-helpers`). The
 /// agent does not trim the namespace, so a namespace with a space at each end
-/// reaches the probe as written, as `docs/architecture.md#conditions` says.
+/// reaches the probe as written, as `docs/architecture/task-sequence-engine.md#conditions` says.
 #[test]
 fn difference_wmi_namespace_is_not_trimmed() {
     let namespace = r" root\cimv2 ";
@@ -2244,7 +2244,7 @@ fn difference_wmi_namespace_is_not_trimmed() {
 /// (inferred, `docs/research/mdt-8450-binaries.md#conditions`). deployarr's
 /// parser rejects only an empty namespace. A namespace of only a space parses,
 /// and the agent does not trim it, so it reaches the probe unchanged, as
-/// `docs/architecture.md#conditions` says.
+/// `docs/architecture/task-sequence-engine.md#conditions` says.
 /// Nobody has recorded what WMI does with it.
 #[test]
 fn difference_wmi_a_namespace_of_only_white_space_reaches_the_probe() {
@@ -2402,7 +2402,7 @@ fn an_empty_text_error_names_the_template_not_a_value() {
 /// that, through MSXML's `text` property (inferred,
 /// `docs/research/mdt-8450-binaries.md#conditions`). The agent does not
 /// trim, so a path or query of only a space is not empty. It reaches the
-/// probe as written, as `docs/architecture.md#conditions` says. That holds
+/// probe as written, as `docs/architecture/task-sequence-engine.md#conditions` says. That holds
 /// for a space that a variable's value gives too.
 #[test]
 fn difference_a_path_or_query_of_only_white_space_reaches_the_probe() {
@@ -2445,7 +2445,7 @@ fn difference_wmi_a_failed_query_of_only_white_space_is_false_when_ignored() {
 /// does not trim the key, so the key is not empty. It fails to evaluate with
 /// `RegistryHive`, because it does not start with a full hive name. The
 /// outcome matches MDT, and the error differs, as
-/// `docs/architecture.md#conditions` says. The parser rejects a key of only
+/// `docs/architecture/task-sequence-engine.md#conditions` says. The parser rejects a key of only
 /// white space in the sequence, so the white space comes from a variable's
 /// value here.
 #[test]

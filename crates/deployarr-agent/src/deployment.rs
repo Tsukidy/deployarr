@@ -1,0 +1,524 @@
+//! A deployment on the running Windows: where its files live, how the install
+//! command creates it, and how the agent runs it with the engine and restarts
+//! Windows when a step asks for it.
+//!
+//! `docs/architecture/agent.md#agent` and
+//! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold
+//! the rules.
+//!
+//! No error holds text from the state file or a substituted template, because
+//! that text can hold a secret.
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::image::Images;
+use deployarr_core::plan::{Expansions, PlanErrors, plan};
+use deployarr_core::sequence::{AuthoredSequence, ParseError};
+use deployarr_core::store::Vars;
+use deployarr_engine::{
+    CmTrace, DeploymentId, FileStorage, LoadError, RunState, SaveError, Severity, StepFolders,
+    Stop, load, save,
+};
+use time::{OffsetDateTime, UtcOffset};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, SetLastError, WIN32_ERROR,
+};
+use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentThreadId, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+};
+use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+use windows::core::HSTRING;
+
+use crate::content::ContentFolder;
+use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
+use crate::probe::WindowsProbe;
+use crate::reboot::Reboot;
+
+#[cfg(test)]
+mod tests;
+
+/// The CMTrace log's file name, in [`Paths::log`].
+pub const LOG_FILE: &str = "deployarr-agent.log";
+
+/// The component that each line of the agent's CMTrace log names.
+const LOG_COMPONENT: &str = "deployarr-agent";
+
+/// Where a deployment's files live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    /// The folder of the state file and the journal.
+    pub state: PathBuf,
+    /// The folder that each `RunPowerShell` step's script is written to.
+    pub scripts: PathBuf,
+    /// The folder of the CMTrace log.
+    pub log: PathBuf,
+}
+
+impl Paths {
+    /// The fixed paths on the running Windows: `<system drive>\Deployarr\state`,
+    /// `<system drive>\Deployarr\scripts`, and `<Windows folder>\Temp\Deployarr`,
+    /// such as `C:\Deployarr\state` and `C:\Windows\Temp\Deployarr`.
+    ///
+    /// # Errors
+    ///
+    /// Any error from `GetSystemWindowsDirectoryW`.
+    pub fn system() -> io::Result<Self> {
+        let windows = windows_directory()?;
+        let drive: PathBuf = windows
+            .components()
+            .take_while(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Prefix(_) | std::path::Component::RootDir
+                )
+            })
+            .collect();
+        let deployarr = drive.join("Deployarr");
+        Ok(Self {
+            state: deployarr.join("state"),
+            scripts: deployarr.join("scripts"),
+            log: windows.join("Temp").join("Deployarr"),
+        })
+    }
+
+    /// The paths in `dir`, for tests.
+    #[cfg(test)]
+    pub(crate) fn in_folder(dir: &Path) -> Self {
+        Self {
+            state: dir.join("state"),
+            scripts: dir.join("scripts"),
+            log: dir.join("log"),
+        }
+    }
+}
+
+/// The Windows folder, such as `C:\Windows`, from
+/// `GetSystemWindowsDirectoryW`.
+fn windows_directory() -> io::Result<PathBuf> {
+    let mut buffer = vec![0_u16; 260];
+    loop {
+        // SAFETY: `buffer` is a valid place for the folder's units.
+        let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < buffer.len() {
+            return Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])));
+        }
+        // The buffer was too small, and `length` counts the NUL.
+        buffer.resize(length, 0);
+    }
+}
+
+/// Why the install command could not create a deployment.
+#[derive(Debug)]
+pub enum CreateError {
+    /// The sequence file could not be read.
+    Read(io::Error),
+    Parse(ParseError),
+    Plan(PlanErrors),
+    /// The state folder already holds a state file.
+    Exists(PathBuf),
+    /// The random bytes of the deployment ID could not be made.
+    Random(windows::core::Error),
+    /// The state folder could not be created.
+    Folder(io::Error),
+    Save(SaveError),
+}
+
+impl fmt::Display for CreateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(error) => write!(f, "cannot read the sequence file: {error}"),
+            Self::Parse(error) => write!(f, "the sequence file does not parse: {error}"),
+            Self::Plan(errors) => write!(f, "the sequence does not plan: {errors}"),
+            Self::Exists(path) => write!(
+                f,
+                "{} already holds a deployment, so the agent does not create another",
+                path.display()
+            ),
+            Self::Random(error) => write!(f, "cannot make a deployment ID: {error}"),
+            Self::Folder(error) => write!(f, "cannot create the state folder: {error}"),
+            Self::Save(error) => write!(f, "cannot write the state file: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for CreateError {}
+
+/// Creates a deployment of the sequence in the file `sequence`: parses it,
+/// plans it with no expansions and no images, makes a new deployment ID, and
+/// saves the run's first state in `paths.state`.
+///
+/// The run starts with no variables. With no server in M1, this is where the
+/// deployment ID comes from, and the state file keeps it.
+///
+/// # Errors
+///
+/// A [`CreateError`]. It fails before it writes anything when the state
+/// folder already holds a state file.
+pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateError> {
+    let text = fs::read_to_string(sequence).map_err(CreateError::Read)?;
+    let sequence = AuthoredSequence::from_json(&text).map_err(CreateError::Parse)?;
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .map_err(CreateError::Plan)?;
+    let state_file = paths.state.join(FileStorage::STATE);
+    if state_file.exists() {
+        return Err(CreateError::Exists(state_file));
+    }
+    let deployment = new_deployment_id().map_err(CreateError::Random)?;
+    fs::create_dir_all(&paths.state).map_err(CreateError::Folder)?;
+    let mut storage = FileStorage::new(&paths.state);
+    save(
+        &mut storage,
+        &RunState::new(deployment, program, Vars::new()),
+    )
+    .map_err(CreateError::Save)?;
+    Ok(deployment)
+}
+
+/// Deletes the state file that [`create`] wrote, so that a failed install can
+/// run again.
+///
+/// # Errors
+///
+/// Any error from the delete.
+pub fn remove(paths: &Paths) -> io::Result<()> {
+    fs::remove_file(paths.state.join(FileStorage::STATE))
+}
+
+/// A new version 4 UUID, from `BCryptGenRandom`.
+fn new_deployment_id() -> windows::core::Result<DeploymentId> {
+    let mut bytes = [0_u8; 16];
+    // SAFETY: `bytes` is a valid place for the random bytes.
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
+    Ok(DeploymentId(
+        uuid::Builder::from_random_bytes(bytes).into_uuid(),
+    ))
+}
+
+/// Why the agent could not run a deployment, or how its run stopped short of
+/// the end.
+#[derive(Debug)]
+pub enum RunError {
+    /// The state folder holds no state file.
+    NoDeployment(PathBuf),
+    Load(LoadError),
+    /// Another agent is running the same deployment.
+    AlreadyRunning(DeploymentId),
+    /// The deployment's named mutex could not be created.
+    Lock(windows::core::Error),
+    /// The reboot marker could not be read.
+    ReadMarker(io::Error),
+    /// The reboot marker exists, so Windows has not restarted since the
+    /// deployment asked for a restart.
+    RestartPending(DeploymentId),
+    /// A step asked for a restart, and the state is saved, but the reboot
+    /// marker could not be written, so the agent did not restart Windows.
+    WriteMarker(io::Error),
+    /// A step asked for a restart, the state is saved, and the reboot marker
+    /// is written, but Windows refused to restart.
+    Reboot(io::Error),
+    /// The CMTrace log could not be opened.
+    Log(io::Error),
+    /// The run stopped before the end, for the reason that the text gives.
+    /// The text holds no secret.
+    Stopped(String),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDeployment(path) => write!(
+                f,
+                "{} holds no deployment. The install command creates one.",
+                path.display()
+            ),
+            Self::Load(error) => write!(f, "cannot load the state file: {error}"),
+            Self::AlreadyRunning(deployment) => write!(
+                f,
+                "another agent is running deployment {}, so this agent stops",
+                deployment.0
+            ),
+            Self::Lock(error) => write!(f, "cannot create the deployment's mutex: {error}"),
+            Self::ReadMarker(error) => write!(f, "cannot read the reboot marker: {error}"),
+            Self::RestartPending(deployment) => write!(
+                f,
+                "the reboot marker exists, so Windows has not restarted since deployment {} asked for a restart. The agent resumes the deployment only after Windows restarts, which clears the marker.",
+                deployment.0
+            ),
+            Self::WriteMarker(error) => write!(
+                f,
+                "a step asked for a restart, and the state file is saved, but the agent cannot write the reboot marker, so it does not restart Windows: {error}. Restart Windows to continue the deployment."
+            ),
+            Self::Reboot(error) => write!(
+                f,
+                "a step asked for a restart, and the state file and the reboot marker are written, but Windows does not restart: {error}. Restart Windows to continue the deployment."
+            ),
+            Self::Log(error) => write!(f, "cannot open the log: {error}"),
+            Self::Stopped(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// How a run ended without an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The deployment reached the end of its program.
+    Finished(DeploymentId),
+    /// A step asked for a restart, and Windows is restarting. The run goes
+    /// on after the restart.
+    Restarting(DeploymentId),
+}
+
+impl Ended {
+    pub fn deployment(self) -> DeploymentId {
+        match self {
+            Self::Finished(deployment) | Self::Restarting(deployment) => deployment,
+        }
+    }
+}
+
+/// The agent's CMTrace log.
+type Log = CmTrace<File, fn() -> OffsetDateTime>;
+
+/// Runs the deployment whose state is in `paths.state` with the engine, the
+/// Windows probe, and the process runner, from where its state file says.
+///
+/// It takes the deployment's named mutex first, so a second agent for the
+/// same deployment stops with [`RunError::AlreadyRunning`]. Then it refuses
+/// to resume while `reboot`'s marker exists, with
+/// [`RunError::RestartPending`]. It keeps the PC awake while it runs. It
+/// appends the run's events to the CMTrace log in `paths.log`, and a line
+/// about how the run ended, or why it could not start. `content` is the
+/// folder that each `ContentRef` names a file in.
+///
+/// When a step asks for a restart, the engine has already saved the state.
+/// The run then writes `reboot`'s marker, asks Windows to restart, and
+/// returns [`Ended::Restarting`]. The next run after the restart goes on from
+/// the saved state.
+///
+/// # Errors
+///
+/// A [`RunError`] when the run cannot start, or when it stops before the end
+/// without a restart: the deployment failed, a save failed, or the marker or
+/// the restart failed.
+pub fn run(content: &Path, paths: &Paths, reboot: &mut dyn Reboot) -> Result<Ended, RunError> {
+    fs::create_dir_all(&paths.log).map_err(RunError::Log)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths.log.join(LOG_FILE))
+        .map_err(RunError::Log)?;
+    // SAFETY: the call reads the calling thread's ID and needs no input.
+    let thread = unsafe { GetCurrentThreadId() };
+    let mut log: Log = CmTrace::new(file, LOG_COMPONENT, thread, local_now);
+    let result = run_with_log(content, paths, reboot, &mut log);
+    match &result {
+        Ok(Ended::Finished(deployment)) => log.note(
+            Severity::Info,
+            &format!("Deployment {} finished", deployment.0),
+        ),
+        Ok(Ended::Restarting(deployment)) => log.note(
+            Severity::Info,
+            &format!(
+                "Deployment {} restarts Windows, and goes on after the restart",
+                deployment.0
+            ),
+        ),
+        Err(error) => log.note(Severity::Error, &error.to_string()),
+    }
+    result
+}
+
+fn run_with_log(
+    content: &Path,
+    paths: &Paths,
+    reboot: &mut dyn Reboot,
+    log: &mut Log,
+) -> Result<Ended, RunError> {
+    let mut storage = FileStorage::new(&paths.state);
+    let state_file = || RunError::NoDeployment(paths.state.join(FileStorage::STATE));
+    let deployment = load(&mut storage)
+        .map_err(RunError::Load)?
+        .ok_or_else(state_file)?
+        .deployment;
+    let _lock = DeploymentLock::take(deployment)?;
+    // The agent that wrote the marker held the mutex until after it wrote
+    // it, so this check cannot miss a marker that an earlier run wrote.
+    if reboot.marker_exists().map_err(RunError::ReadMarker)? {
+        return Err(RunError::RestartPending(deployment));
+    }
+    // Another agent may have run more of the deployment before this one took
+    // the mutex, so load the state again.
+    let mut state = load(&mut storage)
+        .map_err(RunError::Load)?
+        .ok_or_else(state_file)?;
+    let awake = KeepAwake::start();
+    log.note(
+        Severity::Info,
+        &format!(
+            "Deployment {} runs from instruction {}",
+            deployment.0, state.pc.0
+        ),
+    );
+    if awake.is_none() {
+        log.note(
+            Severity::Warning,
+            "SetThreadExecutionState failed, so the PC may sleep during the run",
+        );
+    }
+    let content = ContentFolder::new(content);
+    let mut executor = WindowsExecutor::new(content.clone(), &paths.scripts);
+    // Each step's folder is `<scripts>\<node ID>`, beside the scripts.
+    let mut secrets = NoSecrets;
+    let mut folders = StepFolders::new(&paths.scripts, &content, &mut secrets);
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut NoServer,
+        &mut folders,
+        &WindowsProbe,
+        &mut storage,
+        log,
+    );
+    let reason = match stop {
+        Stop::Finished => return Ok(Ended::Finished(deployment)),
+        // The engine saved the state before it stopped, so the order is the
+        // save, the marker, and then the restart. The mutex stays held until
+        // after both.
+        Stop::Reboot { .. } => {
+            reboot.write_marker().map_err(RunError::WriteMarker)?;
+            reboot.reboot().map_err(RunError::Reboot)?;
+            return Ok(Ended::Restarting(deployment));
+        }
+        Stop::Failed(failure) => format!("the deployment failed: {failure}"),
+        Stop::SaveFailed(error) => format!("the run stopped: {error}"),
+    };
+    // A failure's text can quote a template or a condition, so it goes
+    // through the redactor, as the engine's own events do.
+    Err(RunError::Stopped(
+        state.vars.redactor().redact(&reason).into_owned(),
+    ))
+}
+
+/// The named mutex `Global\DeployarrAgent-<deployment ID>`, which only one
+/// agent holds. Dropping it closes the handle.
+struct DeploymentLock {
+    _mutex: OwnedHandle,
+}
+
+impl DeploymentLock {
+    fn name(deployment: DeploymentId) -> HSTRING {
+        HSTRING::from(format!("Global\\DeployarrAgent-{}", deployment.0))
+    }
+
+    /// Creates the mutex. Another agent's mutex already exists when the
+    /// create reports `ERROR_ALREADY_EXISTS`, or when it is refused access
+    /// to a mutex that `OpenMutexW` then finds.
+    fn take(deployment: DeploymentId) -> Result<Self, RunError> {
+        let name = Self::name(deployment);
+        // SAFETY: the call takes a plain error code.
+        unsafe { SetLastError(WIN32_ERROR(0)) };
+        // SAFETY: `name` is NUL-terminated and outlives the call. The mutex
+        // gets default security.
+        match unsafe { CreateMutexW(None, false, &name) } {
+            Ok(handle) => {
+                let existed = WIN32_ERROR::from_thread() == ERROR_ALREADY_EXISTS;
+                // SAFETY: `CreateMutexW` succeeded, so the handle is open,
+                // and nothing else owns it.
+                let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+                if existed {
+                    return Err(RunError::AlreadyRunning(deployment));
+                }
+                Ok(Self { _mutex: handle })
+            }
+            Err(error) if error.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                // SAFETY: `name` is NUL-terminated and outlives the call.
+                match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
+                    Ok(handle) => {
+                        // SAFETY: `OpenMutexW` succeeded, so the handle is
+                        // open, and nothing else owns it.
+                        drop(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+                        Err(RunError::AlreadyRunning(deployment))
+                    }
+                    Err(open) if open.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                        Err(RunError::AlreadyRunning(deployment))
+                    }
+                    Err(_) => Err(RunError::Lock(error)),
+                }
+            }
+            Err(error) => Err(RunError::Lock(error)),
+        }
+    }
+}
+
+/// Keeps the PC awake with `SetThreadExecutionState(ES_CONTINUOUS |
+/// ES_SYSTEM_REQUIRED)` until it drops. It must drop on the thread that
+/// started it.
+struct KeepAwake;
+
+impl KeepAwake {
+    /// `None` when the call fails.
+    fn start() -> Option<Self> {
+        // SAFETY: the call takes flags and needs no other input.
+        let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        (previous.0 != 0).then_some(Self)
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        // SAFETY: the call takes flags and needs no other input.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
+}
+
+/// `GetTimeZoneInformation` returns this when daylight saving time is in
+/// effect.
+const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+
+/// `GetTimeZoneInformation` returns this when it fails.
+const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
+
+/// The local time for the CMTrace log, with the offset of the time zone that
+/// is in effect. When the time zone cannot be read, the time is UTC.
+fn local_now() -> OffsetDateTime {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let utc = i128::try_from(nanos)
+        .ok()
+        .and_then(|nanos| OffsetDateTime::from_unix_timestamp_nanos(nanos).ok())
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // SAFETY: `zone` is a valid place for the time zone's information.
+    let id = unsafe { GetTimeZoneInformation(&raw mut zone) };
+    if id == TIME_ZONE_ID_INVALID {
+        return utc;
+    }
+    // The bias is in minutes, and UTC = local time + bias.
+    let bias = zone.Bias
+        + if id == TIME_ZONE_ID_DAYLIGHT {
+            zone.DaylightBias
+        } else {
+            zone.StandardBias
+        };
+    UtcOffset::from_whole_seconds(-bias * 60).map_or(utc, |offset| utc.to_offset(offset))
+}

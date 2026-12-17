@@ -10,7 +10,7 @@ The lab has three VMs on an isolated bridge:
 | `uefi2023` | OVMF, Secure Boot on, TPM 2.0 | Only the Windows UEFI CA 2023 in `db` | `52:54:00:41:00:12` | `4c414200-0000-4000-8000-000000000012` | `DEPLOYARR-LAB-UEFI2023` |
 | `bios` | SeaBIOS with QEMU's iPXE ROM | None | `52:54:00:41:00:21` | `4c414200-0000-4000-8000-000000000021` | `DEPLOYARR-LAB-BIOS` |
 
-The scripts in [`tools/lab/`](../tools/lab/) hold these settings in `lab.conf`.
+The scripts in [`tools/lab/`](../tools/lab/) hold these settings in `lab.conf`. The table gives the values of the default lab network. The lab host can run more lab networks beside it, each with its own VMs. [Run several lab networks](#run-several-lab-networks) gives their values.
 
 The lab host has a full GitHub login, so the cloud session limits in [GitHub from a cloud session](../CLAUDE.md#github-from-a-cloud-session), such as `gh` for search only, do not apply to its session. [Tools](agents/issue-tracker.md#tools) gives the `gh` form of each issue operation, and the rules in [`AGENTS.md`](../AGENTS.md) still apply, such as draft pull requests, claims, no commits to `main`, and no deleted branches.
 
@@ -19,9 +19,10 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 - An x86-64 PC or server with hardware virtualization (Intel VT-x or AMD-V) turned on in its firmware settings.
 - A CPU with every processor feature that the [Test lab](roadmap.md#test-lab) section lists, such as SSE4.2 and PrefetchW. The VMs use the host's CPU model, and Windows 11 needs these features. The check in step 5 tests them.
 - 16 GB of memory and 100 GB of free disk. The check runs the three VMs at once, with 4 GB each.
+- 6 logical CPUs, as `nproc` counts them, and 14336 MiB of `MemTotal` in `/proc/meminfo` for the full check. That is 3 VMs of 4096 MiB and 2 cores each, plus 2048 MiB for the host. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
-- About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO.
+- About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO. The [virtio drivers](#the-virtio-drivers) add a 0.9 GB ISO.
 
 By default the lab bridge has no uplink. The VMs reach only the host, and nothing on your network reaches the VMs. This stays true for IPv4 when the host forwards IPv4 for another reason. `up` adds rules that stop the host from forwarding IPv4 between the bridge and another interface. [Step 4](#4-start-the-lab-network) describes them. Only the [M7 check](roadmap.md#m7-applications) of the `InstallUpdates` step turns on the uplink. [Turn on the uplink](#turn-on-the-uplink) says how.
 
@@ -32,10 +33,12 @@ sudo apt-get update
 ```
 
 ```bash
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools p7zip-full osslsigncode python3-venv git
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools p7zip-full osslsigncode python3-venv git xorriso
 ```
 
 The list has `dnsmasq-base` and not `dnsmasq`. The `dnsmasq` package adds a system service that holds UDP port 67 on every interface.
+
+`xorriso` makes the ISO that carries the agent to the M1 VM, as [Put the agent and its task sequence on the M1 VM](#put-the-agent-and-its-task-sequence-on-the-m1-vm) says.
 
 `tools/lab/network.sh` sets its firewall rules with `nft`, from the `nftables` package. Without `nft`, `up` stops with `The lab network needs nft. Install the nftables package.` before it changes anything.
 
@@ -113,7 +116,7 @@ The table accepts a packet that comes in and goes out through `br-lab`. So DHCP 
 
 The table matches IPv4 only. The script gives the VMs no IPv6 address. Its dnsmasq serves no DHCPv6 and sends no router advertisements. So a VM has only its link-local IPv6 address, unless another program on the host sends router advertisements on `br-lab` or someone sets an address by hand. An IPv6 router must not forward a packet with a link-local source or destination address to another link, as [RFC 4291, section 2.5.6](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.6) says.
 
-dnsmasq runs in its own network namespace, `deployarr-lab-dhcp`. A veth pair joins the namespace to `br-lab`. Its end on the bridge is `veth-lab-dhcp`, and its end in the namespace is `dhcp0`, with the address `10.41.0.2`. So dnsmasq holds UDP port 67 only in that namespace, and any program on the lab host, such as the PXE prototype or deployarr, can bind port 67 on `br-lab`. [DHCP](architecture.md#dhcp) says why deployarr needs that.
+dnsmasq runs in its own network namespace, `deployarr-lab-dhcp`. A veth pair joins the namespace to `br-lab`. Its end on the bridge is `veth-lab-dhcp`, and its end in the namespace is `dhcp0`, with the address `10.41.0.2`. So dnsmasq holds UDP port 67 only in that namespace, and any program on the lab host, such as the PXE prototype or deployarr, can bind port 67 on `br-lab`. [DHCP](architecture/pxe.md#dhcp) says why deployarr needs that.
 
 The last lines show `dnsmasq is running in namespace deployarr-lab-dhcp`, `dnsmasq options: option:router,10.41.0.1`, `0.0.0.0%dhcp0:67`, and a line that starts with `The uplink is off`. A line that starts with `The host forwards no IPv4` follows, and then the rules of `ip deployarr_lab_isolate`, without their packet and byte counts. dnsmasq writes its log to `/run/deployarr-lab/dnsmasq.log` and its leases to `/run/deployarr-lab/dnsmasq.leases`. Only root can read the log:
 
@@ -131,6 +134,8 @@ The kernel gives each new link a random MAC address. udev then replaces it, by t
 
 The network does not survive a reboot. Run the command again after each reboot. Running it again also moves a dnsmasq that an earlier version of the script started on the lab host into the namespace. To remove the network, run `sudo tools/lab/network.sh down`. It removes the namespace and the veth pair too, and then the table `ip deployarr_lab_isolate`. If the uplink is on, `down` also turns it off.
 
+These commands act on the default lab network. `up` refuses to create it when the host has no room for one more lab VM, or while another lab network holds the host for a timing run. It then changes nothing, and its message says why, with the numbers for a host without room. If a command fails during `up` of a lab network that did not run before, the script names the command and removes what that `up` built. [Run several lab networks](#run-several-lab-networks) gives the limit, the hold, and how to start other lab networks.
+
 ## 5. Check the lab
 
 ```bash
@@ -145,7 +150,11 @@ The check takes about a minute. It starts a packet capture and the [PXE prototyp
 - The PXE prototype answers each VM on port 4011.
 - Each UEFI VM refuses the unsigned program with `Access Denied`, so Secure Boot is on.
 
-The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `vms.tsv` with the name, MAC address, SMBIOS UUID, and option 93 value of each VM that the check boots, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+
+To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all three. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, or `bios`, or a name given twice, prints the usage and stops.
+
+The check refuses to start when the host has no room for the VMs it boots, or while another lab network holds the host for a timing run. It then starts no VM and writes no folder. [Run several lab networks](#run-several-lab-networks) says how to check another lab network.
 
 `network.txt` shows whether the uplink was on, the value of `net.ipv4.ip_forward`, and the DHCP options of the running dnsmasq. With the uplink off, a line that starts with `The host forwards no IPv4` follows, and then the rules of `ip deployarr_lab_isolate`, as in [step 4](#4-start-the-lab-network). If that table is missing, one line says so in their place and names the full path of `network.sh`. With the uplink on, the uplink's rules follow, with their counters and the name of the host's interface to its default route. The file also holds the IPv4 and link-local IPv6 addresses of `br-lab`, the MAC addresses of the tap devices and of `veth-lab-dhcp`, and the process ID of dnsmasq. If `status` fails, the check prints a warning, keeps what `status` printed, and goes on. The result does not change.
 
@@ -232,6 +241,57 @@ The [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) also deploys
 
 The SHA-256 comes from a download of the file that `https://go.microsoft.com/fwlink/?linkid=2293312` resolved to on 2026-12-09. The `install.wim` values come from the script in [Windows images](../tools/re/README.md#windows-images), run the same day.
 
+### The virtio drivers
+
+The lab VMs have virtio disk and network devices. [Test lab](roadmap.md#test-lab) says where their drivers come from. Until the [M6 check](roadmap.md#m6-drivers), the M1 to M5 runs take them from the lab driver folder that the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) names. This step fills that folder. The PXE experiments do not use it.
+
+The drivers come from the virtio-win project. Its [README](https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md) links a stable ISO and says "The `stable` builds of virtio-win roughly correlate to what was shipped with the most recent Red Hat Enterprise Linux release." On 2026-12-10, the README's stable ISO link redirected to version 0.1.302, which the lab uses.
+
+1. Download the ISO of that version from the project's archive:
+
+	```bash
+	curl -L -o ~/Downloads/virtio-win-0.1.302.iso https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso
+	```
+
+2. Check the ISO. The project publishes no hash for it. The `CHECKSUM` file in the same folder lists MD5 sums of the RPM files only (checked on 2026-12-10). So compare its SHA-256 with the table below:
+
+	```bash
+	sha256sum ~/Downloads/virtio-win-0.1.302.iso
+	```
+
+3. Copy the driver packages that the lab needs into the lab driver folder:
+
+	```bash
+	mkdir -p ~/deployarr-lab/drivers
+	7z x -y -o"$HOME/deployarr-lab/drivers" ~/Downloads/virtio-win-0.1.302.iso 'viostor/w10/amd64/*' 'viostor/w11/amd64/*' 'viostor/2k25/amd64/*' 'NetKVM/w11/amd64/*' 'NetKVM/2k25/amd64/*'
+	```
+
+4. List the certificates in each virtio-win package's catalog. For each catalog, the first `subject=` line ends in `CN = Microsoft Windows Hardware Compatibility Publisher`, and the second in `CN = Microsoft Windows Third Party Component CA 2014`. The command does not verify the signature. The SHA-256 in item 2 checks the files:
+
+	```bash
+	for cat in ~/deployarr-lab/drivers/{viostor,NetKVM}/*/amd64/*.cat; do echo "$cat"; openssl pkcs7 -inform DER -in "$cat" -print_certs -noout | grep subject=; done
+	```
+
+A later version can have a different hash. Then the table does not apply. Report the new file's name and SHA-256 with the result.
+
+| Item | Value |
+| --- | --- |
+| File | `virtio-win-0.1.302.iso`, 877,373,440 bytes |
+| SHA-256 | `303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d` |
+| Driver version | Each INF below has `DriverVer = 07/22/2026,100.103.104.30200`. |
+
+| Folder | INF class | Device | For |
+| --- | --- | --- | --- |
+| `viostor/w11/amd64` | SCSIAdapter | virtio disk | WinPE and Windows 11 |
+| `viostor/w10/amd64` | SCSIAdapter | virtio disk | Windows 10 22H2 |
+| `viostor/2k25/amd64` | SCSIAdapter | virtio disk | Windows Server 2025 |
+| `NetKVM/w11/amd64` | Net | virtio-net | WinPE and Windows 11 on the UEFI VMs |
+| `NetKVM/2k25/amd64` | Net | virtio-net | Windows Server 2025 on the UEFI VMs |
+
+The For column follows the folder names. That WinPE 10.0.26100 takes the `w11` packages is inferred from its build. Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the certificates were read from the files above on 2026-12-10.
+
+The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). So Windows Server 2025 may refuse the `2k25` packages (inferred). The page does not say whether WinPE loads attestation-signed drivers. No lab run has loaded these drivers yet. The lab test in [#631](https://github.com/Tsukidy/deployarr/issues/631) records whether WinPE and Windows Server 2025 load them, as an item of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) says.
+
 ## 7. Report the result
 
 Comment on issue #25 with:
@@ -247,6 +307,8 @@ Never attach the Windows files or a capture that holds file data.
 [Run an experiment with the harness](#run-an-experiment-with-the-harness) says how `tools/lab/experiment.sh` runs all three from a config file. The steps below run them by hand.
 
 An experiment runs the PXE prototype, a capture, and a VM, each in its own terminal. Start them in that order. On the lab host, the `uefi` VM sent its first DHCP Discover 1.4 seconds after `vm.sh` started, so the prototype and the capture must already run.
+
+The commands in this section use the default lab network. To run an experiment beside another one, give it a lab network of its own, as [Run several lab networks](#run-several-lab-networks) says. Its VM folders are `~/deployarr-lab/lab<n>/<vm>`, and its VNC displays are `<n>1` to `<n>3`, such as `11` to `13` for lab network 1. A run whose result is a time or a rate takes the host for itself, as [Take the host for a timing run](#take-the-host-for-a-timing-run) says.
 
 Run the PXE prototype with one of the TFTP folders. Its [README](../tools/pxe-prototype/README.md) gives the command for each experiment. In the lab, the address is `10.41.0.1`, the interface is `br-lab`, and the root is `~/deployarr-lab/tftp/2011` or `~/deployarr-lab/tftp/2023`. For example:
 
@@ -278,7 +340,7 @@ tools/lab/vm.sh uefi
 
 Use `uefi2023` or `bios` for the other VMs. On a desktop, the VM opens a window. On a server, the script prints a VNC address on `127.0.0.1`. Reach it through SSH, for example with `ssh -L 5901:127.0.0.1:5901 <host>`, and a VNC viewer. The firmware's console text goes to `~/deployarr-lab/<vm>/serial.log`. Close the window or press Ctrl-C to stop the VM.
 
-The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
+The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture/pxe.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
 
 Wait a few seconds after the last packet you need. Then press Ctrl-C in the capture's terminal to stop the capture, and in the prototype's terminal to stop the prototype. To stop the capture after a set time instead, add `-a duration:<seconds>` to the `dumpcap` command before `-w`.
 
@@ -324,7 +386,7 @@ LAB_NO_TPM=1 tools/lab/vm.sh uefi
 
 The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi` and `uefi2023`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
 
-`vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture.md#readiness-check)'s unit of 10^9 bytes:
+`vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture/readiness-check.md#readiness-check)'s unit of 10^9 bytes:
 
 ```bash
 rm ~/deployarr-lab/bios/disk.qcow2
@@ -338,7 +400,7 @@ Give the size in bytes, not with a suffix. `qemu-img` reads `32G` as 32 GiB, whi
 
 To go back to 64 GiB, stop the VM, delete its disk image again, and start it without `LAB_DISK_BYTES`. Resetting the VM's folder, as the next paragraph says, also brings back the 64 GiB disk.
 
-To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
+To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`, or `~/deployarr-lab/lab<n>/uefi` in lab network `<n>`. That removes its disk, its firmware variables, and its TPM state. The next start creates them again.
 
 ### Run an experiment with the harness
 
@@ -441,6 +503,8 @@ The lab bridge has no uplink by default. The uplink lets the VMs reach the inter
 
 The uplink uses `nft`, which [step 1](#1-install-the-packages) installs with the `nftables` package.
 
+The uplink works only on the default lab network. `up` with `LAB_UPLINK=1` and another lab network stops with `The uplink works only on the default lab network, 0.` before it changes anything.
+
 Turn on the uplink:
 
 ```bash
@@ -489,6 +553,327 @@ A host firewall can drop the forwarded traffic, and the lab's table cannot overr
 
 To look for another firewall that drops forwarded traffic, look for a `hook forward` chain with `policy drop` in `sudo nft list ruleset`, or for `:FORWARD DROP` in `sudo iptables-save`.
 
+## Run several lab networks
+
+The lab host can run up to nine lab networks at once, as far as its memory and cores allow. Each lab network holds one experiment. Its VMs, DHCP server, PXE prototype, and captures see no DHCP or PXE packet of another lab network. The rest of this page uses the default lab network, number 0.
+
+### Pick a lab network
+
+The variable `LAB_NET` picks the lab network for every script in `tools/lab/`. Its value is a number from `1` to `8`. Empty, unset, or `0` picks the default lab network, with the values in the rest of this page. Any other value makes each script stop with `LAB_NET must be empty or a number from 0 to 8, not '<value>'.` and exit code 2.
+
+`sudo` resets the environment, so a root command takes the variable after `sudo env`, as in `sudo env LAB_NET=1 tools/lab/network.sh up`. `vm.sh` needs no `sudo` on any lab network.
+
+Each lab network has its own names, addresses, and folders. `lab.conf` derives them from the number. In the last column, `<o>` is `41 + <n>`.
+
+| Value | Lab network 0, the default | Lab network 1 | Lab network `<n>` |
+| --- | --- | --- | --- |
+| Bridge | `br-lab`, with `10.41.0.1/24` | `br-lab1`, with no address | `br-lab<n>`, with no address |
+| PXE prototype's address and interface | `10.41.0.1` on `br-lab`, in the host's network stack | `10.42.0.1` on `pxe0`, in the namespace `deployarr-lab1` | `10.<o>.0.1` on `pxe0`, in `deployarr-lab<n>` |
+| Addresses that dnsmasq hands out | `10.41.0.100` to `10.41.0.199` | `10.42.0.100` to `10.42.0.199` | `10.<o>.0.100` to `10.<o>.0.199` |
+| dnsmasq's namespace and address | `deployarr-lab-dhcp`, `10.41.0.2` | `deployarr-lab1-dhcp`, `10.42.0.2` | `deployarr-lab<n>-dhcp`, `10.<o>.0.2` |
+| Folder of the dnsmasq log and leases | `/run/deployarr-lab` | `/run/deployarr-lab1` | `/run/deployarr-lab<n>` |
+| nftables table | `ip deployarr_lab_isolate` | `netdev deployarr_lab1_isolate` | `netdev deployarr_lab<n>_isolate` |
+| Tap devices | `tap-uefi`, `tap-uefi2023`, `tap-bios` | `tap1-uefi`, `tap1-uefi2023`, `tap1-bios` | `tap<n>-<vm>` |
+| MAC addresses of `uefi`, `uefi2023`, `bios` | `52:54:00:41:00:11`, `:12`, `:21` | `52:54:00:42:00:11`, `:12`, `:21` | `52:54:00:4<n+1>:00:11`, `:12`, `:21` |
+| SMBIOS UUIDs of `uefi`, `uefi2023`, `bios` | `4c414200-0000-4000-8000-000000000011`, `...0012`, `...0021` | `4c414200-0000-4000-8000-000000010011`, `...0012`, `...0021` | `4c414200-0000-4000-8000-0000000<n>0011`, `...0012`, `...0021` |
+| VNC displays and ports | `1` to `3`, ports `5901` to `5903` | `11` to `13`, ports `5911` to `5913` | `<n>1` to `<n>3` |
+| VM folders | `~/deployarr-lab/<vm>` | `~/deployarr-lab/lab1/<vm>` | `~/deployarr-lab/lab<n>/<vm>` |
+| QEMU's name for a VM | `deployarr-lab-<vm>` | `deployarr-lab1-<vm>` | `deployarr-lab<n>-<vm>` |
+| Check evidence | `~/deployarr-lab/checks/lab-check-<time>` | `~/deployarr-lab/checks/lab1-check-<time>` | `~/deployarr-lab/checks/lab<n>-check-<time>` |
+
+The baseboard serial stays `DEPLOYARR-LAB-<VM>` on every lab network. Every lab network reads the same `OVMF_VARS_4M.win23.fd`, TFTP folders, and `venv` in `~/deployarr-lab`, and changes none of them.
+
+### Start and stop a lab network
+
+Start lab network 1:
+
+```bash
+sudo env LAB_NET=1 tools/lab/network.sh up
+```
+
+`up` creates the bridge, its table, and the tap devices. It creates the namespace of the PXE prototype and the namespace of dnsmasq, each joined to the bridge by a veth pair, and starts dnsmasq. It turns off IPv6 on the bridge, the tap devices, and the two veth ends on the bridge, so the host's network stack gives them no address. It ends with what `status` prints. The last lines show `The host takes no part in br-lab1. The rules:` and the rules of `netdev deployarr_lab1_isolate`.
+
+`up`, `down`, and `status` act on one lab network and leave the others running. Each step of `up` and `down` is safe to run again. If a command fails during `up`, the script prints its line and the command. If the lab network did not exist before that `up`, the script removes what the `up` built. Otherwise it leaves the lab network as it is and names the `up` and `down` commands to run.
+
+Show its state:
+
+```bash
+sudo env LAB_NET=1 tools/lab/network.sh status
+```
+
+Remove it:
+
+```bash
+sudo env LAB_NET=1 tools/lab/network.sh down
+```
+
+`down` stops dnsmasq, deletes the veth pairs, the namespaces, and the tap devices, and sets the bridge down. Then it deletes the table and the bridge, and the folder `/run/deployarr-lab1`. Stop the lab network's VMs and its PXE prototype first.
+
+### Run an experiment on a lab network
+
+The steps follow [Run an experiment](#run-an-experiment), with the lab network's own names. For lab network 1, run the PXE prototype in the namespace `deployarr-lab1`, on `pxe0` with `10.42.0.1`:
+
+```bash
+sudo ip netns exec deployarr-lab1 python3 -B tools/pxe-prototype/pxe_prototype.py --server-ip 10.42.0.1 --interface pxe0 --root ~/deployarr-lab/tftp/2011 --chain two-stage --log-file two-stage.log
+```
+
+Capture on the lab network's bridge, in the host's network stack:
+
+```bash
+sudo dumpcap -i br-lab1 -f 'udp and udp[8:2] != 3' -w - > ~/deployarr-lab/captures/<name>.pcapng
+```
+
+Start a VM. It needs no `sudo`:
+
+```bash
+LAB_NET=1 tools/lab/vm.sh uefi
+```
+
+On a server, its screen is on VNC at `127.0.0.1:5911`. Its console text goes to `~/deployarr-lab/lab1/uefi/serial.log`.
+
+Check the lab network, with all three VMs or with the ones you name:
+
+```bash
+sudo env LAB_NET=1 tools/lab/check.sh uefi
+```
+
+The check runs the PXE prototype in the lab network's namespace, captures on its bridge, and writes its evidence to `~/deployarr-lab/checks/lab1-check-<time>`. Before it starts, it checks that no VM of its own lab network runs. VMs of other lab networks may run.
+
+The check's `network.txt` holds what `sudo env LAB_NET=1 tools/lab/network.sh status` prints. It has no uplink line and no `net.ipv4.ip_forward` value. In their place it shows `The host takes no part in br-lab1. The rules:` and the rules of `netdev deployarr_lab1_isolate`.
+
+The uplink works only on the default lab network.
+
+### How the lab networks stay apart
+
+Each lab network has its own bridge, and Linux passes no frame from one bridge to another. The bridge of a lab network other than the default has no address. Its table `netdev deployarr_lab<n>_isolate` drops every frame that the bridge passes up to the host's network stack, and every frame that the host sends out through the bridge. Frames between the bridge's ports pass, so the VMs, dnsmasq, and the PXE prototype still reach each other. The host's network stack never takes part, so it routes no packet from one lab network to another.
+
+Each PXE prototype is the only program on UDP ports 67 and 4011 in its network stack. The default lab network's prototype runs in the host's stack, and each other one runs in its lab network's namespace. So a VM's unicast request to port 4011 reaches the prototype of its own lab network, while other prototypes run.
+
+A capture on a bridge records every frame of its lab network and none of another. It gets each frame before the table drops it. `status` prints the table's rules without counters. `sudo nft list table netdev deployarr_lab1_isolate` shows them with their counters.
+
+### The limit on lab VMs
+
+The scripts refuse a start that would overcommit the host's memory or cores. They count the lab VMs of every lab network. A lab VM is a QEMU process that `vm.sh` started, which QEMU names `deployarr-lab<n>-<vm>`. Each one takes 4096 MiB and 2 cores, the values of `VM_MEM_MIB` and `VM_CORES` in `lab.conf` that `vm.sh` starts it with. The memory for lab VMs is `MemTotal` in `/proc/meminfo` minus `HOST_RESERVE_MIB=2048` MiB, and the cores are what `nproc` prints. A start of `k` VMs fits when both of these hold:
+
+- `(running + k) * 4096` is at most `MemTotal - 2048` MiB.
+- `(running + k) * 2` is at most the number of cores.
+
+On the lab host, with 15428 MiB and 6 cores, 3 lab VMs fit at once and a fourth does not.
+
+- `vm.sh` checks room for its VM before it creates any file.
+- `network.sh up` checks room for one VM when it creates a lab network. An `up` of a lab network that runs already, such as to turn the uplink on or off, does not check.
+- `check.sh` checks room for all the VMs it boots, before it starts the capture. Each `vm.sh` that it starts checks again.
+
+A start in another lab network can take the room in the seconds between the check's count and its `vm.sh` calls. The `vm.sh` of a VM that has no room then refuses, and the summary gives one line for that VM in place of its tests, such as `FAIL bios: vm.sh refused to start it, so its tests did not run: Not starting bios in lab network 1: ...`. The `RESULT` line is then `FAIL`.
+
+A refused start changes nothing, exits with code 1, and gives the numbers. For example, with 3 lab VMs running:
+
+```text
+Not starting bios in lab network 2: this host gives lab VMs 13380 MiB of memory and 6 cores. 3 lab VMs run, so 1092 MiB and 0 cores are free, and the start needs 4096 MiB and 2 cores.
+```
+
+`network.sh` starts its message with `Not starting lab network <n>` and ends it with `a lab network needs room for one VM, 4096 MiB and 2 cores.` `check.sh` starts with `Not starting the check of lab network <n>` and names what all its VMs need.
+
+The lock file `/run/lock/deployarr-lab.lock` makes each count and the start that follows it one step. So two starts at the same moment cannot both pass the count. A script waits up to 60 seconds for the lock. Then it stops with `Another lab script held the lab lock /run/lock/deployarr-lab.lock for 60 seconds.`
+
+The count misses a QEMU process that `vm.sh` did not start, and the extra memory of a VM started with QEMU arguments such as `-m 8192`.
+
+### Take the host for a timing run
+
+A run whose result is a time or a rate takes the lab host for itself, so other runs do not skew it. These runs do so:
+
+- the TFTP transfer time runs, such as [TFTP transfer time in the PXE lab](research/pxe-lab/tftp-transfer-time.md#tftp-transfer-time-in-the-pxe-lab)
+- the [M4 check](roadmap.md#m4-pxe)'s items that measure the time to transfer `boot.wim` and the time each VM takes to load it
+- any other run whose result is a time or a rate
+
+Take the host with the lab network that the run uses:
+
+```bash
+sudo env LAB_EXCLUSIVE=1 tools/lab/network.sh up
+```
+
+Add `LAB_NET=<n>` after `env` for another lab network. With a value of `LAB_EXCLUSIVE` that is not `0`, `1`, or empty, `up` stops with `LAB_EXCLUSIVE must be 0 or 1.` before it changes anything.
+
+While another lab network runs, `up` makes no change. It prints one line for each lab network that runs, such as `Not taking the lab host for a timing run: lab network 1 runs. Stop it first with sudo env LAB_NET=1 tools/lab/network.sh down.`, and exits with code 1. A lab network runs when its bridge or one of its namespaces exists, or one of its VMs runs. `down` does not stop VMs, so after that line, one line names each VM of that lab network that runs, such as `Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.`
+
+Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`, which every user can read. `status` of every lab network that runs then ends with `The lab host is held for a timing run by lab network <n>.` While the default lab network is down, its `status` stops at its first line with `Device "br-lab" does not exist.` and exit code 1, before the hold line. While the hold lasts:
+
+- `network.sh up` of any other lab network, and `vm.sh` and `check.sh` in it, refuse before they create anything. They print `The lab host is held for a timing run by lab network <n>. Wait for it to end, or end it with sudo env LAB_NET=<n> tools/lab/network.sh down.` and exit with code 1.
+- The holding lab network's own `up`, `vm.sh`, and `check.sh` work.
+- `down` of every lab network works, and so does `status` of every lab network that runs.
+- A hold file that the script cannot read counts as a hold. The script prints `Cannot read /run/deployarr-lab.hold, so a lab network may hold the lab host for a timing run.` with the `chmod` command that fixes it, and exits with code 1.
+
+The hold ends when the holding lab network runs `up` without `LAB_EXCLUSIVE=1`, or runs `down`. `/run` does not survive a reboot, so a reboot ends it too.
+
+## Install Windows 11 on the M1 VM
+
+The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) and the [M2 check](roadmap.md#m2-server-core) run in the `uefi` VM, with Windows 11 that a person installs with Windows Setup. [Test lab](roadmap.md#test-lab) says why it is the `uefi` VM. Nobody has run these steps in the lab yet. Each step marked "inferred, not run" waits for the lab run that #633 tracks.
+
+You need:
+
+- The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates.
+- The Windows 11 ISO from [step 6](#6-get-the-windows-files), with its SHA-256 checked.
+- The virtio-win ISO from [The virtio drivers](#the-virtio-drivers), with its SHA-256 checked. Setup reads the drivers from this ISO, which holds the virtio packages of the lab driver folder.
+- No PXE server on the bridge, such as the PXE prototype, the [lab check](#5-check-the-lab), or deployarr. `vm.sh` puts the network device ahead of the disk in the boot order, so with a PXE server running, the VM boots from the network instead of from Windows.
+
+### Start Setup
+
+1. Start the `uefi` VM with both ISOs as CD drives. Use the paths of your downloads:
+
+	```bash
+	tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/Downloads/Windows11_Client_x64_en-us_26300_9457.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0,bootindex=0 \
+	    -drive if=none,id=cd1,media=cdrom,readonly=on,file="$HOME/Downloads/virtio-win-0.1.302.iso" \
+	    -device ide-cd,drive=cd1,bus=ide.1
+	```
+
+2. Open the VM's screen at once, as [Run an experiment](#run-an-experiment) says. The Windows CD asks you to press a key to boot from it, and waits only a few seconds (inferred, not run). Press a key. If the prompt passes, the VM tries the network and then the empty disk. Press Ctrl-C in the terminal to stop the VM, and start it again.
+
+`vm.sh` passes every argument after the VM's name to QEMU, after its own arguments. The `uefi` VM uses the `q35` machine type, whose built-in SATA (AHCI) controller has the buses `ide.0` to `ide.5`. `bootindex=0` puts the Windows CD ahead of the network device, which `vm.sh` gives `bootindex=1`, and the disk, which it gives `bootindex=2`. The virtio-win CD has no `bootindex`. In a cloud session for #627, QEMU 8.2.2 from Ubuntu 24.04, run under TCG with SeaBIOS and no OVMF, accepted these arguments on `q35`. Its `info qtree` showed the Windows CD on `ide.0` and the virtio-win CD on `ide.1`. SeaBIOS read the boot order as the Windows CD, the network device, and then the disk. That the lab's QEMU 10.2.1 and OVMF follow the same order is inferred, not run.
+
+### Run Setup
+
+Each step in this list is inferred, not run.
+
+1. Choose the language and the keyboard, and then the option to install Windows 11.
+2. On the page that asks for a product key, choose I don't have a product key. Lab VMs install Windows with no product key, as [Test lab](roadmap.md#test-lab) says.
+3. Choose Windows 11 Pro. The M1 and M2 checks name no edition, and Pro is one of the two editions that [Test lab](roadmap.md#test-lab) lists.
+4. Accept the license terms.
+5. The page that asks where to install Windows lists no disk, because Setup has no driver for the virtio disk. Choose Load driver, then Browse, and choose the folder `viostor\w11\amd64` on the virtio-win CD. Install the driver that Setup lists. The 64 GiB disk then shows as unallocated space.
+6. Choose the disk, and let Setup install Windows.
+7. Setup restarts the VM. Each time the Windows CD asks for a key, press none. The VM then tries the network device, which fails with no PXE server on the bridge, and starts Windows from the disk.
+
+The `viostor` package is attestation-signed, and Secure Boot is on in the `uefi` VM. Whether Setup loads it is unknown. The lab run of #633 records the answer.
+
+### Get through the out-of-box experience
+
+This step is unknown. Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require internet connectivity and a Microsoft account during initial device setup" ([Windows 11 specifications](https://www.microsoft.com/en-us/windows/windows-11-specifications), quoted in [Ready-to-use OOBE settings](architecture/end-state.md#ready-to-use-oobe-settings)). The VM has no network here, because Windows has no driver for its virtio network device yet, and the lab bridge has no uplink.
+
+The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). Nobody knows yet whether the M1 and M2 checks can run in audit mode, or how the VM leaves audit mode without a network. The lab run of #633 records the way that works.
+
+### Install NetKVM
+
+Once Windows shows a desktop, install the `NetKVM` driver, so that the M2 agent reaches the server. Open Command Prompt as administrator, and run this command with the virtio-win CD's drive letter in place of `E:` (inferred, not run):
+
+```bat
+pnputil /add-driver E:\NetKVM\w11\amd64\*.inf /install
+```
+
+Microsoft's [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) gives `PNPUTIL /add-driver <filename.inf | *.inf> [/subdirs] [/install] [/reboot]`, where `/install` installs the driver on any matching device. As with `viostor`, whether Windows loads the attestation-signed `NetKVM` package with Secure Boot on is unknown until the run of #633.
+
+### Start the VM after the install
+
+Shut down Windows. Then start the VM without the ISOs:
+
+```bash
+tools/lab/vm.sh uefi
+```
+
+With no PXE server on the bridge, the network boot fails, and the VM starts Windows from the disk (inferred, not run).
+
+### Where the install lives
+
+The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry for Windows to the firmware variables (inferred).
+
+These lab steps erase the install:
+
+- Resetting the VM's folder, as [Run an experiment](#run-an-experiment) says.
+- Deleting the disk image to change its size with `LAB_DISK_BYTES`, or to go back to 64 GiB.
+- A deployment to the `uefi` VM from M3 on, which applies a new image to its disk (inferred).
+
+To keep the install apart from other runs on the `uefi` VM, give it its own folder. Set `LAB_DIR` on every `vm.sh` command on this page, for example:
+
+```bash
+LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
+```
+
+`vm.sh` then keeps the disk image, the firmware variables, and the TPM state in `~/deployarr-lab-m1/uefi`, which the steps above do not touch unless they run with the same `LAB_DIR`. The VM keeps the `uefi` VM's MAC address, SMBIOS UUID, baseboard serial, and tap device. So it cannot run at the same time as the `uefi` VM, and a server sees the two as one PC (inferred).
+
+## Put the agent and its task sequence on the M1 VM
+
+The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) runs `deployarr-agent` in the `uefi` VM with a task sequence from a local file. These steps put the agent's exe and the sequence file on the VM's disk. They work with the uplink off, and they do not use the VM's network, so they do not need `NetKVM`. Nobody has run them in the lab yet, so each step is inferred, not run, until a lab run of the M1 check uses them.
+
+You need:
+
+- Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm).
+- The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates, even though these steps send nothing over it.
+- No PXE server on the bridge, as the install how-to says. With one running, the VM boots from the network instead of from Windows.
+- The task sequence for the run, as one JSON document in the [JSON format](architecture/core-data-shapes.md#json-format).
+- The commit under test, pushed to GitHub, with a successful run of the Rust workflow.
+
+### Get the agent build
+
+The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.github/workflows/rust.yml`) builds `deployarr-agent.exe` in release mode, checks its imports with `cargo xtask agent-imports`, and uploads it as the `deployarr-agent` artifact. So the exe in the lab is the one whose imports CI checked, and the lab host needs no Windows toolchain. The BCD stores of [step 6](#6-get-the-windows-files) also come from a CI artifact.
+
+1. Find the successful Rust run of the commit under test. Put the full commit hash in place of `<commit>` (inferred, not run):
+
+	```bash
+	run_id=$(gh run list --repo Tsukidy/deployarr --workflow rust.yml --commit <commit> --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+	echo "$run_id"
+	```
+
+	The command prints the run's ID. An empty line means the commit has no successful run yet. A run from a pull request carries the hash of the pull request's last commit.
+
+2. Download the artifact into a folder outside the repository (inferred, not run):
+
+	```bash
+	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-agent --dir ~/deployarr-m1-media
+	```
+
+	`~/deployarr-m1-media/deployarr-agent.exe` then holds the agent. `gh run download` extracts the artifact's zip file into the folder (inferred, not run).
+
+	`gh` 2.89.0 does not overwrite a file that is already in the folder. In a cloud session for #634, a second `gh run download` of the same artifact into the same folder stopped with `file exists` and exit code 1. So before you download a new agent, delete the old one:
+
+	```bash
+	rm -f ~/deployarr-m1-media/deployarr-agent.exe
+	```
+
+### Make the media
+
+1. Copy the task sequence and its `content` folder into the same folder. The M1 check's sample sequence is `tools/lab/m1/sequence.json`, and its `content` folder holds the script that it runs. Run from the repository, or use the path of your own sequence (inferred, not run):
+
+	```bash
+	cp tools/lab/m1/sequence.json ~/deployarr-m1-media/sequence.json
+	cp -r tools/lab/m1/content ~/deployarr-m1-media/
+	```
+
+	The sample restarts Windows three times. Each step that writes appends a line with its step number to `C:\Windows\Temp\Deployarr\m1-check.txt`, beside the agent's log. [Agent](architecture/agent.md#agent) describes it.
+
+2. Make an ISO from the folder, with Joliet names so that Windows reads the long file names (inferred, not run in the lab):
+
+	```bash
+	xorriso -as mkisofs -o ~/deployarr-m1-media.iso -V DEPLOYARR_M1 -J -joliet-long -r ~/deployarr-m1-media
+	```
+
+	`xorriso` is the tool that [Boot image](architecture/boot-image.md#boot-image) names for deployarr's ISO. In a cloud session for #634, `xorriso` 1.5.6 made an ISO from a folder with a stand-in `deployarr-agent.exe` and `sequence.json`, and its Joliet tree held both names. That the lab's `xorriso` from Ubuntu 26.04 does the same is inferred, not run. The ISO has no boot image, so the VM cannot boot from it.
+
+Run both steps again after you change the sequence or download a new agent. In the same cloud session, a second run of the `xorriso` command replaced the existing ISO file, and the new ISO held the changed sequence.
+
+### Attach the media and copy the files
+
+1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install when the install used one (inferred, not run):
+
+	```bash
+	tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0
+	```
+
+	The CD has no `bootindex`, so the boot order stays as [Start the VM after the install](#start-the-vm-after-the-install) leaves it. The VM tries the network device, then starts Windows from the disk (inferred, not run).
+
+2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of `D:` (inferred, not run):
+
+	```bat
+	xcopy D:\ C:\deployarr-m1\ /s /e /i /y
+	```
+
+	`/s` and `/e` copy the `content` folder too. The xcopy page says `/e` "Copies all subdirectories, even if they're empty" and to use it with `/s`.
+
+	The run and its three reboots then read the files from the disk, not from the CD. Microsoft's [xcopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/xcopy) page says "By default, xcopy removes the read-only attribute" (checked on 2026-12-12). So the copies can change, even though the files on the CD are read-only.
+
+`C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says (inferred, not run in the lab).
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -507,3 +892,8 @@ To look for another firewall that drops forwarded traffic, look for a `hook forw
 | `media.sh` says the ISO has no `sources/boot.wim` | The file is not a Windows installation ISO. Download it again. |
 | `network.sh up` says `The host has no IPv4 default route, so the lab has no uplink.` | The uplink forwards out of the interface of the host's IPv4 default route. `ip -4 route show default` names no interface, or it names `br-lab`. Connect the host to a network that gives it a default route, then run the command again. Or run `up` without `LAB_UPLINK=1`. If the uplink was on before this `up`, it is still on, with its old rules, and `status` says `The uplink is on`. `up` without `LAB_UPLINK=1` or `down` turns it off. |
 | With the uplink on, a VM gets no answer from the internet | Check first that the lab host itself reaches the internet. If it does, a host firewall may drop the forwarded traffic. Allow it as [Turn on the uplink](#turn-on-the-uplink) says. Or the VM took its lease before the uplink was on, so it has no DNS server. Restart the VM. |
+| A script stops with `Not starting ...: this host gives lab VMs ...` | Lab VMs of all lab networks already take the memory or cores that the start needs. `pgrep -a -f '^qemu-system-x86_64 '` lists the QEMU processes. Stop a VM, then start again. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. |
+| A script stops with `The lab host is held for a timing run by lab network <n>.` | A timing run holds the host. Wait for it to end. If no run uses the host, end the hold with the `down` command that the message names. See [Take the host for a timing run](#take-the-host-for-a-timing-run). |
+| A script stops with `LAB_NET must be empty or a number from 0 to 8` or `LAB_EXCLUSIVE must be 0 or 1.` | Give the variable a value that the message allows, or leave it out. |
+| `network.sh up` stops with `The uplink works only on the default lab network, 0.` | Turn on the uplink without `LAB_NET`, as [Turn on the uplink](#turn-on-the-uplink) says. |
+| A script stops with `Another lab script held the lab lock` | Another `network.sh`, `vm.sh`, or `check.sh` held `/run/lock/deployarr-lab.lock` for 60 seconds. `sudo lslocks -o PID,COMMAND,PATH` shows which process holds it. Wait for it, then run the command again. |

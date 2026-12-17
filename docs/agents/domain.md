@@ -39,4 +39,4 @@ Write an ADR only when the decision passes all three tests in the `domain-modeli
 
 If your output contradicts an ADR or `docs/architecture.md`, say so and name it. Do not override it silently.
 
-> _Contradicts [Directory join](../architecture.md#directory-join), but worth reopening because..._
+> _Contradicts [Directory join](../architecture/directory-join.md#directory-join), but worth reopening because..._

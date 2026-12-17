@@ -1,6 +1,6 @@
 # iPXE option 97 on QEMU 10.2.1's default machine types in the PXE lab
 
-This page records whether the iPXE ROM of the lab's SeaBIOS VM sends option 97 on QEMU 10.2.1's default `pc` and `q35` machine types and with only a 64-bit SMBIOS entry point, for [#217](https://github.com/Tsukidy/deployarr/issues/217). It also records which SMBIOS entry point the guest had in each run, and how it was read. The runs are from 2026-11-18, on the lab host. A later pull request applies the result to [DHCP](../../architecture.md#dhcp).
+This page records whether the iPXE ROM of the lab's SeaBIOS VM sends option 97 on QEMU 10.2.1's default `pc` and `q35` machine types and with only a 64-bit SMBIOS entry point, for [#217](https://github.com/Tsukidy/deployarr/issues/217). It also records which SMBIOS entry point the guest had in each run, and how it was read. The runs are from 2026-11-18, on the lab host. A later pull request applies the result to [DHCP](../../architecture/pxe.md#dhcp).
 
 ## Result
 
@@ -339,7 +339,7 @@ tshark -r - -Y 'dhcp and eth.src == 52:54:00:41:00:21' -T fields -E separator=/t
 
 ## What changes in deployarr
 
-In the [DHCP](../../architecture.md#dhcp) section:
+In the [DHCP](../../architecture/pxe.md#dhcp) section:
 
 - The sentence that a SeaBIOS guest with the lab's versions "should send option 97 (inferred, not run)" can state the measured result. With QEMU 10.2.1, SeaBIOS 1.17.0, and ipxe-qemu 1.21.1+git-20250829.969ce2c55, the guest sent option 97 in its DISCOVER, its lease REQUEST, and its boot file REQUEST. It did so on `pc` and `q35` with no `smbios-entry-point-type`, and on `pc` with only a 64-bit entry point.
 - The two reasons the section gives match the runs. `pc` and `q35` with `auto` gave a 32-bit entry point. With only a 64-bit entry point, the lab's ROM still sent option 97.

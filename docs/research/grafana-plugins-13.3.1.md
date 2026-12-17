@@ -231,7 +231,7 @@ The validation stage computes a status for each plugin (grafana `pkg/plugins/man
 
 ## What changes in deployarr
 
-These changes follow from the findings above. They apply to the add-on system, and to [Order lookup](../architecture.md#order-lookup), [Data sources](../architecture.md#data-sources), [Server](../architecture.md#server), and [Web UI](../architecture.md#web-ui) in the architecture.
+These changes follow from the findings above. They apply to the add-on system, and to [Order lookup](../architecture/order-lookup.md#order-lookup), [Data sources](../architecture/order-lookup.md#data-sources), [Server](../architecture/server.md#server), and [Web UI](../architecture/web-ui.md#web-ui) in the architecture.
 
 ### Copy
 

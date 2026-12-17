@@ -1,6 +1,6 @@
 # Run the add-on WebAssembly prototype
 
-This prototype tests one question for the add-on design. Can an add-on's server program be one WebAssembly component, built for `wasm32-wasip2`, that a Rust host runs with `wasmtime`? The add-on must still reach SQL Server, PostgreSQL, and MySQL or MariaDB over TCP, with TLS. [Order lookup](../../docs/architecture.md#order-lookup) describes the SQL add-on. The prototype is throwaway, and deployarr shares no code with it.
+This prototype tests one question for the add-on design. Can an add-on's server program be one WebAssembly component, built for `wasm32-wasip2`, that a Rust host runs with `wasmtime`? The add-on must still reach SQL Server, PostgreSQL, and MySQL or MariaDB over TCP, with TLS. [Order lookup](../../docs/architecture/order-lookup.md#order-lookup) describes the SQL add-on. The prototype is throwaway, and deployarr shares no code with it.
 
 ## What it contains
 

@@ -1,6 +1,6 @@
 # BCD loader with no path element in the PXE lab
 
-This page records whether WinPE boots over PXE from a BCD store whose RAM disk loader has no `path` element, as in ConfigMgr's store. It answers risk 3 of [Risks to settle with a prototype first](../../architecture.md#risks-to-settle-with-a-prototype-first), for [#29](https://github.com/Tsukidy/deployarr/issues/29). The runs are from 2026-11-13, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
+This page records whether WinPE boots over PXE from a BCD store whose RAM disk loader has no `path` element, as in ConfigMgr's store. It answers risk 3 of [Risks to settle with a prototype first](../../architecture/pxe.md#risks-to-settle-with-a-prototype-first), for [#29](https://github.com/Tsukidy/deployarr/issues/29). The runs are from 2026-11-13, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
 
 ## Result
 
@@ -322,7 +322,7 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/loader-without-path-<vm>
 - The boot managers load the OS loader from the RAM disk (inferred). No TFTP request names it, and the store's `device` is the RAM disk. `SystemBootDevice` = `ramdisk(0)` and `RDPATH=NET(0)\BOOT\X64\BOOT.WIM` in WinPE show that Windows started from that RAM disk.
 - With no `path`, the boot managers use a built-in default path (inferred). `bootmgfw.efi` holds the UTF-16 strings `\Windows\System32\winload.efi` and `\Windows\System32\boot\winload.efi`. `bootmgr.exe` holds the same two paths with `.exe`. The runs cannot tell which path the boot managers opened, because this `boot.wim` has the same file at both.
 - With no `path`, the UEFI and BIOS stores differ only in the loader's GUID, so one store could serve both firmware types (inferred). No run served one store to both.
-- WinPE on the `uefi` VM has no adapter because it has no driver for the virtio-net card (inferred), as #27 says.
+- WinPE on the `uefi` VM has no adapter because it has no driver for the virtio-net card (inferred), as #27 says. The [Test lab](../../roadmap.md#test-lab) section of the roadmap says Windows 11 has no inbox virtio drivers, and the `bios` VM's `e1000` card works in the same WinPE. No INF file names a `PCI\VEN_1AF4` ID in the WinPE image of the Windows 11 24H2 consumer ESD ([Windows 11 24H2 consumer ESD 26100.4349 virtio INF reference](../windows-11-24h2-consumer-esd-26100.4349.md#virtio-ids)) or in the ADK's `winpe.wim` ([Virtio drivers](../winpe-10.1.26100.9457.md#virtio-drivers)). Neither page read this run's WinPE, index 1 of the Windows 11 ISO's `boot.wim` at build 26100.9457. The ESD's WinPE is service build 4349, and the ADK's `winpe.wim` is a different file.
 
 ## Not covered
 
@@ -333,7 +333,7 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/loader-without-path-<vm>
 
 ## What changes in deployarr
 
-- deployarr can leave the loader's `path` out of both BCD templates, as ConfigMgr does. The [BCD](../../architecture.md#bcd) section then drops the `path \windows\system32\boot\winload.efi` element and its question. The result holds on the `uefi` VM with Secure Boot on and on the `bios` VM. #32 still has to show it on `uefi2023`.
+- deployarr can leave the loader's `path` out of both BCD templates, as ConfigMgr does. The [BCD](../../architecture/pxe.md#bcd) section then drops the `path \windows\system32\boot\winload.efi` element and its question. The result holds on the `uefi` VM with Secure Boot on and on the `bios` VM. #32 still has to show it on `uefi2023`.
 - Without `path`, the two templates differ only in the loader's GUID. #33 can choose between two templates and one template for both firmware types. One template would need a lab run that serves it to both VMs first.
 - A loader with no `path` depends on the boot manager's built-in default path (inferred), and these runs do not show which of the two paths that is. Until a run shows it, the importer can check that the boot image holds `winload.efi` and `winload.exe` at both `Windows\System32` and `Windows\System32\Boot`, as this `boot.wim` does.
 - The `{bootmgr}` type `0x10100002` from `bcdedit /create {bootmgr}` does not stop either boot manager. #61 can use that.

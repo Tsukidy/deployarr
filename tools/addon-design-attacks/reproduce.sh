@@ -155,8 +155,8 @@ run python3 -I model/waiting_op.py
 
 section "finding 21: the architecture's SQL Server sentence"
 # Only the phrase, so that a rewording around it still matches.
-run grep -n "relies on the read-only account alone" "$repo/docs/architecture.md" ||
-	echo "docs/architecture.md no longer says that SQL Server relies on the read-only account alone"
+run grep -n "relies on the read-only account alone" "$repo/docs/architecture/order-lookup.md" ||
+	echo "docs/architecture/order-lookup.md no longer says that SQL Server relies on the read-only account alone"
 
 section "finding 22: a blocking host function and a tokio timeout"
 run "$W/blocking-host-fn"

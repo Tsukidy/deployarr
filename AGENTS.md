@@ -6,7 +6,7 @@ This file is for coding agents that work in this repository. Claude Code reads i
 
 deployarr is a planned self-hosted Windows deployment server written in Rust, modeled on Microsoft Deployment Toolkit (MDT). A PC network-boots, the server finds what to install from a pre-staged record, an order in an optional SQL database, or a technician's pick from a list, and the PC installs that Windows edition, drivers, and applications. The only other input is the Windows product key from the PC's sticker, which a technician types in WinPE.
 
-The repository holds the design documents and the Cargo workspace for M0. Only `deployarr-core` has feature code so far. The other `deployarr-*` crates are stubs. The current milestone is M0 in `docs/roadmap.md`.
+The repository holds the design documents and the Cargo workspace for M0. Only `deployarr-core` has feature code so far. The other `deployarr-*` crates are stubs. `docs/plan.md` gives the current milestone.
 
 ## Where things are
 
@@ -14,7 +14,7 @@ The repository holds the design documents and the Cargo workspace for M0. Only `
 | --- | --- |
 | `docs/architecture.md` | The design and the reason for each decision. It is the source of truth for design. |
 | `docs/roadmap.md` | Milestones M0 to M9, the check that ends each one, and any open product questions |
-| `crates/` | The workspace crates. See the [crate layout](docs/architecture.md#crate-layout). |
+| `crates/` | The workspace crates. See the [crate layout](docs/architecture/crate-layout.md#crate-layout). |
 | `xtask/` | Build tooling, run as `cargo xtask` |
 | `docs/research/mdt-8456.md` | How MDT 8456 scripts and templates implement each feature, with citations |
 | `docs/research/mdt-8450-binaries.md` | What MDT's compiled components do, from the 8450 installer |
@@ -28,6 +28,7 @@ The repository holds the design documents and the Cargo workspace for M0. Only `
 | `docs/research/` add-on pages | How other products build add-on systems, and the add-on prototype and attack runs, with their code in `tools/addon-*`. Each page ends with the design changes it suggests. |
 | `docs/lab-setup.md`, `tools/lab/` | How to build the PXE lab, and the scripts that run its network and VMs and check it |
 | `docs/agents/` | The issue workflow: the tracker operations, how to take a ticket, the labels and triage, the agent brief and ticket layouts, and how to write tickets |
+| `docs/agents/context-map.md` | Which doc sections a subagent reads for each crate and kind of work |
 | `.out-of-scope/` | One page per rejected enhancement, with the reason. Its README gives the format. |
 | `tools/check_docs.py` | The docs check that CI runs: links, anchors, em and en dashes, and curly quotes |
 | `.github/` | Issue forms, the pull request template, labels, workflows, and `CODEOWNERS` |

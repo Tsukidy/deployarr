@@ -1,0 +1,15 @@
+# Boot image
+
+- The base is the WinPE image from the Windows ADK (`winpe.wim`), or index 1 of the imported ISO's `sources\boot.wim`, which is WinPE. deployarr never ships Microsoft files. They come from media you provide.
+- The server reads the base's architecture, version with build, and installation type from the WIM's XML, as it does for an OS image. It refuses a base outside the WinPE set in [Supported Windows releases](supported-windows-releases.md#supported-windows-releases), and the refusal names the values that it found. It checks an ISO's `boot.wim` apart from the ISO's editions, so a refused `boot.wim` does not stop the editions from importing.
+- `wimlib-imagex update` adds these files on Windows and on Linux:
+  - the agent
+  - `winpeshl.ini`
+  - a config file with the server URL
+  - the server CA certificate
+  - the WinPE driver set
+- The boot image holds no passwords or credentials. MDT's unattended setup needs share credentials in `Bootstrap.ini` inside the boot image.
+- wimlib can add files but cannot add WinPE optional components such as PowerShell. Those are servicing packages that only DISM installs, and MDT adds each one with `dism /Add-Package`, followed by its language package. On a Linux server, a sequence that runs PowerShell in WinPE therefore needs a base image already serviced with WinPE-WMI, WinPE-NetFx, WinPE-Scripting, and WinPE-PowerShell on a Windows machine. A server running on Windows can do that servicing itself. The importer records which components a base image contains, and the server rejects a sequence that needs one the image lacks.
+- The importer also reports a base image that has no `Windows\Boot\EFI_EX\bootmgfw_EX.efi` or no `Windows\Boot\Fonts_EX`. While UEFI PCs get the 2023-signed boot manager, the server refuses to make a boot image active that was built from a base with no `bootmgfw_EX.efi`. While such a boot image is active, the server refuses to switch UEFI PCs to the 2023-signed boot manager. A base with no `Fonts_EX` gets only the report. The owner chose these rules ([Owner input on #33](https://github.com/Tsukidy/deployarr/issues/33#issuecomment-6966807811), [Owner input on #240](https://github.com/Tsukidy/deployarr/issues/240#issuecomment-6981562612), [Owner input on #345](https://github.com/Tsukidy/deployarr/issues/345#issuecomment-7022490749)). [Boot chain](pxe.md#boot-chain) gives the setting and the lab results.
+- The builder rebuilds the boot image from the untouched base every time, and keys each build by a hash of its recipe: the base, the files, and the drivers. Any failed step fails the build. MDT patches the previous image instead, ignores servicing failures, and records failed items as present, so it never retries them.
+- Outputs are `boot.wim` for PXE, plus an ISO for USB sticks and remote-management virtual media. The ISO is built with `xorriso`, using the El Torito boot files from the imported Windows media. It uses the no-prompt EFI boot image, `efisys_noprompt.bin`, so it starts without a key press. MDT's ISO uses `efisys.bin`, which waits for a key press (inferred from ADK behavior).

@@ -324,6 +324,6 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/bootmgr-object-type-<vm>
 
 ## What changes in deployarr
 
-- Nothing, for the type. `bcdedit /create {bootmgr}` in `tools/bcd/New-BcdStores.ps1` gives `0x10100002`, and that type boots on the `uefi` VM with Secure Boot on and on the `bios` VM, in both chains. The script stays as it is, and [BCD](../../architecture.md#bcd) needs no object type.
+- Nothing, for the type. `bcdedit /create {bootmgr}` in `tools/bcd/New-BcdStores.ps1` gives `0x10100002`, and that type boots on the `uefi` VM with Secure Boot on and on the `bios` VM, in both chains. The script stays as it is, and [BCD](../../architecture/pxe.md#bcd) needs no object type.
 - deployarr does not need the BCD WMI provider, or a patch to the store, to match ConfigMgr's `0x10200002`.
 - #32 boots the same stores on `uefi2023`. If a store fails there, the type is one difference from ConfigMgr's store to test.

@@ -1,0 +1,39 @@
+# Crate layout
+
+```
+crates/
+	deployarr-core     task sequence model, compiler, conditions, variables, templates,
+	                   identity rules, the form language, the add-on lifecycle planner,
+	                   API types. No I/O. no_std with alloc. Builds for
+	                   Linux, Windows, wasm32, and x86_64-unknown-none.
+	deployarr-engine   interpreter, state file, journal, and resume logic over an Executor trait
+	deployarr-inf      INF parser and hardware ID index
+	deployarr-smbios   SMBIOS table parser
+	deployarr-pxe      proxyDHCP and TFTP
+	deployarr-server   server binary
+	deployarr-agent    Windows agent binary
+	deployarr-ui       Leptos web UI
+	deployarr-addons   the add-on host. `AddOnHost` is its only public item
+	deployarr-addon-sdk  what an add-on author builds against: one trait with default
+	                   bodies, the generated WIT bindings, and deployarr-core's types
+wit/                 the add-on API: one WIT package per capability, levels.toml,
+                     and PENDING_CHANGES.md
+addons/              the in-tree add-ons, each a crate built for wasm32-wasip2
+xtask/               boot image builds, lab automation, packaging, and the
+                     `addon new`, `addon pack`, and `addon sign` commands
+```
+
+`deployarr-core` is `no_std` with `alloc`, so library code that names `std` does not compile. That rules out files, sockets, processes, environment variables, standard input and output, threads, and the clock. It also forbids unsafe code, so it cannot call the operating system through an `extern` block. Its unit tests may use `std`, which the crate root grants them with `cfg_attr(not(test), no_std)`. Every dependency must build without `std`, so the manifest turns off default features that pull it in. CI builds the crate for `x86_64-unknown-none`, a target that ships no `std`. That build fails when library code or a dependency needs `std`, when a file adds `extern crate std`, and when the crate root loses its `no_std` attribute. The `wasm32-unknown-unknown` build does not replace it. That target ships `std`, so it accepts `extern crate std`, a crate root without `no_std`, and a dependency that needs `std`.
+
+`deployarr-inf` and `deployarr-smbios` are separate crates because they are pure parsers tested against real files on Linux. The agent targets `x86_64-pc-windows-msvc` with the static C runtime. On other targets it builds a stub that exits with an error, so `cargo build --workspace` works on Linux.
+
+`deployarr-addons` hides these from the server:
+
+- the add-on runtime and the bindings for every API level
+- the package envelope and trust
+- the operation journal, grants, and limits
+- the store of each add-on, connections, both egress paths, and the job queue
+
+Every module except `lib.rs` is private, so `deployarr-server` never sees a `wasmtime`, WIT, or package type.
+
+An add-on author sees one trait with default bodies and the `deployarr-core` types. go-plugin's research asks for default bodies, so a new host function never breaks add-on code at compile time ([HashiCorp go-plugin 1.8.0 reference](../research/go-plugin-1.8.0.md#what-changes-in-deployarr) item 9). The SDK and the in-tree add-ons live in this repository and build in CI against the current API, because Jellyfin's plugin template lagged a major release behind its server ([Jellyfin plugins 12.4 reference](../research/jellyfin-plugins-12.4.md#what-changes-in-deployarr) item 16).

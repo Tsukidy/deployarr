@@ -1,6 +1,6 @@
 # Two-stage boot chain in the PXE lab
 
-This page records what `wdsmgfw.efi` and `wdsnbp.com` send in their second request, and which files the boot manager then requests over TFTP. It answers risk 2 of [Risks to settle with a prototype first](../../architecture.md#risks-to-settle-with-a-prototype-first), for [#28](https://github.com/Tsukidy/deployarr/issues/28). The runs are from 2026-11-13, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
+This page records what `wdsmgfw.efi` and `wdsnbp.com` send in their second request, and which files the boot manager then requests over TFTP. It answers risk 2 of [Risks to settle with a prototype first](../../architecture/pxe.md#risks-to-settle-with-a-prototype-first), for [#28](https://github.com/Tsukidy/deployarr/issues/28). The runs are from 2026-11-13, on the lab host. [#33](https://github.com/Tsukidy/deployarr/issues/33) applies the results to the architecture.
 
 ## Result
 
@@ -348,7 +348,7 @@ On `bios`:
 - `bootmgr.exe`'s download ends at 11:03:30.414. It requests its first file, `\boot\bios.bcd`, at 11:03:30.526, 112 milliseconds later.
 - The screenshot written at 11:03:31.25 shows `Loading files...` for `boot.wim`. The serial log is empty, so the screenshots, once a second, are the only record of the screen.
 
-The [Boot chain](../../architecture.md#boot-chain) section says that for zero touch, `pxeboot.n12` on BIOS and option 250 sub-option 11 = 2 for `wdsmgfw.efi` on UEFI mean nothing waits for a key press. These runs used both, and nothing waited. On `bios`, the first ACK also carried sub-option 11 = 1, and `wdsnbp.com` still showed no key prompt. The runs sent neither `pxeboot.com` nor a UEFI sub-option 11 other than 2, so they do not show that the other settings would wait for a key.
+The [Boot chain](../../architecture/pxe.md#boot-chain) section says that for zero touch, `pxeboot.n12` on BIOS and option 250 sub-option 11 = 2 for `wdsmgfw.efi` on UEFI mean nothing waits for a key press. These runs used both, and nothing waited. On `bios`, the first ACK also carried sub-option 11 = 1, and `wdsnbp.com` still showed no key prompt. The runs sent neither `pxeboot.com` nor a UEFI sub-option 11 other than 2, so they do not show that the other settings would wait for a key.
 
 ## Sub-option names
 
@@ -441,7 +441,7 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/two-stage-chain-<vm>.pca
 - `DHCPServerACK` on `uefi` holds dnsmasq's ACK in frame 5, not its OFFER in frame 2 (inferred from its name). The screens show the start of the value and its zero-filled end, not its options. On `bios`, no command printed the value.
 - The boot managers read option 252 from the second ACK (inferred). That ACK is the only packet that carries option 252 on the wire, and each boot manager requests its path.
 - The bytes after byte 300 of the `bios` `BootServerReply` are left over from an older packet in the same buffer (inferred). Bytes 300 to 311 equal the end of the first ACK, which is 312 bytes long. The second ACK is 300 bytes long. The page does not show which program keeps that buffer, or where the next 38 bytes come from.
-- WinPE on the `uefi` VM has no adapter because it has no driver for the virtio-net card (inferred). The [Test lab](../../roadmap.md#test-lab) section of the roadmap says Windows 11 has no inbox virtio drivers, and the `bios` VM's `e1000` card works in the same WinPE.
+- WinPE on the `uefi` VM has no adapter because it has no driver for the virtio-net card (inferred). The [Test lab](../../roadmap.md#test-lab) section of the roadmap says Windows 11 has no inbox virtio drivers, and the `bios` VM's `e1000` card works in the same WinPE. No INF file names a `PCI\VEN_1AF4` ID in the WinPE image of the Windows 11 24H2 consumer ESD ([Windows 11 24H2 consumer ESD 26100.4349 virtio INF reference](../windows-11-24h2-consumer-esd-26100.4349.md#virtio-ids)) or in the ADK's `winpe.wim` ([Virtio drivers](../winpe-10.1.26100.9457.md#virtio-drivers)). Neither page read this run's WinPE, index 1 of the Windows 11 ISO's `boot.wim` at build 26100.9457. The ESD's WinPE is service build 4349, and the ADK's `winpe.wim` is a different file.
 
 ## Not covered
 
@@ -455,11 +455,11 @@ tshark -r - -Y dhcp -V < docs/research/pxe-lab/captures/two-stage-chain-<vm>.pca
 ## What changes in deployarr
 
 - The two-stage chain boots WinPE on the `uefi` VM with Secure Boot on and on the `bios` VM. The single stage did too, in #27. The choice between the chains still waits for the `uefi2023` result in #32. #33 makes it.
-- The network boot programs send their requests with option 250 to port 4011, by unicast, from client port 68. Port 4011 must answer them, and the reply must go to the request's source address and port, as [DHCP](../../architecture.md#dhcp) says. No lab client sent option 250 to port 67, so the port 67 rule for option 250 has no measured client. In both runs the first ACK came from port 4011, so the runs do not cover a first ACK from port 67. #33 decides whether to keep the rule.
+- The network boot programs send their requests with option 250 to port 4011, by unicast, from client port 68. Port 4011 must answer them, and the reply must go to the request's source address and port, as [DHCP](../../architecture/pxe.md#dhcp) says. No lab client sent option 250 to port 67, so the port 67 rule for option 250 has no measured client. In both runs the first ACK came from port 4011, so the runs do not cover a first ACK from port 67. #33 decides whether to keep the rule.
 - The option 250 parser must accept sub-options 12, 13, and 14, and a `0xFF` byte at the end of option 250. Both programs send that byte, and `WdsBp.h` does not define it.
-- When `wdsnbp.com` sends a request with no option 250, answering it with the first-stage reply again works. The reply rules in [DHCP](../../architecture.md#dhcp) already answer that request, because it carries option 93. Whether `wdsnbp.com` needs that answer is not measured.
-- The second ACK should follow sub-option 1, as `sccmpxe.exe` does, not option 93. On BIOS, option 93 stays 0 in the second request, and sub-option 1 is 6 for an x64 CPU. This is how [Boot chain](../../architecture.md#boot-chain) can tell x64 BIOS PCs from others. The x86 value still needs a measurement.
-- The zero-touch settings of [Boot chain](../../architecture.md#boot-chain), `pxeboot.n12` on BIOS and sub-option 11 = 2 on UEFI, boot both VMs with no key press. No run tested the other settings, so the runs do not show that those would wait for a key.
+- When `wdsnbp.com` sends a request with no option 250, answering it with the first-stage reply again works. The reply rules in [DHCP](../../architecture/pxe.md#dhcp) already answer that request, because it carries option 93. Whether `wdsnbp.com` needs that answer is not measured.
+- The second ACK should follow sub-option 1, as `sccmpxe.exe` does, not option 93. On BIOS, option 93 stays 0 in the second request, and sub-option 1 is 6 for an x64 CPU. This is how [Boot chain](../../architecture/pxe.md#boot-chain) can tell x64 BIOS PCs from others. The x86 value still needs a measurement.
+- The zero-touch settings of [Boot chain](../../architecture/pxe.md#boot-chain), `pxeboot.n12` on BIOS and sub-option 11 = 2 on UEFI, boot both VMs with no key press. No run tested the other settings, so the runs do not show that those would wait for a key.
 - `wdsnbp.com` shows sub-option 6 on screen as `Message from Administrator`, under an approval text. deployarr should send its own text there, not `SCCM PXE`. With sub-option 2 = 1, `wdsnbp.com` sent its next request 0.70 seconds after the repeated first ACK, with no key press.
 - The xid of a second request can be the firmware's xid, as on `bios`, or a new one, as on `uefi`. The server must not tie a second request to the first by xid.
 - After the boot manager starts, its TFTP requests match the single stage, so the TFTP findings of #27 apply to both chains. `wdsmgfw.efi` adds a size probe and a download of `\boot\x64\bootmgfw.efi` with a leading `\`. `wdsnbp.com` and `pxeboot.n12` download with `blksize` 512.
