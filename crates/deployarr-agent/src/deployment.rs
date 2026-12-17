@@ -1,6 +1,7 @@
 //! A deployment on the running Windows: where its files live, how the install
-//! command creates it, and how the agent runs it with the engine and restarts
-//! Windows when a step asks for it.
+//! command creates it, how the agent runs it with the engine and restarts
+//! Windows when a step asks for it, and what the end of a run does to the
+//! service and the state folder.
 //!
 //! `docs/architecture/agent.md#agent` and
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold
@@ -43,6 +44,7 @@ use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
 use crate::folder::{self, FolderError};
 use crate::probe::WindowsProbe;
 use crate::reboot::Reboot;
+use crate::service::{self, ServiceControl};
 
 #[cfg(test)]
 mod tests;
@@ -210,14 +212,18 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     Ok(deployment)
 }
 
-/// Deletes the state file that [`create`] wrote, so that a failed install can
-/// run again.
+/// Deletes the state folder, with the state file and the journal, so that
+/// the install command can create a deployment again. A folder that is
+/// already gone is not an error, so the delete can run again after a crash.
 ///
 /// # Errors
 ///
 /// Any error from the delete.
 pub fn remove(paths: &Paths) -> io::Result<()> {
-    fs::remove_file(paths.state.join(FileStorage::STATE))
+    match fs::remove_dir_all(&paths.state) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// A new version 4 UUID, from `BCryptGenRandom`.
@@ -260,6 +266,11 @@ pub enum RunError {
     /// The run stopped before the end, for the reason that the text gives.
     /// The text holds no secret.
     Stopped(String),
+    /// The deployment finished, but the agent could not delete its service.
+    DeleteService(DeploymentId, io::Error),
+    /// The deployment finished, and the service is gone, but the agent could
+    /// not delete the state folder.
+    DeleteState(DeploymentId, io::Error),
 }
 
 impl fmt::Display for RunError {
@@ -294,6 +305,18 @@ impl fmt::Display for RunError {
             ),
             Self::Log(error) => write!(f, "cannot open the log: {error}"),
             Self::Stopped(reason) => f.write_str(reason),
+            Self::DeleteService(deployment, error) => write!(
+                f,
+                "deployment {} finished, but the agent cannot delete the {} service: {error}. Run deployarr-agent remove as administrator to delete the service and the state folder.",
+                deployment.0,
+                service::NAME
+            ),
+            Self::DeleteState(deployment, error) => write!(
+                f,
+                "deployment {} finished, and the {} service is gone, but the agent cannot delete the state folder: {error}. Run deployarr-agent remove as administrator to delete it.",
+                deployment.0,
+                service::NAME
+            ),
         }
     }
 }
@@ -342,12 +365,24 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// returns [`Ended::Restarting`]. The next run after the restart goes on from
 /// the saved state.
 ///
+/// When the deployment finishes, the run deletes `service`, and then the
+/// state folder. The log stays. When the deployment fails, or a save fails,
+/// the run sets `service` to start on demand, so the next boot does not
+/// resume it, and keeps the state folder. Any other error leaves both as
+/// they are.
+///
 /// # Errors
 ///
 /// A [`RunError`] when the run cannot start, or when it stops before the end
 /// without a restart: the deployment failed, a save failed, or the marker or
-/// the restart failed.
-pub fn run(content: &Path, paths: &Paths, reboot: &mut dyn Reboot) -> Result<Ended, RunError> {
+/// the restart failed. A finished run fails when the service or the state
+/// folder cannot be deleted.
+pub fn run(
+    content: &Path,
+    paths: &Paths,
+    reboot: &mut dyn Reboot,
+    service: &mut dyn ServiceControl,
+) -> Result<Ended, RunError> {
     folder::ensure(&paths.log).map_err(RunError::Protect)?;
     let file = OpenOptions::new()
         .create(true)
@@ -372,7 +407,59 @@ pub fn run(content: &Path, paths: &Paths, reboot: &mut dyn Reboot) -> Result<End
         ),
         Err(error) => log.note(Severity::Error, &error.to_string()),
     }
-    result
+    match result {
+        Ok(Ended::Finished(deployment)) => clean_up(deployment, paths, service, &mut log),
+        Err(RunError::Stopped(_)) => {
+            match service.set_demand_start() {
+                Ok(()) => log.note(
+                    Severity::Info,
+                    &format!(
+                        "The {} service, if it is installed, now starts only on demand, so the next boot does not resume the deployment. The state folder stays. deployarr-agent remove deletes both.",
+                        service::NAME
+                    ),
+                ),
+                Err(error) => log.note(
+                    Severity::Warning,
+                    &format!(
+                        "cannot set the {} service to start on demand, so it resumes the deployment at the next boot: {error}",
+                        service::NAME
+                    ),
+                ),
+            }
+            result
+        }
+        result => result,
+    }
+}
+
+/// Deletes the service and then the state folder after a finished run. Each
+/// delete can run again after a crash. With the service gone first, a crash
+/// between the two leaves only the state folder, which
+/// `deployarr-agent remove` deletes. A failed delete of the service keeps the
+/// state, so a service that is still installed finds the finished
+/// deployment at the next boot and tries again.
+fn clean_up(
+    deployment: DeploymentId,
+    paths: &Paths,
+    service: &mut dyn ServiceControl,
+    log: &mut Log,
+) -> Result<Ended, RunError> {
+    let result = service
+        .delete()
+        .map_err(|error| RunError::DeleteService(deployment, error))
+        .and_then(|()| remove(paths).map_err(|error| RunError::DeleteState(deployment, error)));
+    match &result {
+        Ok(()) => log.note(
+            Severity::Info,
+            &format!(
+                "Deleted the {} service, if it was installed, and the state folder {}",
+                service::NAME,
+                paths.state.display()
+            ),
+        ),
+        Err(error) => log.note(Severity::Error, &error.to_string()),
+    }
+    result.map(|()| Ended::Finished(deployment))
 }
 
 fn run_with_log(
