@@ -16,8 +16,9 @@ use crate::content::ContentSource;
 use crate::event::Severity;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::folder::Secrets;
+use crate::save::SaveError;
 use crate::server::{Assignment, Server, ServerError, ServerRequest};
-use crate::state::DeploymentId;
+use crate::state::{DeploymentId, StepProgress};
 use crate::storage::Storage;
 
 /// The HRESULT of a missing file, which [`FakeProbe::modified`] returns.
@@ -28,6 +29,12 @@ const FILE_NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
 pub struct Script {
     /// The variables that the step sets before it returns, in order.
     pub set: Vec<(VarName, Value, Sensitivity)>,
+    /// The progress that the step sets after its variables. `None` leaves
+    /// the progress as it is.
+    pub progress: Option<StepProgress>,
+    /// Whether the step saves the run state through its handle after it sets
+    /// its variables and its progress.
+    pub save: bool,
     pub outcome: ExecOutcome,
 }
 
@@ -36,7 +43,20 @@ impl Script {
     pub fn outcome(outcome: ExecOutcome) -> Self {
         Self {
             set: Vec::new(),
+            progress: None,
+            save: false,
             outcome,
+        }
+    }
+
+    /// The same run, which also sets `progress` and then saves the run state
+    /// through its handle.
+    #[must_use]
+    pub fn saving(self, progress: StepProgress) -> Self {
+        Self {
+            progress: Some(progress),
+            save: true,
+            ..self
         }
     }
 }
@@ -55,14 +75,19 @@ pub struct Call {
     /// `RunPowerShell`, and the package's folder for an
     /// `AddProvisioningPackage`. Empty when there is no folder.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// The step's own progress when the step started.
+    pub progress: Option<StepProgress>,
+    /// What the step's save through its handle returned, or `None` when the
+    /// script does not save.
+    pub save: Option<Result<(), SaveError>>,
 }
 
 /// An [`Executor`] scripted per node.
 ///
 /// Each run of a node takes the next [`Script`] queued for it. A node with no
 /// script left succeeds and sets nothing. Each run of a node also logs the
-/// lines that [`FakeExecutor::log`] gave it, after it sets its variables. The
-/// executor records every call.
+/// lines that [`FakeExecutor::log`] gave it, after it sets its variables and
+/// its progress and saves. The executor records every call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeExecutor {
     scripts: BTreeMap<NodeId, VecDeque<Script>>,
@@ -126,21 +151,28 @@ impl Executor for FakeExecutor {
             }
             _ => None,
         };
-        self.calls.push(Call {
-            node,
-            kind: action.kind(),
-            texts,
-            files: dir.map_or_else(BTreeMap::new, |dir| read_folder(&dir)),
-        });
         let script = self
             .scripts
             .get_mut(&node)
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| Script::outcome(ExecOutcome::Succeeded));
+        let progress = vars.progress().cloned();
         for (name, value, sensitivity) in script.set {
             // A name that starts with `_` is refused, as the agent refuses it.
             let _ = vars.set(name, value, sensitivity);
         }
+        if let Some(progress) = script.progress {
+            vars.set_progress(Some(progress));
+        }
+        let save = script.save.then(|| vars.save());
+        self.calls.push(Call {
+            node,
+            kind: action.kind(),
+            texts,
+            files: dir.map_or_else(BTreeMap::new, |dir| read_folder(&dir)),
+            progress,
+            save,
+        });
         for (severity, text) in self.logs.get(&node).into_iter().flatten() {
             vars.log(*severity, text.as_str());
         }
