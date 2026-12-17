@@ -23,7 +23,7 @@ use deployarr_engine::{
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
 
-use crate::process::{self, Exit, RunError};
+use crate::process::{self, AgentDir, Exit, RunError};
 
 #[cfg(test)]
 mod tests;
@@ -41,16 +41,21 @@ pub const WIN_PE_RESTART: &str = "WinPE restarts are not supported yet";
 pub struct WindowsExecutor<C> {
     content: C,
     scripts: PathBuf,
+    /// The running agent's folder, which the `PATH` of a step with a
+    /// variable channel starts with.
+    agent: AgentDir,
 }
 
 impl<C: ContentSource> WindowsExecutor<C> {
     /// An executor that reads a `RunPowerShell` step's script from `content`,
     /// and writes it to a file in `scripts` before the step runs. The
-    /// executor creates `scripts` when it needs it.
+    /// executor creates `scripts` when it needs it. It gives the process
+    /// runner the folder of the running exe as the agent's folder.
     pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
         Self {
             content,
             scripts: scripts.into(),
+            agent: AgentDir::current(),
         }
     }
 
@@ -87,7 +92,7 @@ impl<C: ContentSource> WindowsExecutor<C> {
                 code: io_code(&error),
             };
         }
-        let result = process::run_powershell(&path, action.args, action.limits, None);
+        let result = process::run_powershell(&path, action.args, action.limits, None, &self.agent);
         if let Err(error) = std::fs::remove_file(&path) {
             vars.log(
                 Severity::Warning,
@@ -158,7 +163,13 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 if let Some(outcome) = refuse_files(files, vars) {
                     return outcome;
                 }
-                let result = process::run_command(&command, working_dir.as_deref(), limits, None);
+                let result = process::run_command(
+                    &command,
+                    working_dir.as_deref(),
+                    limits,
+                    None,
+                    &self.agent,
+                );
                 finish(result, exit, vars)
             }
             ExecAction::RunPowerShell {

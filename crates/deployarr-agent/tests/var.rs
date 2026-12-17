@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deployarr_agent::process;
+use deployarr_agent::process::{self, AgentDir};
 use deployarr_agent::var::{self, ADDRESS_VAR, Address};
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::image::Images;
@@ -78,6 +78,12 @@ fn path_text(path: &Path) -> String {
 /// command is joined to the next with `&&`.
 fn cmd(commands: &[String]) -> String {
     format!("cmd.exe /d /s /c \"{}\"", commands.join(" && "))
+}
+
+/// The folder of the agent that `cargo test` built, which the process runner
+/// puts first in a step's `PATH`.
+fn agent_folder() -> &'static Path {
+    Path::new(AGENT).parent().expect("the agent is in a folder")
 }
 
 /// `deployarr-agent` with `args`, quoted for `cmd.exe`.
@@ -162,7 +168,13 @@ impl Executor for Agent {
         };
         let ended = var::serve(vars, |channel| {
             self.addresses.push(channel.clone());
-            process::run_command(&command, working_dir.as_deref(), limits, Some(channel))
+            process::run_command(
+                &command,
+                working_dir.as_deref(),
+                limits,
+                Some(channel),
+                &AgentDir::new(agent_folder()),
+            )
         })
         .expect("the channel opens and answers")
         .expect("the step's process runs");
@@ -339,4 +351,71 @@ fn var_get_outside_a_step_fails() {
         error.contains(&format!("`{ADDRESS_VAR}` is not set")),
         "{error}"
     );
+}
+
+#[test]
+fn a_cmd_step_runs_the_agent_by_name() {
+    let dir = TestDir::create();
+    let command = cmd(&[
+        "deployarr-agent var set Greeting hello".to_owned(),
+        format!(
+            "deployarr-agent var get greeting > \"{}\"",
+            dir.file("got.txt")
+        ),
+    ]);
+    let mut state = start(&command, Vars::new());
+
+    assert_eq!(run_step(&mut state, &mut Agent::default()), Stop::Finished);
+
+    let var = state.vars.get(&name("Greeting")).expect("the step set it");
+    assert_eq!(var.value(), &Value::from("hello"));
+    assert_eq!(dir.read("got.txt"), "hello\n");
+}
+
+#[test]
+fn a_powershell_step_runs_the_agent_by_name() {
+    // When PowerShell cannot find the command, `$LASTEXITCODE` is empty and
+    // the step exits with 0, so the test checks the variable too.
+    let command = "powershell.exe -NoProfile -NonInteractive -Command \
+                   \"deployarr-agent var set FromPowerShell yes; exit $LASTEXITCODE\"";
+    let mut state = start(command, Vars::new());
+
+    assert_eq!(run_step(&mut state, &mut Agent::default()), Stop::Finished);
+
+    let var = state
+        .vars
+        .get(&name("FromPowerShell"))
+        .expect("the step set it");
+    assert_eq!(var.value(), &Value::from("yes"));
+}
+
+#[test]
+fn the_steps_path_starts_with_the_agents_folder() {
+    let dir = TestDir::create();
+    // `/u` makes `set` write UTF-16 to the file.
+    let command = format!("cmd.exe /d /u /s /c \"set > \"{}\"\"", dir.file("env.txt"));
+    let mut state = start(&command, Vars::new());
+
+    assert_eq!(run_step(&mut state, &mut Agent::default()), Stop::Finished);
+
+    let bytes = std::fs::read(dir.0.join("env.txt")).expect("the step wrote the file");
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .collect();
+    let text = String::from_utf16(&units).expect("`set` wrote UTF-16");
+    let paths: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| value)
+        .collect();
+    let folder = path_text(agent_folder());
+    let expected = match std::env::var("PATH") {
+        Ok(own) if !own.is_empty() => format!("{folder};{own}"),
+        _ => folder,
+    };
+    assert_eq!(paths, [expected.as_str()]);
 }
