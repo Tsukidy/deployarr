@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deployarr_agent::content::ContentFolder;
@@ -31,6 +32,10 @@ use deployarr_engine::{
 };
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
+use windows::Win32::Globalization::GetOEMCP;
+use windows::Win32::System::Console::{
+    GetConsoleCP, GetConsoleOutputCP, SetConsoleCP, SetConsoleOutputCP,
+};
 
 /// The agent that `cargo test` built.
 const AGENT: &str = env!("CARGO_BIN_EXE_deployarr-agent");
@@ -148,12 +153,16 @@ fn start_steps(children: Vec<Json>, vars: Vars) -> RunState {
     RunState::new(DeploymentId(Uuid::nil()), program, vars)
 }
 
-/// Runs `RunCommand` steps as the agent does: with a variable channel open
-/// for the step, and its address in the step's environment.
+/// Runs `RunCommand` and `RunPowerShell` steps as the agent does: with a
+/// variable channel open for the step, and its address in the step's
+/// environment.
 #[derive(Default)]
 struct Agent {
     /// The address of each step's channel, in order.
     addresses: Vec<Address>,
+    /// The folder that holds the scripts of `RunPowerShell` steps. A step's
+    /// `ContentRef` is a file name in it.
+    scripts: PathBuf,
 }
 
 impl Executor for Agent {
@@ -163,23 +172,44 @@ impl Executor for Agent {
         action: ExecAction<'_>,
         vars: &mut StepVars<'_>,
     ) -> ExecOutcome {
-        let ExecAction::RunCommand {
-            command,
-            working_dir,
-            exit,
-            limits,
-            ..
-        } = action
-        else {
-            panic!("these tests run only `RunCommand` steps");
+        let (exit, ended) = match action {
+            ExecAction::RunCommand {
+                command,
+                working_dir,
+                exit,
+                limits,
+                ..
+            } => (
+                exit,
+                var::serve(vars, |channel| {
+                    self.addresses.push(channel.clone());
+                    process::run_command(&command, working_dir.as_deref(), limits, Some(channel))
+                }),
+            ),
+            ExecAction::RunPowerShell {
+                script,
+                args,
+                exit,
+                limits,
+                ..
+            } => {
+                let script = self.scripts.join(script.to_string());
+                (
+                    exit,
+                    var::serve(vars, |channel| {
+                        self.addresses.push(channel.clone());
+                        process::run_powershell(&script, &args, limits, Some(channel))
+                    }),
+                )
+            }
+            other => {
+                panic!("these tests run only `RunCommand` and `RunPowerShell` steps: {other:?}")
+            }
         };
-        let ended = var::serve(vars, |channel| {
-            self.addresses.push(channel.clone());
-            process::run_command(&command, working_dir.as_deref(), limits, Some(channel))
-        })
-        .expect("the channel opens and answers")
-        .expect("the step's process runs");
-        ended.outcome(exit)
+        ended
+            .expect("the channel opens and answers")
+            .expect("the step's process runs")
+            .outcome(exit)
     }
 }
 
@@ -357,6 +387,201 @@ fn the_old_address_fails_after_the_step_ends() {
     assert!(output.stdout.is_empty());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("is closed"), "{error}");
+}
+
+/// Values outside ASCII. Code page 437, the OEM code page of an en-US
+/// Windows, holds the first three characters but no CJK character.
+const NON_ASCII: [&str; 5] = ["é", "ß", "Ω", "中", "Café, Straße, Ω, 中文"];
+
+/// The code page of UTF-8.
+const UTF8: u32 = 65001;
+
+/// The tests that set the console's code page hold this lock, because the
+/// steps of tests that run at the same time can share the test process's
+/// console.
+static CONSOLE: Mutex<()> = Mutex::new(());
+
+/// Gives the test process's console the OEM code page while it lives, for
+/// input and output, and then puts back the code pages it had.
+///
+/// The agent runs as a service, with no console, so Windows gives each
+/// step's process a new console, and a new console starts in the OEM code
+/// page. The test process shares its console with its steps, and a CI
+/// runner can set that console to UTF-8, so the tests set it the way a step
+/// under the service finds it. `chcp` shows the input code page, so both
+/// change. With no console, as when the test process runs as a service,
+/// each step gets a new console, and nothing changes.
+struct OemConsole {
+    _lock: MutexGuard<'static, ()>,
+    /// The input and output code pages to put back.
+    restore: Option<(u32, u32)>,
+}
+
+impl OemConsole {
+    fn set() -> Self {
+        let lock = CONSOLE.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: each call takes and returns plain numbers.
+        let restore = unsafe {
+            let before = (GetConsoleCP(), GetConsoleOutputCP());
+            let oem = GetOEMCP();
+            (before.0 != 0
+                && before.1 != 0
+                && SetConsoleCP(oem).is_ok()
+                && SetConsoleOutputCP(oem).is_ok())
+            .then_some(before)
+        };
+        Self {
+            _lock: lock,
+            restore,
+        }
+    }
+}
+
+impl Drop for OemConsole {
+    fn drop(&mut self) {
+        if let Some((input, output)) = self.restore {
+            // SAFETY: each call takes a plain number.
+            unsafe {
+                let _ = SetConsoleCP(input);
+                let _ = SetConsoleOutputCP(output);
+            }
+        }
+    }
+}
+
+/// What a script read with `var get`.
+#[derive(Debug)]
+struct Read {
+    /// The console's code page when the step started.
+    code_page: u32,
+    /// What a plain capture read.
+    plain: String,
+    /// What a capture read with the console's output code page set to UTF-8.
+    utf8: String,
+}
+
+impl Read {
+    /// Whether a plain capture read the value as UTF-8 bytes decoded in the
+    /// console's code page, which garbles it unless that code page is UTF-8,
+    /// and a capture with the code page set to UTF-8 read it exactly.
+    fn as_documented(&self, value: &str) -> bool {
+        (self.plain == value) == (self.code_page == UTF8) && self.utf8 == value
+    }
+}
+
+/// A `RunPowerShell` script that captures `var get Sample` twice into a
+/// variable, first as it is and then with `[Console]::OutputEncoding` set to
+/// UTF-8, as the agent page says, and writes each capture to a file as
+/// UTF-8. It also writes what a plain capture reads when PowerShell decodes
+/// the UTF-8 bytes of `$Value` with `[Console]::OutputEncoding`.
+const READ_PS1: &str = "\
+param($Agent, $Value, $Out)\r
+$ErrorActionPreference = 'Stop'\r
+function Save($Name, $Text) { [System.IO.File]::WriteAllText((Join-Path $Out $Name), $Text) }\r
+$encoding = [Console]::OutputEncoding\r
+Save 'code-page.txt' ([string]$encoding.CodePage)\r
+Save 'decoded.txt' $encoding.GetString([System.Text.Encoding]::UTF8.GetBytes($Value))\r
+$plain = & $Agent var get Sample\r
+if ($LASTEXITCODE -ne 0) { exit 10 }\r
+Save 'plain.txt' $plain\r
+$saved = [Console]::OutputEncoding\r
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r
+try { $utf8 = & $Agent var get Sample } finally { [Console]::OutputEncoding = $saved }\r
+if ($LASTEXITCODE -ne 0) { exit 11 }\r
+Save 'utf8.txt' $utf8\r
+";
+
+#[test]
+fn a_powershell_script_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
+    let _console = OemConsole::set();
+    let mut wrong = Vec::new();
+    for value in NON_ASCII {
+        let dir = TestDir::create();
+        std::fs::write(dir.0.join("read.ps1"), READ_PS1).expect("write the script");
+        let mut vars = Vars::new();
+        vars.set(name("Sample"), value, Sensitivity::Plain, SetSource::Rule)
+            .expect("not an agent name");
+        let action = json!({
+            "run_powershell": {
+                "script": "read.ps1",
+                "args": [path_text(Path::new(AGENT)), "%Sample%", path_text(&dir.0)],
+            },
+        });
+        let mut state = start_steps(vec![step(2, action)], vars);
+        let mut agent = Agent {
+            scripts: dir.0.clone(),
+            ..Agent::default()
+        };
+
+        assert_eq!(run_step(&mut state, &mut agent), Stop::Finished, "{value}");
+
+        let read = Read {
+            code_page: dir.read("code-page.txt").parse().expect("a code page"),
+            plain: dir.read("plain.txt"),
+            utf8: dir.read("utf8.txt"),
+        };
+        let decoded = dir.read("decoded.txt");
+        if !read.as_documented(value) || read.plain != decoded {
+            wrong.push((value, read, decoded));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `RunCommand` batch file that captures `var get Sample` twice with
+/// `for /f`, first as it is and then with `chcp 65001`, as the agent page
+/// says, and sets `CodePage`, `Plain`, and `Utf8` with `var set`. Its
+/// argument is the agent's path.
+const READ_CMD: &str = "\
+@echo off\r
+setlocal\r
+for /f \"tokens=2 delims=:.\" %%c in ('chcp') do set /a CodePage=%%c\r
+for /f \"delims=\" %%v in ('\"\"%~1\" var get Sample\"') do set \"Plain=%%v\"\r
+chcp 65001 >nul\r
+for /f \"delims=\" %%v in ('\"\"%~1\" var get Sample\"') do set \"Utf8=%%v\"\r
+chcp %CodePage% >nul\r
+\"%~1\" var set CodePage %CodePage% || exit /b 10\r
+\"%~1\" var set Plain \"%Plain%\" || exit /b 11\r
+\"%~1\" var set Utf8 \"%Utf8%\" || exit /b 12\r
+";
+
+#[test]
+fn a_cmd_for_loop_reads_a_non_ascii_value_with_the_console_set_to_utf8() {
+    let _console = OemConsole::set();
+    let mut wrong = Vec::new();
+    for value in NON_ASCII {
+        let dir = TestDir::create();
+        std::fs::write(dir.0.join("read.cmd"), READ_CMD).expect("write the batch file");
+        let mut vars = Vars::new();
+        vars.set(name("Sample"), value, Sensitivity::Plain, SetSource::Rule)
+            .expect("not an agent name");
+        let command = format!(
+            "cmd.exe /d /c \"\"{}\" \"{}\"\"",
+            dir.file("read.cmd"),
+            path_text(Path::new(AGENT))
+        );
+        let mut state = start(&command, vars);
+
+        assert_eq!(
+            run_step(&mut state, &mut Agent::default()),
+            Stop::Finished,
+            "{value}"
+        );
+
+        let text = |var: &str| match state.vars.get(&name(var)).map(|var| var.value()) {
+            Some(Value::Scalar(text)) => text.clone(),
+            other => panic!("{var} is {other:?}"),
+        };
+        let read = Read {
+            code_page: text("CodePage").parse().expect("a code page"),
+            plain: text("Plain"),
+            utf8: text("Utf8"),
+        };
+        if !read.as_documented(value) {
+            wrong.push((value, read));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
