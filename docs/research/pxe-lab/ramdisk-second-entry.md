@@ -1,6 +1,6 @@
 # Second entry of a two-options store in the PXE lab
 
-This page records whether WinPE starts from the second entry of a BCD store whose two loaders each name their own ramdisk options object. It is for [#571](https://github.com/Tsukidy/deployarr/issues/571). The `two-options` stores of [#446](ramdisk-menu-description.md#result) showed two menu entries, `deployarr ramdisk options` and `deployarr options B`. No key was sent in those runs, so only the first entry booted ([Not covered](ramdisk-menu-description.md#not-covered) of the ramdisk menu page). These runs send Down and then Enter to the boot menu, so the second loader, `deployarr WinPE 2`, starts. The `uefi2023` VM boots the 2023-signed `bootmgfw.efi`, and the `bios` VM boots `pxeboot.n12` and then the 2011-signed `bootmgr.exe`. Each VM ran #446's `two-options` store and a new variant, `two-options-sdi`, whose second options object names another SDI path. The runs are from 2026-12-10, on the lab host. The result says whether deployarr can rely on one options object per boot image ([What changes in deployarr](#what-changes-in-deployarr)).
+This page records whether WinPE starts from the second entry of a BCD store whose two loaders each name their own ramdisk options object. It is for [#571](https://github.com/Tsukidy/deployarr/issues/571). The `two-options` stores of [#446](ramdisk-menu-description.md#result) showed two menu entries, `deployarr ramdisk options` and `deployarr options B`. No key was sent in those runs, so only the first entry booted ([Not covered](ramdisk-menu-description.md#not-covered) of the ramdisk menu page). These runs send Down and then Enter to the boot menu, so the second entry starts. That it is the second loader, `deployarr WinPE 2`, is inferred ([What is inferred](#what-is-inferred)). The `uefi2023` VM boots the 2023-signed `bootmgfw.efi`, and the `bios` VM boots `pxeboot.n12` and then the 2011-signed `bootmgr.exe`. Each VM ran #446's `two-options` store and a new variant, `two-options-sdi`, whose second options object names another SDI path. The runs are from 2026-12-10, on the lab host. The result says whether deployarr can rely on one options object per boot image ([What changes in deployarr](#what-changes-in-deployarr)).
 
 Paths in code font that start with `runs/`, `captures/`, `plans/`, or `tftp/` are relative to `~/deployarr-lab` on the lab host. They are outside the repository. A path that starts with `<run>/` or `derived/` is under the run's folder, `runs/571/<run>/`.
 
@@ -15,7 +15,7 @@ Paths in code font that start with `runs/`, `captures/`, `plans/`, or `tftp/` ar
 
 Both boot managers behaved the same way in every run:
 
-- One Down key moved the highlight from `deployarr ramdisk options` to `deployarr options B`, and Enter started that entry. Each run's `keys.tsv` holds one `down` and one `ret`, and its `pick.out` ends `PICK=entered` ([The keys and their timing](#the-keys-and-their-timing)).
+- One Down key moved the highlight from `deployarr ramdisk options` to `deployarr options B`, and Enter started the highlighted entry. That this entry is the second loader, `deployarr WinPE 2`, is inferred ([What is inferred](#what-is-inferred)). Each run's `keys.tsv` holds one `down` and one `ret`, and its `pick.out` ends `PICK=entered` ([The keys and their timing](#the-keys-and-their-timing)).
 - The first request after Enter came 5 to 8 ms later, for `\boot\x64\boot.wim` (`derived/pick-timeline.txt`, `enter_to_first_rrq`). The second entry then loaded its SDI file and `boot.wim` over TFTP.
 - In runs 1 and 2, the requests, their options, and their outcomes were the same as those of #446's run of the same store on the same VM, in which the first entry booted (`derived/rrq-diff-446.txt`, `SAME-AS-446`, and `derived/outcome-diff-446.txt`, `OUTCOMES-SAME-AS-446`).
 - In runs 3 and 4, the only difference from #446's run is the SDI path of two requests, `\boot\boot2.sdi` in place of `\boot\boot.sdi` (`derived/rrq-diff-446.txt`). Only the second options object names `\boot\boot2.sdi`. So the boot manager took the SDI path of the second entry from the second entry's own options object, and not from `{ramdiskoptions}`.
@@ -52,7 +52,7 @@ exit
 ```
 
 - A normalized `hivexml` diff against the `two-options` store shows one changed line, the `Element` value `\boot\boot.sdi` to `\boot\boot2.sdi` (`runs/571/stores/diff/*.hivexml.diff`, `removed=1 added=1` in `build.txt`). `objects.txt` shows that `{ramdiskoptions}` still names `\boot\boot.sdi`, and that the loaders' device elements are unchanged.
-- `regf_check.py` read each base block (`runs/571/stores/regf.txt`, `verdict=CLEAN`). The `two-options` stores have sequence numbers 36 and a hive-bins size of 12288, as on #446's page. The `two-options-sdi` stores have sequence numbers 37 and a hive-bins size of 16384, so they are 20480 bytes. `hivexsh` grew the hive by one 4 KiB bin. A scratch store with the same change and a path of the same length, `\boot\sdi2.sdi`, is also 20480 bytes (`plans/571/scratch/t/a.bcd`). So the growth does not come from the longer path (inferred from that one scratch store).
+- `regf_check.py` read each base block (`runs/571/stores/regf.txt`, `verdict=CLEAN`). The `two-options` stores have sequence numbers 36 and a hive-bins size of 12288, as on #446's page. The `two-options-sdi` stores have sequence numbers 37 and a hive-bins size of 16384, so they are 20480 bytes. `hivexsh` grew the hive by one 4 KiB bin. A scratch store that sets the same element to `\boot\sdi2.sdi`, a path as long as the original `\boot\boot.sdi`, is also 20480 bytes (`plans/571/scratch/t/a.bcd`). So the growth does not come from the longer path (inferred from that one scratch store).
 - The build is deterministic. `build_stores.sh` built the stores a second time into `runs/571/stores/trial/` with the same hashes (`trial-compare.txt`, `SAME-AS-TRIAL-BUILD`). A scratch build in `plans/571/scratch/stores-try1/` gave the same four hashes.
 
 ## Setup
@@ -173,7 +173,7 @@ Each `uefi2023` run made 32 requests. The 27 requests before Enter are the same 
 
 - The font completed at 07:25:43.344. `pick/002-menu-before-key.png` at 07:25:45.671 shows the same menu as run 1, with the countdown at 28. It is the same file as run 1's, SHA-256 `ded469dec0b17c7c05b0675550322993d6dc0afffa69a38b40fe0bbf37d7000f`.
 - Down went at 07:25:45.778. `pick/003-after-down-1.png` at 07:25:46.053 shows `deployarr options B` highlighted. It is the same file as run 1's picked frame.
-- Enter went at 07:25:47.304. The second entry requested `\boot\x64\boot.wim` 8 ms later, and then `\boot\boot2.sdi` twice. `derived/rrq-diff-446.txt` against #446's run 3 shows only the two SDI requests changed, and `derived/outcome-diff-446.txt` shows the same outcomes on those two rows.
+- Enter went at 07:25:47.304. The second entry requested `\boot\x64\boot.wim` 8 ms later, and then `\boot\boot2.sdi` twice. `derived/rrq-diff-446.txt` against #446's run 3 shows only the two SDI requests changed. `derived/outcome-diff-446.txt` ends `OUTCOMES-DIFFER` only because its rows include the file name. Its diff holds rows 29 and 30 alone, and their outcome column is unchanged, `client-error:0 TFTP Aborted` and `complete`.
 - The last screendump, `shots/0090.png` at 07:27:08.951, shows the `cmd.exe` window after `wpeinit`. WinPE started.
 
 ## The bios VM
@@ -201,7 +201,7 @@ Each `bios` run made 13 requests. The 8 requests before Enter are the same as #4
 
 - The font completed at 07:28:11.598. `pick/002-menu-before-key.png` at 07:28:14.571 shows the same menu as run 2, with the countdown at 27. It is the same file as run 2's.
 - Down went at 07:28:14.658. `pick/003-after-down-1.png` at 07:28:14.925 shows `deployarr options B` highlighted. It is the same file as run 2's picked frame.
-- Enter went at 07:28:16.116. The second entry requested `\boot\x64\boot.wim` 5 ms later, and then `\boot\boot2.sdi` twice. `derived/rrq-diff-446.txt` against #446's run 4 shows only the two SDI requests changed.
+- Enter went at 07:28:16.116. The second entry requested `\boot\x64\boot.wim` 5 ms later, and then `\boot\boot2.sdi` twice. `derived/rrq-diff-446.txt` against #446's run 4 shows only the two SDI requests changed. `derived/outcome-diff-446.txt` ends `OUTCOMES-DIFFER` only because its rows include the file name. Its diff holds rows 10 and 11 alone, and their outcome column is unchanged, `client-error:0 TFTP Aborted` and `complete`.
 - The last screendump, `shots/0131.png` at 07:30:19.047, shows the `cmd.exe` window after `wpeinit`. WinPE started.
 
 ## The keys and their timing
@@ -240,8 +240,8 @@ The run script took a screendump about every second, and one more at once when a
 - The menu and picked frames of runs 1 and 3 are the same files, and so are those of runs 2 and 4. The menu frames are SHA-256 `ded469dec0b17c7c05b0675550322993d6dc0afffa69a38b40fe0bbf37d7000f` (`uefi2023`) and `d7df9f876f8cd9918c071aa506c8f122a90d0f5dc7c0db3e037273b5f6a04e1f` (`bios`). The picked frames are `48b9537f69baaba18565525cbd505772282ad6d9dbee550f6f010e33a6e6c8ed` and `466ec9ab2465f221e6b76373d69ea6f3cc087bd85ab3b04fb3832a1238f30992`.
 - `textrows.py compare` compared the `uefi2023` menu frame with #446's committed menu frame of its run 3 (`derived/compare-446-menu.txt`). Every band is equal except the countdown line, where 51 pixels differ. #446's frame shows 29, and this one 28.
 - The `loading-files` frames are the same files as #446's committed `loading-files` frames of the same VM, `e385daf189d66000015505214564549b97551b13573f532dda7ff94688aa1172` (`uefi2023`) and `41127cbec7bfa2b3b94ba388b499a7d040933d68bc38c1f2f8f43ef9cd7a6145` (`bios`). No committed frame shows the SDI path. In run 3, the event screendump for `\boot\boot2.sdi`, `shots/0011.png` at 07:25:48.399, already shows `\boot\x64\boot.wim` (`derived/frames.txt`).
-- The last frames are new in this page. #446 did not commit its last frames. Their SHA-256 are in `runs/571/last-frames/last-frames.sha256`.
-- Each committed frame from the runs holds only the `IHDR`, `IDAT`, and `IEND` chunks (`derived/pngcheck.txt`, and `derived/copy.txt` for the repository copies).
+- The last frames are new in this page. #446 did not commit its last frames. Their SHA-256 are in `runs/571/last-frames/last-frames.sha256`. `copy.sh` did not copy them. A stage copied them on 2026-12-17 ([Commands](#commands)).
+- Each committed menu, picked, and `loading-files` frame holds only the `IHDR`, `IDAT`, and `IEND` chunks (`derived/pngcheck.txt`, and `derived/copy.txt` for the repository copies). The four last frames were checked separately on 2026-12-17. Each holds only those chunks, in `runs/571/last-frames/` and in the repository (`runs/571/last-frames/checks.txt`, `LAST-FRAMES-OK`).
 
 ## Captures
 
@@ -266,7 +266,7 @@ The counts and hashes come from each run's `derived/capture-checks.txt` and `der
 - The `dumpcap` logs report no dropped packets.
 - The TFTP data check from [Run an experiment](../../lab-setup.md#run-an-experiment) prints nothing for the full and the committed captures. The raw payload filter `udp.payload[0:2] == 00:03` and the IPv6 fragment filter also match no packet (`data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The data check printed nothing again for each repository copy on 2026-12-17.
 - The RRQs in the committed captures of runs 3 and 4 name `\boot\boot2.sdi` twice, between the first and the second `\boot\x64\boot.wim`, and never `\boot\boot.sdi`.
-- No committed file's SHA-256 is in `tftp/manifest.txt`, `runs/571/stores/stores.sha256`, or any root's build file (`derived/commit-checks.txt`). No store is committed.
+- No committed file's SHA-256 is in `tftp/manifest.txt`, `runs/571/stores/stores.sha256`, or any root's build file. `derived/commit-checks.txt` and `copy.sh` cover the 20 files that `copy.sh` copied, and `runs/571/last-frames/checks.txt` covers the four last frames. No store is committed.
 
 The raw evidence stays on the lab host in `runs/571/`: the prototype logs, the serial logs, every screendump, the pick frames, the frame reads, the clock stamps, the QMP event logs, the records of each VM folder, the stores, the root build files, and the scripts.
 
@@ -280,7 +280,19 @@ bash $R/tools/build_root.sh <run>      # once per run
 bash $R/tools/idle.sh                  # before each run
 bash $R/tools/run.sh <run>             # one run, with the pick
 bash $R/tools/derive.sh <run>          # writes <run>/derived/
-bash $R/tools/copy.sh <run>            # copies the committed files into the worktree
+bash $R/tools/copy.sh <run>            # copies 20 of the 24 committed files into the worktree
+```
+
+`copy.sh` copies each run's capture, DHCP decode, and menu, picked, and `loading-files` frames, 20 files in all. It does not copy the last frames. A stage copied them on 2026-12-17, with the screendumps' times kept, and checked them. This does the same copy and check. `W` is the worktree.
+
+```bash
+cd $R/last-frames
+while read -r run n; do
+    cp -p $R/$run/shots/$n ramdisk-second-entry-$run-last-frame.png
+    cp -p $R/$run/shots/$n $W/docs/research/pxe-lab/captures/ramdisk-second-entry-$run-last-frame.png
+done < source.txt                      # source.txt names each run's last screendump
+sha256sum ramdisk-second-entry-*-last-frame.png > last-frames.sha256
+bash check.sh > checks.txt             # ends LAST-FRAMES-OK
 ```
 
 `<run>` is `uefi2023-two-options`, `bios-two-options`, `uefi2023-two-options-sdi`, or `bios-two-options-sdi`, in that order. Each `run-<run>.out` in `runs/571/` holds the output of `run.sh`, which prints nothing on a clean run, so the four files are empty. `run.sh` writes its results to `<run>/times.txt`.
@@ -293,7 +305,7 @@ The owner's rule for a VM that ends before a stop rule fires was in force ([The 
 - Each `times.txt` has the same host boot ID before and after the VM, `b0849800-672a-4825-9740-81d1c72dc6e6`, and `journal_boot_markers=0`.
 - Each `qmp-events.log` ends with one `SHUTDOWN` event with `"reason": "host-qmp-quit"`, the run script's own `quit`.
 
-The host went down at about 07:31 to 07:33 UTC, after the last run and after the lab was restored (`runs/571/host/idle-after.txt` ends `IDLE`). On 2026-12-17 a check of `runs/571/` found no file zeroed or cut short (`runs/571/host/crash-check-20261217.txt`). Every PNG passes a chunk CRC check, no text file holds a NUL byte, and every committed file still has the SHA-256 in `derived/commit-checks.txt`.
+The host went down at about 07:31 to 07:33 UTC, after the last run and after the lab was restored (`runs/571/host/idle-after.txt` ends `IDLE`). On 2026-12-17 a check of `runs/571/` found no file zeroed or cut short (`runs/571/host/crash-check-20261217.txt`). Every PNG passes a chunk CRC check, no text file holds a NUL byte, and each of the 20 files that `copy.sh` copied still has the SHA-256 in `derived/commit-checks.txt`. The four last frames still equal their source screendumps and the SHA-256 in `runs/571/last-frames/last-frames.sha256` (`runs/571/last-frames/checks.txt`).
 
 ## What is inferred
 
@@ -314,6 +326,6 @@ The host went down at about 07:31 to 07:33 UTC, after the last run and after the
 
 - A store with one ramdisk options object per boot image boots past its first entry. With the 2023-signed `bootmgfw.efi` and with `bootmgr.exe`, WinPE started from the second entry, whose loader names its own options object (runs 1 to 4). The second entry loaded the SDI file that its own options object names (runs 3 and 4). So the layout that [What changes in deployarr](ramdisk-menu-description.md#what-changes-in-deployarr) of the ramdisk menu page suggests holds for two entries, and each image may get its own SDI path. That each entry also reads its own WIM path is inferred ([What is inferred](#what-is-inferred)).
 - The second entry asked for the same files, with the same options and outcomes, as the first entry did in #446's runs. Apart from the paths that its options object and loader name, a second entry needs nothing more from the server.
-- A technician picks an entry with the arrow keys and Enter, and the menu shows the options objects' descriptions. The menu shows only for a store with several loaders or with `DisplayBootMenu` set ([What changes in deployarr](ramdisk-menu-description.md#what-changes-in-deployarr) of the ramdisk menu page).
-- Today's `main` differs from these runs in one name. #605 set the `{ramdiskoptions}` description in the template script to `deployarr WinPE` (`tools/bcd/New-BcdStores.ps1:76`). It merged at 06:38 UTC on 2026-12-10, before these runs, and is in the lab checkout `18788d2` that the runs used. But these runs served #446's stores, which #446 built from the lab's stores in `tftp/`, so their first entry still read `deployarr ramdisk options`. A store from today's script would show `deployarr WinPE` for the first entry (inferred from the ramdisk menu page's result, not run).
+- A technician picks an entry with the arrow keys and Enter, and the menu shows the options objects' descriptions. In the lab runs so far, the menu showed only for stores with several loaders or with `DisplayBootMenu` set ([What changes in deployarr](ramdisk-menu-description.md#what-changes-in-deployarr) of the ramdisk menu page). That it never shows for other stores is not shown.
+- Today's `main` differs from these runs in one name. #605 set the `{ramdiskoptions}` description in the template script to `deployarr WinPE` (`tools/bcd/New-BcdStores.ps1:76`). It merged at 06:38 UTC on 2026-12-10, before these runs, and is in the lab checkout `18788d2` that the runs used. But these runs served #446's stores, which #446 built from the lab's stores in `tftp/`, so their first entry still read `deployarr ramdisk options`. A two-entry store whose first options object carries today's description, `deployarr WinPE` (`tools/bcd/New-BcdStores.ps1:76`), would show that name for its first entry (inferred from the ramdisk menu page's result, not run). A store from today's script holds one loader and sets no `DisplayBootMenu` (`tools/bcd/New-BcdStores.ps1:72-98`), so no run has shown a menu for it.
 - The suggested design change is for a later pull request that edits `docs/architecture/pxe.md`. In [BCD](../../architecture/pxe.md#bcd), it replaces the sentence that says no run has booted the second entry and that the layout is untested past the first entry. The new text says that lab runs booted WinPE from the second entry of a two-entry store on both boot managers, and that each entry read its own options object for the SDI path.
