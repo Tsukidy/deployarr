@@ -12,8 +12,10 @@
 //! - `deployarr-agent remove` deletes the `DeployarrAgent` service and the
 //!   state folder, either of which may be gone already. It refuses while the
 //!   service is running.
-//! - `deployarr-agent var get <name>` and `var set <name> <value>` read and
-//!   set a task sequence variable. A step's process runs them.
+//! - `deployarr-agent var get <name>` and `var set [--secret] <name>
+//!   <value>` read and set a task sequence variable. A step's process runs
+//!   them. `var set [--secret] <name> -` reads the value from standard
+//!   input.
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -42,7 +44,8 @@ mod windows_main {
   deployarr-agent remove
   deployarr-agent service <content folder>
   deployarr-agent var get <name>
-  deployarr-agent var set <name> <value>";
+  deployarr-agent var set [--secret] <name> <value>
+  deployarr-agent var set [--secret] <name> -";
 
     pub fn main() -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();

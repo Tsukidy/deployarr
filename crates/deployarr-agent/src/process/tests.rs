@@ -167,6 +167,27 @@ fn arguments_are_quoted_for_the_c_runtime() {
 }
 
 #[test]
+fn run_powershell_passes_an_empty_argument_to_the_script() {
+    let dir = TestDir::create();
+    // The script writes how many arguments it got, then each one in
+    // brackets, so an empty one shows as `[]`.
+    let script = format!(
+        "$text = \"$($args.Count) \" + (($args | ForEach-Object {{ \"[$_]\" }}) -join '')\r\n\
+         [System.IO.File]::WriteAllText({}, $text)\r\n",
+        dir.quoted("args.txt"),
+    );
+    let script_path = dir.file("empty.ps1");
+    std::fs::write(&script_path, script).expect("write the script");
+    let args: Vec<String> = ["before", "", "after"].map(String::from).to_vec();
+
+    let ended = run_powershell(&script_path, &args, &StepLimits::default(), None)
+        .expect("powershell.exe runs");
+    assert_eq!(ended, Exit::Code(0));
+    let received = std::fs::read_to_string(dir.file("args.txt")).expect("the script ran");
+    assert_eq!(received, "3 [before][][after]");
+}
+
+#[test]
 fn run_command_returns_the_exit_code() {
     let default = ExitCodes::default();
     let custom = codes(&[0, 4], &[9]);

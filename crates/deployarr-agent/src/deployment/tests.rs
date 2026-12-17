@@ -12,6 +12,7 @@ use serde_json::Value as Json;
 
 use super::{CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, run};
 use crate::content::ContentFolder;
+use crate::folder;
 use crate::reboot::Reboot;
 use crate::service::ServiceControl;
 use crate::testing::{TestDir, command, id, id_text, powershell, restart, sequence, set_variable};
@@ -354,6 +355,61 @@ fn the_install_command_does_not_replace_a_deployment() {
 }
 
 #[test]
+fn create_and_run_make_the_deployarr_and_log_folders_through_the_folder_check() {
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "Greeting", "hello")]);
+    let paths = Paths::in_folder(dir.path());
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    for folder in [&paths.root, &paths.log] {
+        assert!(folder.is_dir(), "{}", folder.display());
+        // The check accepts a folder that it made, and refuses any other.
+        folder::ensure(folder).expect("the folder passes the check");
+    }
+    // The run accepts the folders that the install made.
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+    )
+    .expect("the run finishes");
+}
+
+#[test]
+fn create_and_run_refuse_a_deployarr_folder_that_the_check_refuses() {
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "Greeting", "hello")]);
+    let paths = Paths::in_folder(dir.path());
+    // A folder with the ACL that it inherits, as a local user could make it.
+    std::fs::create_dir(&paths.root).expect("make the Deployarr folder");
+    let error = create(&steps.file("sequence.json"), &paths).expect_err("the install refuses");
+    assert!(
+        matches!(&error, CreateError::Protect(refused) if refused.path == paths.root),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("does not use it"), "{error}");
+    assert!(!paths.state.exists(), "{}", paths.state.display());
+
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    let error = run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+    )
+    .expect_err("the run refuses");
+    assert!(
+        matches!(&error, RunError::Protect(refused) if refused.path == paths.root),
+        "{error:?}"
+    );
+    // The log folder passed its check, so the log says why the run stopped.
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    assert_eq!(count(&log, "does not use it"), 1, "{log}");
+    assert_eq!(count(&log, "runs from instruction"), 0, "{log}");
+}
+
+#[test]
 fn each_deployment_gets_a_new_version_4_id() {
     let steps = deployment(vec![set_variable(2, "Greeting", "hello")]);
     let ids: Vec<_> = (0..2)
@@ -381,6 +437,15 @@ fn the_fixed_paths_are_on_the_system_drive_and_in_the_windows_temp_folder() {
             .eq_ignore_ascii_case(format!(r"{drive}\Deployarr\state")),
         "{paths:?}"
     );
+    assert!(
+        paths
+            .root
+            .as_os_str()
+            .eq_ignore_ascii_case(format!(r"{drive}\Deployarr")),
+        "{paths:?}"
+    );
+    assert_eq!(paths.state.parent(), Some(paths.root.as_path()));
+    assert_eq!(paths.scripts.parent(), Some(paths.root.as_path()));
     assert!(
         paths
             .log

@@ -1,7 +1,7 @@
 //! The flat program that the agent runs. Only [`crate::plan::plan`] builds
 //! one, from an authored task sequence and the expansions of its add-on steps
 //! and join slots. A program saved with the run state loads again only when
-//! its jumps pass the check that [`Program`] describes.
+//! it passes the checks that [`Program`] describes.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -22,7 +22,9 @@ use crate::sequence::{NodeId, RunIn, TaskSequenceId};
 /// `Serialize` and `Deserialize`. It is written as an object with the fields
 /// `sequence_id`, `sequence_version`, and `instrs`. Loading checks the jumps,
 /// and a saved program with a jump that breaks the rule above fails to load.
-/// The error names the instruction that holds the jump.
+/// Loading also fails when an [`Instr::Enter`] has [`OnError::Continue`],
+/// which `plan` never builds. Each error names the instruction that breaks
+/// the rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     source: (TaskSequenceId, u32),
@@ -89,19 +91,24 @@ impl<'de> Deserialize<'de> for Program {
             instrs,
         } = SavedProgram::deserialize(deserializer)?;
         let program = Self::new((sequence_id, sequence_version), instrs);
-        program.check_jumps().map_err(serde::de::Error::custom)?;
+        program.check().map_err(serde::de::Error::custom)?;
         Ok(program)
     }
 }
 
 impl Program {
-    /// Checks the rule in the type's doc comment: every jump lands after the
-    /// instruction that holds it and no later than [`Program::end`].
-    fn check_jumps(&self) -> Result<(), BadJump> {
+    /// Checks the rules in the type's doc comment: every jump lands after the
+    /// instruction that holds it and no later than [`Program::end`], and no
+    /// [`Instr::Enter`] has [`OnError::Continue`].
+    fn check(&self) -> Result<(), BadProgram> {
         let end = self.end();
         for (at, instr) in self.instrs.iter().enumerate() {
             let at = Pc(at);
             let (skip_to, on_error) = match instr {
+                Instr::Enter {
+                    on_error: OnError::Continue,
+                    ..
+                } => return Err(BadProgram::EnterContinues { at }),
                 Instr::Enter {
                     skip_to, on_error, ..
                 } => (Some(*skip_to), on_error),
@@ -113,7 +120,7 @@ impl Program {
             };
             for to in skip_to.into_iter().chain(on_error) {
                 if to <= at || to > end {
-                    return Err(BadJump { at, to, end });
+                    return Err(BadProgram::Jump { at, to, end });
                 }
             }
         }
@@ -121,25 +128,30 @@ impl Program {
     }
 }
 
-/// A jump in a saved program that does not land after its instruction, or
-/// lands past the end.
-struct BadJump {
-    at: Pc,
-    to: Pc,
-    end: Pc,
+/// Why a saved program fails to load.
+enum BadProgram {
+    /// A jump that does not land after its instruction, or lands past the end.
+    Jump { at: Pc, to: Pc, end: Pc },
+    /// An [`Instr::Enter`] with [`OnError::Continue`].
+    EnterContinues { at: Pc },
 }
 
-impl fmt::Display for BadJump {
+impl fmt::Display for BadProgram {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            at: Pc(at),
-            to: Pc(to),
-            end: Pc(end),
-        } = self;
-        write!(
-            f,
-            "instruction {at} jumps to {to}, and a jump must land after the instruction that holds it and no later than the end of the program, {end}"
-        )
+        match self {
+            Self::Jump {
+                at: Pc(at),
+                to: Pc(to),
+                end: Pc(end),
+            } => write!(
+                f,
+                "instruction {at} jumps to {to}, and a jump must land after the instruction that holds it and no later than the end of the program, {end}"
+            ),
+            Self::EnterContinues { at: Pc(at) } => write!(
+                f,
+                "instruction {at} starts a group whose on_error is continue, and a group's on_error is never continue, which would run the group's children as if its condition were true"
+            ),
+        }
     }
 }
 
