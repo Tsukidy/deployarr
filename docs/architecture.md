@@ -1,6 +1,6 @@
 # Architecture
 
-deployarr installs Windows on bare-metal PCs from one central server. A technician types the Windows product key. When lookup cannot find the PC, the technician also picks a task sequence from a list, or types its order number when the SQL order lookup add-on is installed. It copies the parts of Microsoft Deployment Toolkit (MDT) that work and fixes the faults listed in [MDT 8456 reference](research/mdt-8456.md) and [MDT 8450 binaries reference](research/mdt-8450-binaries.md). This page explains the design and why each choice was made. For the build order, see [Roadmap](roadmap.md).
+deployarr installs Windows on bare-metal PCs from one central server. A technician types the Windows product key. When lookup cannot find the PC, the technician also picks a task sequence from a list, or types its order number when the SQL order lookup add-on is installed. It copies the parts of Microsoft Deployment Toolkit (MDT) that work and fixes the faults listed in [MDT 8456 reference](research/mdt-8456.md) and [MDT 8450 binaries reference](research/mdt-8450-binaries.md). These pages explain the design and why each choice was made. For the build order, see [Roadmap](roadmap.md).
 
 ## Pages
 

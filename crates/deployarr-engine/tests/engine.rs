@@ -1338,6 +1338,133 @@ fn a_crash_inside_a_server_call_replays_its_first_result() {
     );
 }
 
+/// A run of a `ServerCall` at step 2, whose answer step 3 copies to `Copy`,
+/// that crashes after the server took the call and before the step's result
+/// was saved, so the state file holds `in_flight`. It returns, for each such
+/// crash, how the resumed run stopped, its state, and the server.
+fn resume_after_a_crash_inside_the_call(
+    program: &Program,
+    server: &FakeServer,
+) -> Vec<(Stop, RunState, FakeServer)> {
+    let node = server_call_node(program);
+    let probe = FakeProbe::new();
+    let mut resumed_runs = Vec::new();
+    for writes in 0.. {
+        let mut executor = FakeExecutor::new();
+        let mut server = server.clone();
+        let mut storage = FakeStorage::new();
+        storage.stop_after(writes);
+        let mut state = start(program.clone());
+        let stop = run_through_reboots(
+            &mut state,
+            &mut executor,
+            &mut server,
+            no_files!(),
+            &probe,
+            &mut storage,
+        );
+        if !matches!(stop, Stop::SaveFailed(_)) {
+            break;
+        }
+        let mut storage = storage.restart();
+        let mut resumed = resume(&mut storage, program);
+        if server.received().len() != 1 || resumed.in_flight != Some(InFlight { node }) {
+            continue;
+        }
+        let stop = run_through_reboots(
+            &mut resumed,
+            &mut executor,
+            &mut server,
+            no_files!(),
+            &probe,
+            &mut storage,
+        );
+        resumed_runs.push((stop, resumed, server));
+    }
+    assert!(
+        !resumed_runs.is_empty(),
+        "no crash fell between the call and its result's save"
+    );
+    resumed_runs
+}
+
+fn copy_after_a_server_call(expansions: &Expansions) -> Program {
+    program_with(
+        vec![add_on(2), set_variable(3, "Copy", "%Registered%")],
+        expansions,
+    )
+}
+
+/// The server does not store a failed call, so a `ServerCall` that failed
+/// before a crash is sent again on resume and takes a new answer.
+#[test]
+fn a_server_call_that_failed_before_a_crash_is_sent_again_on_resume() {
+    let expansions = Expansions::from([(id(2), server_call(&[]))]);
+    let program = copy_after_a_server_call(&expansions);
+    let node = server_call_node(&program);
+    for first in [ServerError::Unreachable, ServerError::Failed { code: 503 }] {
+        let mut server = FakeServer::new();
+        server.answer(node, Err(first)).answer(
+            node,
+            Ok(vec![(
+                settable("Registered"),
+                Value::from("second"),
+                Sensitivity::Plain,
+            )]),
+        );
+        for (stop, resumed, server) in resume_after_a_crash_inside_the_call(&program, &server) {
+            assert_eq!(stop, Stop::Finished, "{first:?}");
+            assert_eq!(server.received().len(), 2, "{first:?}");
+            assert_eq!(server.effective(), &server.received()[1..], "{first:?}");
+            let registered = resumed
+                .vars
+                .get(&name("Registered"))
+                .expect("the second call set it");
+            assert_eq!(registered.value(), &Value::from("second"));
+            assert_eq!(registered.source(), &Source::Step(node));
+            let copy = resumed.vars.get(&name("Copy")).expect("step 3 set it");
+            assert_eq!(copy.value(), &Value::from("second"));
+            assert_eq!(resumed.last, succeeded(3));
+        }
+    }
+}
+
+/// The server stores a successful call, so a `ServerCall` that succeeded
+/// before a crash gets the same answer on resume and takes no new one.
+#[test]
+fn a_server_call_that_succeeded_before_a_crash_is_replayed_on_resume() {
+    let expansions = Expansions::from([(id(2), server_call(&[]))]);
+    let program = copy_after_a_server_call(&expansions);
+    let node = server_call_node(&program);
+    let mut server = FakeServer::new();
+    // A call that took a new answer would assign `second`.
+    server
+        .answer(
+            node,
+            Ok(vec![(
+                settable("Registered"),
+                Value::from("first"),
+                Sensitivity::Plain,
+            )]),
+        )
+        .answer(
+            node,
+            Ok(vec![(
+                settable("Registered"),
+                Value::from("second"),
+                Sensitivity::Plain,
+            )]),
+        );
+    for (stop, resumed, server) in resume_after_a_crash_inside_the_call(&program, &server) {
+        assert_eq!(stop, Stop::Finished);
+        assert_eq!(server.received().len(), 2);
+        assert_eq!(server.effective(), &server.received()[..1]);
+        let copy = resumed.vars.get(&name("Copy")).expect("step 3 set it");
+        assert_eq!(copy.value(), &Value::from("first"));
+        assert_eq!(resumed.last, succeeded(3));
+    }
+}
+
 #[test]
 fn a_server_call_sends_its_values_and_assigns_the_answer_as_the_step() {
     let expansions = Expansions::from([(id(2), server_call(&["Stage", "Missing"]))]);
@@ -1681,6 +1808,74 @@ fn a_server_call_without_an_answer_fails_its_step() {
     assert_eq!(server.received().len(), 1);
     assert_eq!(server.effective(), []);
     assert_eq!(called(&executor), []);
+}
+
+#[test]
+fn a_server_call_with_no_server_says_that_the_agent_has_no_server() {
+    let expansions = Expansions::from([(id(2), server_call(&[]))]);
+    let program = program_with(vec![add_on(2), command(3)], &expansions);
+    let node = server_call_node(&program);
+    let mut server = FakeServer::new();
+    server.answer(node, Err(ServerError::NoServer));
+    let mut executor = FakeExecutor::new();
+    let mut state = start(program);
+    let mut events = Vec::new();
+
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut server,
+        no_files!(),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    let failure = StepFailure::Server(ServerError::NoServer);
+    assert_eq!(
+        stop,
+        Stop::Failed(Failure {
+            node,
+            cause: FailureCause::Step(failure.clone()),
+        })
+    );
+    assert_eq!(called(&executor), []);
+    let reason = events
+        .iter()
+        .find_map(|event| match event {
+            Event::StepEnd {
+                node: ended,
+                end: StepEnd::Failed { reason },
+            } if *ended == node => Some(reason.clone()),
+            _ => None,
+        })
+        .expect("the step ends with a failure");
+    assert_eq!(reason, failure.to_string());
+    assert!(
+        reason.contains("the agent has no server to send the call to"),
+        "{reason}"
+    );
+    assert!(!reason.contains("failed the call with code"), "{reason}");
+}
+
+#[test]
+fn a_server_error_keeps_its_serde_form() {
+    for (error, form) in [
+        (ServerError::NoServer, json!("no_server")),
+        (ServerError::Unreachable, json!("unreachable")),
+        (
+            ServerError::Failed { code: 503 },
+            json!({"failed": {"code": 503}}),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(error).expect("a server error converts"),
+            form
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerError>(form).expect("the form parses"),
+            error
+        );
+    }
 }
 
 /// The root's instruction saves with 3 writes. Step 2 saves `in_flight` with

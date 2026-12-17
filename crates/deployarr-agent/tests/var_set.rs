@@ -14,7 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deployarr_agent::process;
+use deployarr_agent::process::{self, AgentDir};
 use deployarr_agent::var::{self, ADDRESS_VAR, Address};
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::image::Images;
@@ -154,9 +154,14 @@ impl Executor for Agent {
         let calls = &self.calls;
         let (outcome, outputs) = var::serve(vars, |channel| {
             if calls.is_empty() {
-                let ended =
-                    process::run_command(&command, working_dir.as_deref(), limits, Some(channel))
-                        .expect("the step's process runs");
+                let ended = process::run_command(
+                    &command,
+                    working_dir.as_deref(),
+                    limits,
+                    Some(channel),
+                    &AgentDir::new(Path::new(AGENT).parent().expect("the agent is in a folder")),
+                )
+                .expect("the step's process runs");
                 (ended.outcome(exit), Vec::new())
             } else {
                 let outputs = calls.iter().map(|call| run_agent(channel, call)).collect();

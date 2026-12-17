@@ -1,4 +1,5 @@
-//! The `DeployarrAgent` Windows service: installing it, and running as it.
+//! The `DeployarrAgent` Windows service: installing it, running as it, and
+//! removing it.
 //!
 //! The service starts automatically, runs as LocalSystem, and restarts on
 //! failure, as `docs/architecture/agent.md#handoff-from-winpe-to-the-new-os`
@@ -6,18 +7,28 @@
 //!
 //! When a step asks for a restart, the service restarts Windows and stops
 //! with no error. It starts again at boot and goes on with the deployment.
+//! When a run finishes, the agent deletes the service. When a run fails, the
+//! agent sets it to start on demand. `docs/architecture/agent.md#agent`
+//! holds the rules.
 
 use std::ffi::c_void;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
+    NO_ERROR,
+};
+use windows::Win32::Storage::FileSystem::DELETE;
 use windows::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, CreateServiceW, DeleteService, OpenSCManagerW,
-    RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE,
-    SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
-    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_ERROR_NORMAL,
-    SERVICE_FAILURE_ACTIONSW, SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, CreateServiceW, DeleteService,
+    ENUM_SERVICE_TYPE, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+    RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT,
+    SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
+    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_INTERROGATE, SERVICE_DEMAND_START,
+    SERVICE_ERROR, SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_NO_CHANGE,
+    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
     SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
     SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
 };
@@ -26,6 +37,43 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 use crate::deployment::{self, Paths};
 use crate::process::push_arg;
 use crate::reboot::WindowsReboot;
+
+/// What the end of a run does to the agent's service.
+///
+/// [`WindowsService`] is the real one. Tests use a fake that records the
+/// calls.
+pub trait ServiceControl {
+    /// Deletes the service. A service that is not installed is not an
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// Any error from the delete.
+    fn delete(&mut self) -> io::Result<()>;
+
+    /// Sets the service to start on demand, so that it does not start at
+    /// boot. A service that is not installed is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Any error from the change.
+    fn set_demand_start(&mut self) -> io::Result<()>;
+}
+
+/// The [`ServiceControl`] of the `DeployarrAgent` service, through the
+/// service control manager.
+#[derive(Debug, Default)]
+pub struct WindowsService;
+
+impl ServiceControl for WindowsService {
+    fn delete(&mut self) -> io::Result<()> {
+        delete().map_err(io::Error::from)
+    }
+
+    fn set_demand_start(&mut self) -> io::Result<()> {
+        set_demand_start().map_err(io::Error::from)
+    }
+}
 
 /// The service's name.
 pub const NAME: &str = "DeployarrAgent";
@@ -140,6 +188,89 @@ fn configure_and_start(service: &ScHandle) -> windows::core::Result<()> {
     unsafe { StartServiceW(service.0, None) }
 }
 
+/// Opens the `DeployarrAgent` service with `access`, or `None` when it is not
+/// installed.
+fn open(access: u32) -> windows::core::Result<Option<ScHandle>> {
+    // SAFETY: the call takes no pointers, and the default database.
+    let manager =
+        ScHandle(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }?);
+    // SAFETY: the manager is open, and the name is NUL-terminated.
+    match unsafe { OpenServiceW(manager.0, NAME_W, access) } {
+        Ok(service) => Ok(Some(ScHandle(service))),
+        Err(error) if error.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the `DeployarrAgent` service is installed and not stopped.
+///
+/// # Errors
+///
+/// Any error from the service control manager, such as
+/// `ERROR_ACCESS_DENIED`.
+pub fn is_running() -> windows::core::Result<bool> {
+    let Some(service) = open(SERVICE_QUERY_STATUS)? else {
+        return Ok(false);
+    };
+    let mut status = SERVICE_STATUS::default();
+    // SAFETY: the service is open, and `status` is valid for the call.
+    unsafe { QueryServiceStatus(service.0, &raw mut status) }?;
+    Ok(status.dwCurrentState != SERVICE_STOPPED)
+}
+
+/// Deletes the `DeployarrAgent` service. A service that is not installed, or
+/// that is already marked for deletion, is not an error. The service control
+/// manager deletes a running service once it stops.
+///
+/// # Errors
+///
+/// Any error from the service control manager, such as
+/// `ERROR_ACCESS_DENIED` when the caller is not an administrator.
+pub fn delete() -> windows::core::Result<()> {
+    let Some(service) = open(DELETE.0)? else {
+        return Ok(());
+    };
+    // SAFETY: the service is open with `DELETE` access.
+    match unsafe { DeleteService(service.0) } {
+        Err(error) if error.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() => Ok(()),
+        result => result,
+    }
+}
+
+/// Sets the `DeployarrAgent` service to start on demand. A service that is
+/// not installed, or that is marked for deletion, is not an error.
+///
+/// # Errors
+///
+/// Any error from the service control manager, such as
+/// `ERROR_ACCESS_DENIED` when the caller is not an administrator.
+pub fn set_demand_start() -> windows::core::Result<()> {
+    let Some(service) = open(SERVICE_CHANGE_CONFIG)? else {
+        return Ok(());
+    };
+    // SAFETY: the service is open with `SERVICE_CHANGE_CONFIG` access. Every
+    // other setting is `SERVICE_NO_CHANGE` or null, so it stays.
+    let result = unsafe {
+        ChangeServiceConfigW(
+            service.0,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            SERVICE_DEMAND_START,
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+    };
+    match result {
+        Err(error) if error.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() => Ok(()),
+        result => result,
+    }
+}
+
 /// Hands the process to the service control manager, which runs the
 /// deployment with the content in `content` as the `DeployarrAgent` service.
 /// Returns when the service stops.
@@ -175,9 +306,13 @@ extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     // `deployment::run` writes why a run failed to the agent's log. A run
     // that restarts Windows has not failed.
     let finished = match (CONTENT.get(), Paths::system()) {
-        (Some(content), Ok(paths)) => {
-            deployment::run(content, &paths, &mut WindowsReboot::new()).is_ok()
-        }
+        (Some(content), Ok(paths)) => deployment::run(
+            content,
+            &paths,
+            &mut WindowsReboot::new(),
+            &mut WindowsService,
+        )
+        .is_ok(),
         _ => false,
     };
     if finished {

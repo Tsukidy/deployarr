@@ -199,15 +199,18 @@ fn read_folder(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 /// What [`FakeServer`] answers to a call.
 pub type Answer = Result<Vec<Assignment>, ServerError>;
 
-/// A [`Server`] scripted per node, which stores the first result for each
-/// deployment and node and replays it, as the real server will.
+/// A [`Server`] scripted per node, which stores only a successful result for
+/// each deployment and node and replays it, as the real server will. The rule
+/// is in `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume`.
 ///
 /// The first call for a deployment and node takes the next [`Answer`] queued
 /// for the node. A node with no answer left gets an empty answer. When the
-/// answer is a result, the server stores it, and every later call for that
+/// answer is a success, the server stores it, and every later call for that
 /// deployment and node gets it again and takes no new answer. An error is not
-/// stored, because the call took no effect, so the next call takes the next
-/// answer.
+/// stored, [`ServerError::Failed`] included, so the next call takes the next
+/// answer, as a rerun after a crash calls the add-on again. The fake does not
+/// retry, so an [`Answer`] of [`ServerError::Unreachable`] stands for the
+/// error that the agent's implementation returns after its retries run out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeServer {
     answers: BTreeMap<NodeId, VecDeque<Answer>>,

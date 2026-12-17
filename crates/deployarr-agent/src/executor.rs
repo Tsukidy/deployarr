@@ -24,7 +24,7 @@ use deployarr_engine::{
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
 
-use crate::process::{self, Exit, RunError};
+use crate::process::{self, AgentDir, Exit, RunError};
 use crate::var::{self, Address, ChannelError};
 
 #[cfg(test)]
@@ -43,16 +43,21 @@ pub const WIN_PE_RESTART: &str = "WinPE restarts are not supported yet";
 pub struct WindowsExecutor<C> {
     content: C,
     scripts: PathBuf,
+    /// The running agent's folder, which the `PATH` of a step with a
+    /// variable channel starts with.
+    agent: AgentDir,
 }
 
 impl<C: ContentSource> WindowsExecutor<C> {
     /// An executor that reads a `RunPowerShell` step's script from `content`,
     /// and writes it to a file in `scripts` before the step runs. The
-    /// executor creates `scripts` when it needs it.
+    /// executor creates `scripts` when it needs it. It gives the process
+    /// runner the folder of the running exe as the agent's folder.
     pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
         Self {
             content,
             scripts: scripts.into(),
+            agent: AgentDir::current(),
         }
     }
 
@@ -89,8 +94,9 @@ impl<C: ContentSource> WindowsExecutor<C> {
                 code: io_code(&error),
             };
         }
+        let agent = &self.agent;
         let ran = with_channel(vars, |channel| {
-            process::run_powershell(&path, action.args, action.limits, Some(channel))
+            process::run_powershell(&path, action.args, action.limits, Some(channel), agent)
         });
         if let Err(error) = std::fs::remove_file(&path) {
             vars.log(
@@ -103,15 +109,14 @@ impl<C: ContentSource> WindowsExecutor<C> {
 }
 
 /// The [`Server`] that the agent uses until it can reach the server. It fails
-/// every `ServerCall` step with [`NOT_SUPPORTED`].
+/// every `ServerCall` step with [`ServerError::NoServer`], whose text says
+/// that the agent has no server to send the call to.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoServer;
 
 impl Server for NoServer {
     fn call(&mut self, _request: &ServerRequest) -> Result<Vec<Assignment>, ServerError> {
-        Err(ServerError::Failed {
-            code: NOT_SUPPORTED,
-        })
+        Err(ServerError::NoServer)
     }
 }
 
@@ -159,8 +164,15 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 if let Some(outcome) = refuse_files(files, vars) {
                     return outcome;
                 }
+                let agent = &self.agent;
                 let ran = with_channel(vars, |channel| {
-                    process::run_command(&command, working_dir.as_deref(), limits, Some(channel))
+                    process::run_command(
+                        &command,
+                        working_dir.as_deref(),
+                        limits,
+                        Some(channel),
+                        agent,
+                    )
                 });
                 outcome(ran, exit, vars)
             }
