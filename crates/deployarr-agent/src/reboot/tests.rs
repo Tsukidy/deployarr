@@ -53,14 +53,43 @@ fn the_marker_is_a_volatile_key_that_exists_once_written() {
 
     // Windows refuses a stable key under a volatile one, so the marker is
     // volatile, and a restart clears it.
-    let child = HSTRING::from(format!(r"{marker}\Stable"));
+    assert_eq!(
+        create_stable(&format!(r"{marker}\Stable")),
+        ERROR_CHILD_MUST_BE_VOLATILE
+    );
+}
+
+#[test]
+fn the_marker_creates_its_missing_parent_as_volatile() {
+    let test = TestKey::new();
+    let parent = format!(r"{}\Deployarr", test.0);
+    let marker = format!(r"{parent}\PendingReboot");
+    let mut parent_key = WindowsReboot::at(HKEY_CURRENT_USER, &parent);
+    assert!(!parent_key.marker_exists().expect("read the parent"));
+    WindowsReboot::at(HKEY_CURRENT_USER, &marker)
+        .write_marker()
+        .expect("write the marker");
+    assert!(parent_key.marker_exists().expect("read the parent"));
+
+    // A stable key beside the marker is refused, so the marker created its
+    // parent volatile, and a restart clears the parent too.
+    assert_eq!(
+        create_stable(&format!(r"{parent}\Stable")),
+        ERROR_CHILD_MUST_BE_VOLATILE
+    );
+}
+
+/// Creates the stable key `path` under `HKEY_CURRENT_USER`, and returns the
+/// status of the call.
+fn create_stable(path: &str) -> WIN32_ERROR {
+    let key = HSTRING::from(path);
     let mut handle = HKEY::default();
-    // SAFETY: `child` is NUL-terminated and outlives the call, and `handle`
+    // SAFETY: `key` is NUL-terminated and outlives the call, and `handle`
     // is a valid place for the new key.
     let status = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            &child,
+            &key,
             None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
@@ -74,5 +103,5 @@ fn the_marker_is_a_volatile_key_that_exists_once_written() {
         // SAFETY: the call above opened `handle`, and nothing else uses it.
         let _ = unsafe { RegCloseKey(handle) };
     }
-    assert_eq!(status, ERROR_CHILD_MUST_BE_VOLATILE);
+    status
 }

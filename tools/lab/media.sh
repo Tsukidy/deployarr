@@ -13,6 +13,7 @@
 #   $LAB_DIR/tftp/manifest.txt  every file's size, SHA-256, and the CA that
 #                       issued its signing certificate
 # Each run rebuilds both folders from the ISO. Never commit these files.
+# Every lab network serves the same folders, so LAB_NET changes nothing here.
 set -euo pipefail
 # shellcheck source=lab.conf
 source "$(dirname "$0")/lab.conf"
