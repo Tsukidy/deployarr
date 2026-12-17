@@ -173,6 +173,7 @@ pub struct RunState {
 	pub in_flight: Option<InFlight>,  // written before a step starts
 	pub last: Option<StepResult>,     // like _SMSTSLastActionSucceeded
 	pub progress: Option<StepProgress>,   // an action's own progress across its reruns
+	pub failed: Option<Failure>,      // the failure that ended the deployment
 }
 ```
 
@@ -212,7 +213,8 @@ The engine runs a `Program` from its first instruction to `Program::end`:
 - The server stores the first result for each deployment and node and replays it, so a `ServerCall` that runs again after a crash assigns the same variables with the same marks. A fake server in the tests does the same, and the crash tests check that each node's call takes effect once.
 - It hands every other step to the `Executor` with the step's node ID, the action with each `Template` already substituted, and a handle that reads and sets the run's variables and writes the step's log lines. A variable that the executor sets records the step as its source. A template that cannot be substituted fails the step before the executor sees it.
 - The executor returns success, failure with a code, or `Reboot { rerun }`. The engine records success or failure in `last`. `Reboot { rerun: false }` counts as success. `Reboot { rerun: true }` leaves `last` unchanged, because the step has no final result yet.
-- When the deployment fails, the run stops with the instruction pointer at the group or step that failed.
+- When the deployment fails, the run stops with the instruction pointer at the group or step that failed. The same save records the failure in `failed`: the node and its cause, as `Stop::Failed` reports them. This covers a step whose failure reaches `FailDeployment` and a group whose condition fails to evaluate under `FailDeployment`. A failure that an enclosing group's `continue_on_error` absorbs records nothing, because the deployment goes on.
+- A run from a state that records a failure returns `Stop::Failed` with that failure at once. It evaluates no condition, hands no step to the executor, sends no `ServerCall`, prepares no step folder, reports no event, and saves nothing. So an agent that runs a failed deployment again reports the same failure and runs nothing.
 - A `ContentSource` trait turns a `ContentRef` into bytes. Step files and the agent's local content folder read content through it, and tests use a fake.
 - The engine puts a step's files and a provisioning package in a private folder for the step, by the rules in [What runs on the PC](add-ons.md#what-runs-on-the-pc). The caller passes in `StepFolders`, which holds a root folder that only the agent and its steps can read, the `ContentSource`, and a `Secrets` trait that gives the bytes of the secret that a `SecretRef` names. Each step's folder is `<root>\<node ID>`. The folder code uses only `std`, so the tests run on Linux and Windows.
   - Before a `RunCommand` or `RunPowerShell` step, the engine sets `_StepDir` to the step's folder, before it substitutes the step's templates, so a command reads the folder as `%_StepDir%`. It sets `_StepDir` for a step without files too, so the variable never names another step's folder.
