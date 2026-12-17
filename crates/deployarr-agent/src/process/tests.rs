@@ -1,6 +1,7 @@
 //! Tests that start processes on the Windows that runs them. CI runs them on
 //! its Windows job.
 
+use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,11 +11,15 @@ use deployarr_core::action::{ExitCodes, StepLimits};
 use deployarr_core::non_empty::NonEmpty;
 use deployarr_engine::ExecOutcome;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
-use super::{Exit, Stage, TIMED_OUT, push_arg, run_command, run_powershell};
+use super::{
+    AgentDir, Exit, Stage, TIMED_OUT, environment, environment_block, push_arg, run_command,
+    run_powershell,
+};
+use crate::var::ADDRESS_VAR;
 
 /// A folder that no other test run uses at the same time. Dropping it
 /// deletes it.
@@ -68,6 +73,44 @@ fn limit(secs: u32) -> StepLimits {
         ..StepLimits::default()
     }
 }
+
+/// The agent's folder for a step without a channel, which the runner does
+/// not read.
+fn agent() -> AgentDir {
+    AgentDir::current()
+}
+
+/// The `name=value` entries of an environment block, in order.
+fn entries(block: &[u16]) -> Vec<(String, String)> {
+    let text = String::from_utf16(block).expect("the block is valid UTF-16");
+    let text = text.strip_suffix("\0\0").expect("two NULs end the block");
+    text.split('\0')
+        .map(|entry| {
+            // A name can start with `=`, as in `=C:`, so the first `=` after
+            // the name's first character ends the name.
+            let at = 1 + entry[1..].find('=').expect("each entry holds `=`");
+            (entry[..at].to_owned(), entry[at + 1..].to_owned())
+        })
+        .collect()
+}
+
+/// `name=value` pairs as the agent's environment gives them.
+fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    pairs
+        .iter()
+        .map(|&(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
+/// `name=value` pairs as [`entries`] reads them back.
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+const ADDRESS: &str = r"\\.\pipe\deployarr-var-test";
 
 /// Whether the process with this ID is still running.
 fn running(pid: u32) -> bool {
@@ -180,7 +223,7 @@ fn run_powershell_passes_an_empty_argument_to_the_script() {
     std::fs::write(&script_path, script).expect("write the script");
     let args: Vec<String> = ["before", "", "after"].map(String::from).to_vec();
 
-    let ended = run_powershell(&script_path, &args, &StepLimits::default(), None)
+    let ended = run_powershell(&script_path, &args, &StepLimits::default(), None, &agent())
         .expect("powershell.exe runs");
     assert_eq!(ended, Exit::Code(0));
     let received = std::fs::read_to_string(dir.file("args.txt")).expect("the script ran");
@@ -207,6 +250,7 @@ fn run_command_returns_the_exit_code() {
             None,
             &StepLimits::default(),
             None,
+            &agent(),
         )
         .expect("cmd.exe runs");
         assert_eq!(ended, Exit::Code(code));
@@ -222,7 +266,7 @@ fn run_command_runs_in_its_working_folder() {
     let folder = dir.path().to_str().expect("the temp folder is valid UTF-8");
     let limits = StepLimits::default();
     assert_eq!(
-        run_command(command, Some(folder), &limits, None),
+        run_command(command, Some(folder), &limits, None, &agent()),
         Ok(Exit::Code(0))
     );
     let other = TestDir::create();
@@ -231,7 +275,7 @@ fn run_command_runs_in_its_working_folder() {
         .to_str()
         .expect("the temp folder is valid UTF-8");
     assert_eq!(
-        run_command(command, Some(other), &limits, None),
+        run_command(command, Some(other), &limits, None, &agent()),
         Ok(Exit::Code(7))
     );
 }
@@ -244,6 +288,7 @@ fn run_command_times_out() {
         None,
         &limit(1),
         None,
+        &agent(),
     )
     .expect("cmd.exe runs");
     assert_eq!(ended, Exit::TimedOut);
@@ -276,7 +321,8 @@ fn a_timeout_ends_the_whole_process_tree() {
     std::fs::write(&script_path, script).expect("write the script");
 
     let started = Instant::now();
-    let ended = run_powershell(&script_path, &[], &limit(30), None).expect("powershell.exe runs");
+    let ended =
+        run_powershell(&script_path, &[], &limit(30), None, &agent()).expect("powershell.exe runs");
     assert_eq!(ended, Exit::TimedOut);
     assert_eq!(
         ended.outcome(&ExitCodes::default()),
@@ -328,7 +374,7 @@ fn run_powershell_passes_each_argument_unchanged() {
     .map(String::from)
     .to_vec();
 
-    let ended = run_powershell(&script_path, &args, &StepLimits::default(), None)
+    let ended = run_powershell(&script_path, &args, &StepLimits::default(), None, &agent())
         .expect("powershell.exe runs");
     assert_eq!(ended, Exit::Code(3010));
     let received = std::fs::read_to_string(dir.file("args.txt")).expect("the script ran");
@@ -338,8 +384,14 @@ fn run_powershell_passes_each_argument_unchanged() {
 
 #[test]
 fn a_nul_in_the_command_line_fails_before_it_starts() {
-    let error = run_command("cmd.exe /d /c exit 0\0", None, &StepLimits::default(), None)
-        .expect_err("a NUL fails");
+    let error = run_command(
+        "cmd.exe /d /c exit 0\0",
+        None,
+        &StepLimits::default(),
+        None,
+        &agent(),
+    )
+    .expect_err("a NUL fails");
     assert_eq!(error.stage, Stage::Prepare);
     assert_eq!(error.code(), ERROR_INVALID_PARAMETER.to_hresult().0);
 }
@@ -351,8 +403,92 @@ fn a_missing_program_fails_to_start() {
         None,
         &StepLimits::default(),
         None,
+        &agent(),
     )
     .expect_err("the program does not exist");
     assert_eq!(error.stage, Stage::StartProcess);
     assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult().0);
+}
+
+#[test]
+fn a_channel_puts_the_agents_folder_first_in_the_one_path() {
+    let block = environment_block(
+        vars(&[
+            ("ComSpec", r"C:\Windows\system32\cmd.exe"),
+            ("Path", r"C:\Windows\system32;C:\Tools;"),
+            ("deployarr_var_channel", "old"),
+        ]),
+        ADDRESS,
+        Path::new(r"C:\Deployarr Agent"),
+    );
+    assert_eq!(
+        entries(&block),
+        owned(&[
+            ("ComSpec", r"C:\Windows\system32\cmd.exe"),
+            (ADDRESS_VAR, ADDRESS),
+            ("Path", r"C:\Deployarr Agent;C:\Windows\system32;C:\Tools;"),
+        ])
+    );
+}
+
+#[test]
+fn the_block_keeps_the_first_path_whatever_its_case() {
+    let block = environment_block(
+        vars(&[
+            ("PATH", r"C:\First"),
+            ("Path", r"C:\Second"),
+            ("path", r"C:\Third"),
+        ]),
+        ADDRESS,
+        Path::new(r"C:\Agent"),
+    );
+    assert_eq!(
+        entries(&block),
+        owned(&[(ADDRESS_VAR, ADDRESS), ("PATH", r"C:\Agent;C:\First")])
+    );
+}
+
+#[test]
+fn with_no_path_the_agents_folder_is_the_whole_path() {
+    let block = environment_block(
+        vars(&[("TEMP", r"C:\Temp")]),
+        ADDRESS,
+        Path::new(r"C:\Agent"),
+    );
+    assert_eq!(
+        entries(&block),
+        owned(&[
+            (ADDRESS_VAR, ADDRESS),
+            ("PATH", r"C:\Agent"),
+            ("TEMP", r"C:\Temp"),
+        ])
+    );
+
+    let block = environment_block(vars(&[("Path", "")]), ADDRESS, Path::new(r"C:\Agent"));
+    assert_eq!(
+        entries(&block),
+        owned(&[(ADDRESS_VAR, ADDRESS), ("Path", r"C:\Agent")])
+    );
+}
+
+#[test]
+fn an_agent_that_cannot_find_its_folder_fails_before_the_step_starts() {
+    let code = ERROR_PATH_NOT_FOUND.to_hresult();
+    let error = environment(ADDRESS, &AgentDir(Err(code))).expect_err("no folder, no block");
+    assert_eq!(error.stage, Stage::FindAgent);
+    assert_eq!(error.code(), code.0);
+    let text = error.to_string();
+    assert!(
+        text.starts_with("could not find the folder of the agent's exe for the step's `PATH`: "),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_current_agent_dir_is_the_running_exes_folder() {
+    let exe = std::env::current_exe().expect("the test finds its own exe");
+    assert_eq!(
+        AgentDir::current(),
+        AgentDir::new(exe.parent().expect("the exe is in a folder"))
+    );
 }
