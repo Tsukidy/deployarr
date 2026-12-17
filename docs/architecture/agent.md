@@ -25,6 +25,7 @@
 - Both actions also open a variable channel for the step, so the step's processes can read and set task sequence variables with `deployarr-agent var get` and `var set`. [Variables](task-sequence-engine.md#variables) gives the rules.
   - The channel is a named pipe under `\\.\pipe\deployarr-var-`, with a name that no other step shares. The agent creates it before it starts the step's process, and closes it when the step's own process exits. A process that the step left running can no longer reach it, and a `var get` or `var set` to the old name fails.
   - The agent puts the pipe's name in the step's environment as `DEPLOYARR_VAR_CHANNEL`. The other variables come from the agent's own environment. Without that variable, `var get` and `var set` fail.
+  - When the channel cannot open, the step fails before its process starts. Its code is the Windows error as an HRESULT, and the step's log line says that the channel could not open. When the channel fails while the step runs, the step's exit code still decides its outcome, and a warning in the step's log says that the channel failed.
   - The pipe accepts local connections only. It is created with `PIPE_REJECT_REMOTE_CLIENTS`, which rejects remote clients, and with `FILE_FLAG_FIRST_PIPE_INSTANCE` and one instance, so the call fails if another process already made a pipe with that name, and no other process can add an instance ([`CreateNamedPipeW` page](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew)). The client opens the pipe at the identification level, so the agent cannot act as the client.
   - The agent answers one request at a time, on its own thread, while the step's process runs. A second client waits until the first is done.
   - `var get <name>` prints the value and a line break. A name that is not set fails. A name that holds a list fails too, for the reason that a list cannot be substituted into text.
@@ -65,7 +66,7 @@
   - If the agent cannot write the marker, it does not restart Windows, and the run stops with the state saved. If Windows refuses the restart, the run stops with the state and the marker saved. Either way a restart by hand continues the deployment.
   - A `Reboot` trait holds the marker and the restart, so a Windows CI test checks the order of the save, the marker, and the restart without a restart.
   - The sample sequence of the M1 lab check is `tools/lab/m1/sequence.json`, with its script in `tools/lab/m1/content`. It restarts Windows three times: twice with a `Restart` step and once with exit code 3010. Each step that is not a `Restart` or the `SetVariable` appends a line with its step number to `<Windows folder>\Temp\Deployarr\m1-check.txt`, so the file and the log show whether each step ran once.
-  - The deployment does not open a variable channel for its steps yet, so `deployarr-agent var get` and `var set` fail in them.
+  - Each `RunCommand` and `RunPowerShell` step of the deployment gets a variable channel, so `deployarr-agent var get` and `var set` work in its processes. Windows CI tests run such steps with the same executor as the service and the `run` command.
 
 ## Chassis and VM facts
 

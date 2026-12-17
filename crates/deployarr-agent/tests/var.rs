@@ -1,7 +1,8 @@
 //! A step's processes read and set the run's variables with
 //! `deployarr-agent var get` and `var set`. These tests run steps through
 //! the engine, with the agent's process runner and variable channel, on the
-//! Windows that runs them. CI runs them on its Windows job.
+//! Windows that runs them. Some run them with `WindowsExecutor`, as the
+//! service and `deployarr-agent run` do. CI runs them on its Windows job.
 //!
 //! `docs/architecture/task-sequence-engine.md#variables` and
 //! `docs/architecture/agent.md#agent` hold the rules.
@@ -13,6 +14,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use deployarr_agent::content::ContentFolder;
+use deployarr_agent::executor::{NoSecrets, WindowsExecutor};
 use deployarr_agent::process;
 use deployarr_agent::var::{self, ADDRESS_VAR, Address};
 use deployarr_core::action::ReadinessDefaults;
@@ -26,7 +29,7 @@ use deployarr_engine::{
     DeploymentId, Event, ExecAction, ExecOutcome, Executor, Failure, FailureCause, RunState,
     StepFailure, StepFolders, StepVars, Stop, run,
 };
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
 /// The agent that `cargo test` built.
@@ -97,32 +100,42 @@ fn name(text: &str) -> VarName {
     text.parse().expect("a valid variable name")
 }
 
+fn meta(n: u32) -> Json {
+    json!({
+        "id": id_text(n),
+        "name": format!("Node {n}"),
+        "enabled": true,
+        "continue_on_error": false,
+    })
+}
+
+/// Step `n`, which does `action`.
+fn step(n: u32, action: Json) -> Json {
+    json!({ "step": { "meta": meta(n), "run_in": "either", "action": action } })
+}
+
+/// A `RunCommand` step, node `n`, that runs `command`.
+fn command_step(n: u32, command: &str) -> Json {
+    step(
+        n,
+        json!({ "run_command": { "command": command, "working_dir": null } }),
+    )
+}
+
 /// A run of one `RunCommand` step, node 2, that runs `command`.
 fn start(command: &str, vars: Vars) -> RunState {
-    let meta = |n: u32| {
-        json!({
-            "id": id_text(n),
-            "name": format!("Node {n}"),
-            "enabled": true,
-            "continue_on_error": false,
-        })
-    };
+    start_steps(vec![command_step(2, command)], vars)
+}
+
+/// A run of `children`, the steps under the root.
+fn start_steps(children: Vec<Json>, vars: Vars) -> RunState {
     let document = json!({
         "schema_version": 1,
         "id": "TEST",
         "version": 1,
         "name": "Test",
         "default_vars": [],
-        "root": {
-            "meta": meta(1),
-            "children": [{
-                "step": {
-                    "meta": meta(2),
-                    "run_in": "either",
-                    "action": { "run_command": { "command": command, "working_dir": null } },
-                },
-            }],
-        },
+        "root": { "meta": meta(1), "children": children },
     });
     let sequence = AuthoredSequence::from_json(&document.to_string()).expect("the document parses");
     let program = plan(
@@ -186,6 +199,26 @@ fn run_step(state: &mut RunState, agent: &mut Agent) -> Stop {
         &mut FakeStorage::new(),
         &mut events,
     )
+}
+
+/// Runs the steps with [`WindowsExecutor`], as the service and
+/// `deployarr-agent run` do, with the content in `dir`'s `content` folder.
+/// Returns how the run stopped, and its events.
+fn run_windows(dir: &TestDir, state: &mut RunState) -> (Stop, Vec<Event>) {
+    let content = ContentFolder::new(dir.0.join(ContentFolder::NAME));
+    let scripts = dir.0.join("scripts");
+    let mut executor = WindowsExecutor::new(content.clone(), &scripts);
+    let mut events = Vec::new();
+    let stop = run(
+        state,
+        &mut executor,
+        &mut FakeServer::new(),
+        &mut StepFolders::new(scripts, &content, &mut NoSecrets),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut events,
+    );
+    (stop, events)
 }
 
 fn failed_with(code: i32) -> Stop {
@@ -339,4 +372,70 @@ fn var_get_outside_a_step_fails() {
         error.contains(&format!("`{ADDRESS_VAR}` is not set")),
         "{error}"
     );
+}
+
+#[test]
+fn the_windows_executor_keeps_what_a_command_step_sets_for_the_next_step() {
+    let dir = TestDir::create();
+    let mut state = start_steps(
+        vec![
+            command_step(2, &cmd(&[agent("var set Greeting \"hello world\"")])),
+            // The engine substitutes `%Greeting%` before `cmd.exe` runs.
+            command_step(
+                3,
+                &cmd(&[format!("echo %Greeting%> \"{}\"", dir.file("got.txt"))]),
+            ),
+        ],
+        Vars::new(),
+    );
+
+    let (stop, events) = run_windows(&dir, &mut state);
+
+    assert_eq!(stop, Stop::Finished, "{events:#?}");
+    let var = state.vars.get(&name("Greeting")).expect("the step set it");
+    assert_eq!(var.value(), &Value::from("hello world"));
+    assert_eq!(var.source(), &Source::Step(id(2)));
+    assert_eq!(dir.read("got.txt"), "hello world\r\n");
+}
+
+/// The script of the `RunPowerShell` step. It reads `Greeting` with the agent
+/// at `$Agent`, and writes the value to `$Out`.
+const GET_SCRIPT: &str = "param($Agent, $Out)\r
+$value = & $Agent var get Greeting\r
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\r
+Set-Content -LiteralPath $Out -Value $value -NoNewline\r
+";
+
+#[test]
+fn the_windows_executor_lets_a_powershell_step_get_a_variable() {
+    let dir = TestDir::create();
+    let content = dir.0.join(ContentFolder::NAME);
+    std::fs::create_dir(&content).expect("create the content folder");
+    std::fs::write(content.join("get.ps1"), GET_SCRIPT).expect("write the script");
+    let mut state = start_steps(
+        vec![
+            step(
+                2,
+                json!({ "set_variable": { "name": "Greeting", "value": "hello world" } }),
+            ),
+            step(
+                3,
+                json!({ "run_powershell": {
+                    "script": "get.ps1",
+                    "args": [path_text(Path::new(AGENT)), dir.file("got.txt")],
+                } }),
+            ),
+        ],
+        Vars::new(),
+    );
+
+    let (stop, events) = run_windows(&dir, &mut state);
+
+    assert_eq!(stop, Stop::Finished, "{events:#?}");
+    assert_eq!(dir.read("got.txt"), "hello world");
+    // The agent still deletes the script's file after the step.
+    let left: Vec<_> = std::fs::read_dir(dir.0.join("scripts"))
+        .expect("the scripts folder exists")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
