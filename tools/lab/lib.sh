@@ -4,40 +4,118 @@
 # test_lab_networks.py tests them without root. See "Run several lab
 # networks" in docs/lab-setup.md.
 
-# Reads "pgrep -a -f" lines on stdin and prints "<net> <vm> <pid>" for each
-# lab VM, of every lab network. A lab VM is a QEMU process that vm.sh
-# started: its command line starts with qemu-system-x86_64 and holds
-# "-name deployarr-lab<suffix>-<vm>". So the swtpm, sudo, timeout, and bash
-# processes around a VM do not count.
+# Reads "pgrep -a -f" lines on stdin and prints
+# "<net> <vm> <pid> <mem_mib> <cores>" for each lab VM, of every lab network.
+# A lab VM is a QEMU process that vm.sh started: its command line starts with
+# qemu-system-x86_64 and holds "-name deployarr-lab<suffix>-<vm>". So the
+# swtpm, sudo, timeout, and bash processes around a VM do not count.
+# <mem_mib> and <cores> are the values of the VM's -m and -smp options, the
+# largest when an option repeats, so that extra QEMU arguments can only raise
+# them. A value that it cannot read counts as VM_MEM_MIB or VM_CORES.
 lab_vms() {
-    local pid rest
-    local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2023|bios)( |$)'
+    local pid rest net vm word prev mem cores n
+    local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2|uefi2023|bios)( |$)'
+    local mem_re='^(size=)?([0-9]+)([MmGg]?)(,|$)'
+    local cores_re='^(cpus=)?([0-9]+)(,|$)'
+    local -a words
     while read -r pid rest; do
-        if [[ $rest =~ $re ]]; then
-            echo "${BASH_REMATCH[2]:-0} ${BASH_REMATCH[3]} $pid"
+        if ! [[ $rest =~ $re ]]; then
+            continue
         fi
+        net=${BASH_REMATCH[2]:-0}
+        vm=${BASH_REMATCH[3]}
+        mem=0
+        cores=0
+        prev=
+        read -ra words <<<"$rest"
+        for word in "${words[@]}"; do
+            if [[ $prev == -m && $word =~ $mem_re ]]; then
+                n=$((10#${BASH_REMATCH[2]}))
+                if [[ ${BASH_REMATCH[3]} == [Gg] ]]; then
+                    n=$((n * 1024))
+                fi
+                if ((n > mem)); then
+                    mem=$n
+                fi
+            elif [[ $prev == -smp && $word =~ $cores_re ]]; then
+                n=$((10#${BASH_REMATCH[2]}))
+                if ((n > cores)); then
+                    cores=$n
+                fi
+            fi
+            prev=$word
+        done
+        if ((mem == 0)); then
+            mem=$VM_MEM_MIB
+        fi
+        if ((cores == 0)); then
+            cores=$VM_CORES
+        fi
+        echo "$net $vm $pid $mem $cores"
     done
 }
 
-# lab_room <what> <mem_total_mib> <cpus> <running> <k> <need>
-# Returns 0 when k more lab VMs fit next to the running ones. Otherwise it
-# prints why on stderr and returns 1. <what> follows "Not", such as "starting
-# bios in lab network 2". <need> ends the message before the amounts, such as
-# "the start needs".
+# lab_cores <n>
+# Prints "<n> core" for 1 and "<n> cores" otherwise.
+lab_cores() {
+    if (($1 == 1)); then
+        echo "1 core"
+    else
+        echo "$1 cores"
+    fi
+}
+
+# lab_room <what> <mem_total_mib> <cpus> <need_mib> <need_cores> <need>
+# Reads the lines of lab_vms on stdin: the lab VMs that run, with the memory
+# and cores of each. Returns 0 when <need_mib> MiB and <need_cores> more cores
+# fit next to them. Otherwise it prints why on stderr and returns 1. <what>
+# follows "Not", such as "starting bios in lab network 2". <need> ends the
+# message before the amounts, such as "the start needs".
 lab_room() {
-    local what=$1 total=$2 cpus=$3 running=$4 k=$5 need=$6
+    local what=$1 total=$2 cpus=$3 need_mib=$4 need_cores=$5 need=$6
     local budget=$((total - HOST_RESERVE_MIB))
-    local after=$((running + k))
-    if ((after * VM_MEM_MIB <= budget && after * VM_CORES <= cpus)); then
+    local running=0 used_mib=0 used_cores=0 _net _vm _pid mem cores
+    while read -r _net _vm _pid mem cores _; do
+        if [[ -z $_net ]]; then
+            continue
+        fi
+        running=$((running + 1))
+        used_mib=$((used_mib + mem))
+        used_cores=$((used_cores + cores))
+    done
+    if ((used_mib + need_mib <= budget && used_cores + need_cores <= cpus)); then
         return 0
     fi
-    local free_mem=$((budget - running * VM_MEM_MIB)) free_cores=$((cpus - running * VM_CORES))
-    ((free_mem < 0)) && free_mem=0
-    ((free_cores < 0)) && free_cores=0
+    local free_mem=$((budget - used_mib)) free_cores=$((cpus - used_cores))
+    if ((free_mem < 0)); then
+        free_mem=0
+    fi
+    if ((free_cores < 0)); then
+        free_cores=0
+    fi
     local runs="$running lab VMs run"
-    ((running == 1)) && runs="1 lab VM runs"
-    echo "Not $what: this host gives lab VMs $budget MiB of memory and $cpus cores. $runs, so $free_mem MiB and $free_cores cores are free, and $need $((k * VM_MEM_MIB)) MiB and $((k * VM_CORES)) cores." >&2
+    if ((running == 1)); then
+        runs="1 lab VM runs"
+    fi
+    echo "Not $what: this host gives lab VMs $budget MiB of memory and $(lab_cores "$cpus"). $runs, so $free_mem MiB and $(lab_cores "$free_cores") are free, and $need $need_mib MiB and $(lab_cores "$need_cores")." >&2
     return 1
+}
+
+# lab_size_check <mem_mib> <cores>
+# Returns 0 when <mem_mib> is a whole number from 512 to 65536 and <cores> one
+# from 1 to 16, both with no leading zero. Otherwise it prints a line for each
+# bad value, named as the variable that sets it, and returns 1.
+lab_size_check() {
+    local mem=$1 cores=$2 ok=0
+    if ! [[ $mem =~ ^[1-9][0-9]{0,4}$ ]] || ((mem < 512 || mem > 65536)); then
+        echo "LAB_MEM_MIB must be a whole number of MiB from 512 to 65536, not '$mem'." >&2
+        ok=1
+    fi
+    if ! [[ $cores =~ ^[1-9][0-9]?$ ]] || ((cores > 16)); then
+        echo "LAB_CORES must be a whole number from 1 to 16, not '$cores'." >&2
+        ok=1
+    fi
+    return $ok
 }
 
 # The "pgrep -a -f" lines of every QEMU process on the host.
@@ -45,14 +123,13 @@ lab_qemu_lines() {
     pgrep -a -f '^qemu-system-x86_64 ' || true
 }
 
-# lab_host_room <what> <k> <need>
+# lab_host_room <what> <need_mib> <need_cores> <need>
 # lab_room with this host's memory, cores, and running lab VMs.
 lab_host_room() {
-    local total cpus running
+    local total cpus
     total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
     cpus=$(nproc)
-    running=$(lab_qemu_lines | lab_vms | wc -l)
-    lab_room "$1" "$total" "$cpus" "$running" "$2" "$3"
+    lab_qemu_lines | lab_vms | lab_room "$1" "$total" "$cpus" "$2" "$3" "$4"
 }
 
 # lab_hold_refusal <holder> <net>
@@ -102,7 +179,7 @@ lab_hold_write() {
 }
 
 # lab_others <net>
-# Reads "link <name>", "netns <name>", and "vm <net> [<vm> <pid>]" lines on
+# Reads "link <name>", "netns <name>", and "vm <net> [<vm> <pid> ...]" lines on
 # stdin, and prints each other lab network that runs, once, in order. A lab
 # network runs when its bridge or one of its namespaces exists, or one of its
 # VMs runs.
@@ -170,7 +247,7 @@ lab_take_refusal() {
         else
             echo "Not taking the lab host for a timing run: lab network $n runs. Stop it first with sudo env LAB_NET=$n tools/lab/network.sh down." >&2
         fi
-        while read -r kind net vm pid; do
+        while read -r kind net vm pid _; do
             if [[ $kind == vm && $net == "$n" ]]; then
                 echo "Its VM $vm runs as PID $pid, and down does not stop VMs. Stop the VM too, such as with sudo kill $pid." >&2
             fi

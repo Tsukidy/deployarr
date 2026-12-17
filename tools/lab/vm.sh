@@ -2,7 +2,7 @@
 # shellcheck source-path=SCRIPTDIR disable=SC2054 # QEMU options use commas.
 # Starts one PXE lab VM. Run "sudo tools/lab/network.sh up" first.
 # See docs/lab-setup.md.
-# Usage: [LAB_NET=<n>] tools/lab/vm.sh uefi|uefi2023|bios [extra QEMU arguments]
+# Usage: [LAB_NET=<n>] tools/lab/vm.sh uefi|uefi2023|bios|uefi2 [extra QEMU arguments]
 # The VM keeps its disk, firmware variables, TPM state, and serial log in
 # $LAB_DIR/<name>. LAB_DIR defaults to ~/deployarr-lab.
 # LAB_NET=<n>, from 1 to 8, starts the VM in that lab network, with its files
@@ -16,6 +16,9 @@
 # 512, when the script creates it. Without it the disk is 64 GiB. The script
 # creates the disk only when none exists, and it stops if an existing disk has
 # another size than LAB_DISK_BYTES.
+# LAB_MEM_MIB=<MiB> and LAB_CORES=<n> set the VM's memory and cores. Without
+# them it gets 4096 MiB and 2 cores. The script stops on a value outside 512 to
+# 65536 MiB or 1 to 16 cores, before it creates anything.
 set -euo pipefail
 # shellcheck source=lab.conf
 source "$(dirname "$0")/lab.conf"
@@ -25,15 +28,18 @@ source "$(dirname "$0")/lib.sh"
 name=${1:-}
 shift || true
 if [[ -z $name || -z ${VM_FIRMWARE[$name]:-} ]]; then
-    echo "Usage: $0 uefi|uefi2023|bios [extra QEMU arguments]" >&2
+    echo "Usage: $0 uefi|uefi2023|bios|uefi2 [extra QEMU arguments]" >&2
     exit 2
 fi
 firmware=${VM_FIRMWARE[$name]}
 dir=$VM_HOME/$name
+mem=${LAB_MEM_MIB:-$VM_MEM_MIB}
+cores=${LAB_CORES:-$VM_CORES}
+lab_size_check "$mem" "$cores" || exit 2
 # The lock holds from the count of the lab VMs until QEMU runs.
 lab_lock
 lab_check_hold || exit 1
-lab_host_room "starting $name in lab network $LAB_NUM" 1 "the start needs" || exit 1
+lab_host_room "starting $name in lab network $LAB_NUM" "$mem" "$cores" "the start needs" || exit 1
 mkdir -p "$dir"
 
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
@@ -74,10 +80,16 @@ fi
 if [[ -n $disk_bytes ]]; then
     echo "LAB_DISK_BYTES=$disk_bytes, so $name runs with a disk of $disk_bytes bytes." >&2
 fi
+if [[ -n ${LAB_MEM_MIB:-} ]]; then
+    echo "LAB_MEM_MIB=$mem, so $name runs with $mem MiB of memory." >&2
+fi
+if [[ -n ${LAB_CORES:-} ]]; then
+    echo "LAB_CORES=$cores, so $name runs with $(lab_cores "$cores")." >&2
+fi
 
 args=(
     -name "$VM_PREFIX-$name"
-    -smp "$VM_CORES" -m "$VM_MEM_MIB"
+    -smp "$cores" -m "$mem"
     -uuid "${VM_UUID[$name]}"
     -smbios "type=2,serial=DEPLOYARR-LAB-${name^^}"
     -netdev "tap,id=net0,ifname=${VM_TAP[$name]},script=no,downscript=no"

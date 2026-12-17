@@ -5,7 +5,8 @@ The folder holds cpu-flags.txt, dhcp-fields.tsv, prototype.log, vms.tsv,
 qemu-<vm>.log, and serial-<vm>.log, which check.sh writes. vms.tsv names the
 VMs that the check booted, with the MAC address, SMBIOS UUID, and option 93
 value of each, in the VMs' lab network. A folder from before vms.tsv checks
-the three VMs of the default lab network. When vm.sh refused to start a VM,
+the three VMs that a check booted before check.sh wrote vms.tsv, with the
+values of the default lab network. When vm.sh refused to start a VM,
 the summary gives vm.sh's reason for that VM in place of its tests. Exits 1
 when a check fails.
 """
@@ -14,8 +15,9 @@ import re
 import sys
 from pathlib import Path
 
-# name: (MAC address, SMBIOS UUID, option 93 value). These match lab.conf for
-# the default lab network.
+# name: (MAC address, SMBIOS UUID, option 93 value) of the three VMs that a
+# check booted before check.sh wrote vms.tsv, as lab.conf gives them for the
+# default lab network. A check of the fourth VM, uefi2, always has vms.tsv.
 VMS = {
     "uefi": ("52:54:00:41:00:11", "4c414200-0000-4000-8000-000000000011", "7"),
     "uefi2023": ("52:54:00:41:00:12", "4c414200-0000-4000-8000-000000000012", "7"),
