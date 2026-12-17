@@ -366,7 +366,7 @@ bash $R/tools/baseline.sh $R/host/baseline-after.txt ~/deployarr-lab/runs/349/ho
 
 ## Not covered
 
-- Booting the second entry. No key was sent, so no run started the loader that names the second options object. The runs do not show that WinPE starts from an entry whose options object is not `{ramdiskoptions}`.
+- Booting the second entry. No key was sent, so no run started the loader that names the second options object. The runs do not show that WinPE starts from an entry whose options object is not `{ramdiskoptions}`. [Second entry of a two-options store in the PXE lab](ramdisk-second-entry.md) boots it.
 - A store with two loaders and no options-object description, and a loader whose `11000001` and `21000001` name different options objects.
 - A loader with no description.
 - Any screen behind a key, such as the `ENTER=OS Selection` screen after a boot error, which #346's error screens offer ([Run 7](other-boot-fonts.md#run-7-missing-sdi) of the other boot fonts page), or the F8 advanced options. No run sent a key.
