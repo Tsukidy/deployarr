@@ -2,9 +2,12 @@
 //!
 //! In M1 it runs `RunCommand` and `RunPowerShell` steps with the process
 //! runner, and a `Restart` into the installed OS asks the agent to restart
-//! Windows. Every other step fails with `ERROR_NOT_SUPPORTED` as an HRESULT,
-//! and so does a `Restart` into WinPE. Each failure writes a log line that
-//! says why.
+//! Windows. Each `RunCommand` and `RunPowerShell` step gets a variable
+//! channel, which [`var::serve`] opens before the step's process starts and
+//! closes when it exits, so the step's processes can run `deployarr-agent var
+//! get` and `var set`. Every other step fails with `ERROR_NOT_SUPPORTED` as
+//! an HRESULT, and so does a `Restart` into WinPE. Each failure writes a log
+//! line that says why.
 //!
 //! A `RunCommand` or `RunPowerShell` step that lists step files runs like any
 //! other. The engine has already written the files to the step's folder,
@@ -19,16 +22,15 @@ use std::path::PathBuf;
 
 use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef};
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::Value;
-use deployarr_core::variable::SettableVarName;
 use deployarr_engine::{
-    ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server, ServerError,
-    ServerRequest, Severity, StepVars,
+    Assignment, ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server,
+    ServerError, ServerRequest, Severity, StepVars,
 };
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
 
 use crate::process::{self, Exit, RunError};
+use crate::var::{self, Address, ChannelError};
 
 #[cfg(test)]
 mod tests;
@@ -94,14 +96,16 @@ impl<C: ContentSource> WindowsExecutor<C> {
                 code: io_code(&error),
             };
         }
-        let result = process::run_powershell(&path, action.args, action.limits, None);
+        let ran = with_channel(vars, |channel| {
+            process::run_powershell(&path, action.args, action.limits, Some(channel))
+        });
         if let Err(error) = std::fs::remove_file(&path) {
             vars.log(
                 Severity::Warning,
                 format!("cannot delete the file of the script `{script}`: {error}"),
             );
         }
-        finish(result, action.exit, vars)
+        outcome(ran, action.exit, vars)
     }
 }
 
@@ -111,10 +115,7 @@ impl<C: ContentSource> WindowsExecutor<C> {
 pub struct NoServer;
 
 impl Server for NoServer {
-    fn call(
-        &mut self,
-        _request: &ServerRequest,
-    ) -> Result<Vec<(SettableVarName, Value)>, ServerError> {
+    fn call(&mut self, _request: &ServerRequest) -> Result<Vec<Assignment>, ServerError> {
         Err(ServerError::Failed {
             code: NOT_SUPPORTED,
         })
@@ -161,8 +162,10 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 limits,
                 files: _,
             } => {
-                let result = process::run_command(&command, working_dir.as_deref(), limits, None);
-                finish(result, exit, vars)
+                let ran = with_channel(vars, |channel| {
+                    process::run_command(&command, working_dir.as_deref(), limits, Some(channel))
+                });
+                outcome(ran, exit, vars)
             }
             ExecAction::RunPowerShell {
                 script,
@@ -206,6 +209,67 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                 }
             }
         }
+    }
+}
+
+/// What [`with_channel`] gives back.
+struct Ran {
+    /// The channel's error, if it did not open or stopped answering.
+    channel: Result<(), ChannelError>,
+    /// How the step's process ended. `None` when the channel did not open,
+    /// so the process did not start.
+    ended: Option<Result<Exit, RunError>>,
+}
+
+/// Opens a variable channel to `vars`, runs `run` with its address, and
+/// closes the channel when `run` returns.
+///
+/// [`var::serve`] drops the step's result when the channel fails while the
+/// step runs, so `run`'s result is kept here instead.
+fn with_channel(
+    vars: &mut StepVars<'_>,
+    run: impl FnOnce(&Address) -> Result<Exit, RunError> + Send,
+) -> Ran {
+    let mut ended = None;
+    let channel = var::serve(vars, |address| ended = Some(run(address)));
+    Ran { channel, ended }
+}
+
+/// The outcome of a step that ran with a variable channel.
+///
+/// A step whose channel did not open fails with the channel's code. When the
+/// channel stops answering while the step runs, the step's process still
+/// decides the outcome, and a warning says that the channel failed.
+fn outcome(ran: Ran, exit: &ExitCodes, vars: &mut StepVars<'_>) -> ExecOutcome {
+    match ran {
+        Ran {
+            channel: Ok(()),
+            ended: Some(result),
+        } => finish(result, exit, vars),
+        Ran {
+            channel: Err(error),
+            ended: Some(result),
+        } => {
+            vars.log(
+                Severity::Warning,
+                format!("{error}. A `var get` or `var set` of the step may have failed."),
+            );
+            finish(result, exit, vars)
+        }
+        Ran {
+            channel: Err(error),
+            ended: None,
+        } => {
+            vars.log(
+                Severity::Error,
+                format!("{error}. The step's process did not start."),
+            );
+            ExecOutcome::Failed { code: error.code() }
+        }
+        Ran {
+            channel: Ok(()),
+            ended: None,
+        } => unreachable!("`var::serve` runs the step whenever the channel opens"),
     }
 }
 

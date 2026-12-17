@@ -10,16 +10,19 @@ use deployarr_core::store::Vars;
 use deployarr_core::variable::VarName;
 use deployarr_engine::fake::{FakeProbe, FakeServer, FakeStorage};
 use deployarr_engine::{
-    DeploymentId, Event, RunState, Server, ServerError, ServerRequest, Severity, StepFailure,
-    StepFolders, StepOutcome, StepResult, Stop, run,
+    DeploymentId, Event, ExecAction, ExecOutcome, Executor, RunState, Server, ServerError,
+    ServerRequest, Severity, StepFailure, StepFolders, StepOutcome, StepResult, StepVars, Stop,
+    run,
 };
 use serde_json::Value as Json;
 use uuid::Uuid;
-use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, ERROR_FILE_NOT_FOUND};
 
-use super::{NOT_SUPPORTED, NoSecrets, NoServer, WIN_PE_RESTART, WindowsExecutor};
+use super::{NOT_SUPPORTED, NoSecrets, NoServer, Ran, WIN_PE_RESTART, WindowsExecutor, outcome};
 use crate::content::ContentFolder;
-use crate::testing::{TestDir, id, powershell, restart, sequence, set_variable};
+use crate::process::Exit;
+use crate::testing::{TestDir, command, id, powershell, restart, sequence, set_variable};
+use crate::var::{ChannelError, Stage};
 
 /// The code of a step whose `ContentRef` names no file in the content folder.
 const NOT_FOUND: i32 = ERROR_FILE_NOT_FOUND.to_hresult().0;
@@ -34,6 +37,17 @@ fn folder() -> TestDir {
 /// Runs the steps with the content in `dir`'s `content` folder, and returns
 /// how the run stopped, its final state, and its events.
 fn run_steps(dir: &TestDir, children: Vec<Json>) -> (Stop, RunState, Vec<Event>) {
+    let content = ContentFolder::new(dir.file(ContentFolder::NAME));
+    let mut executor = WindowsExecutor::new(content, dir.file("scripts"));
+    run_with(dir, children, &mut executor)
+}
+
+/// Runs the steps with `executor`, as [`run_steps`] does.
+fn run_with(
+    dir: &TestDir,
+    children: Vec<Json>,
+    executor: &mut impl Executor,
+) -> (Stop, RunState, Vec<Event>) {
     let sequence = AuthoredSequence::from_json(&sequence(children)).expect("the sequence parses");
     let program = plan(
         &sequence,
@@ -44,12 +58,11 @@ fn run_steps(dir: &TestDir, children: Vec<Json>) -> (Stop, RunState, Vec<Event>)
     .expect("the sequence plans");
     let mut state = RunState::new(DeploymentId(Uuid::nil()), program, Vars::new());
     let content = ContentFolder::new(dir.file(ContentFolder::NAME));
-    let mut executor = WindowsExecutor::new(content.clone(), dir.file("scripts"));
     let mut secrets = NoSecrets;
     let mut events = Vec::new();
     let stop = run(
         &mut state,
-        &mut executor,
+        executor,
         &mut FakeServer::new(),
         &mut StepFolders::new(dir.file("scripts"), &content, &mut secrets),
         &FakeProbe::new(),
@@ -61,17 +74,51 @@ fn run_steps(dir: &TestDir, children: Vec<Json>) -> (Stop, RunState, Vec<Event>)
 
 /// The error lines that the run logged.
 fn errors(events: &[Event]) -> Vec<&str> {
+    lines(events, Severity::Error)
+}
+
+/// The lines of `severity` that the run logged.
+fn lines(events: &[Event], severity: Severity) -> Vec<&str> {
     events
         .iter()
         .filter_map(|event| match event {
             Event::Log {
-                severity: Severity::Error,
+                severity: logged,
                 text,
                 ..
-            } => Some(text.as_str()),
+            } if *logged == severity => Some(text.as_str()),
             _ => None,
         })
         .collect()
+}
+
+/// An executor that gives [`outcome`] a channel error that the test makes,
+/// in place of a channel and a process. A real channel's open cannot be
+/// made to fail, because its pipe name is new for each step.
+struct Channel(Option<Ran>);
+
+impl Executor for Channel {
+    fn execute(
+        &mut self,
+        _node: NodeId,
+        action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        let ExecAction::RunCommand { exit, .. } = action else {
+            panic!("these tests run only `RunCommand` steps");
+        };
+        outcome(self.0.take().expect("one step runs"), exit, vars)
+    }
+}
+
+/// Runs one `RunCommand` step, node 2, with the [`Channel`] executor.
+fn run_ran(ran: Ran) -> (Stop, RunState, Vec<Event>) {
+    let dir = folder();
+    run_with(
+        &dir,
+        vec![command(2, "unused.exe")],
+        &mut Channel(Some(ran)),
+    )
 }
 
 #[test]
@@ -300,5 +347,58 @@ fn no_server_fails_every_server_call_with_not_supported() {
         Err(ServerError::Failed {
             code: NOT_SUPPORTED
         })
+    );
+}
+
+#[test]
+fn a_step_whose_channel_does_not_open_fails_with_the_channels_code() {
+    let (stop, state, events) = run_ran(Ran {
+        channel: Err(ChannelError {
+            stage: Stage::Open,
+            error: E_ACCESSDENIED.into(),
+        }),
+        ended: None,
+    });
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Failed(StepFailure::Code(E_ACCESSDENIED.0)),
+        })
+    );
+    let errors = errors(&events);
+    assert!(
+        errors.iter().any(|text| {
+            text.starts_with("could not open the step's variable channel")
+                && text.ends_with("The step's process did not start.")
+        }),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_channel_that_fails_while_the_step_runs_leaves_the_outcome_to_the_exit_code() {
+    let (stop, state, events) = run_ran(Ran {
+        channel: Err(ChannelError {
+            stage: Stage::Serve,
+            error: E_FAIL.into(),
+        }),
+        ended: Some(Ok(Exit::Code(0))),
+    });
+    assert_eq!(stop, Stop::Finished, "{events:#?}");
+    assert_eq!(
+        state.last,
+        Some(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Succeeded,
+        })
+    );
+    let warnings = lines(&events, Severity::Warning);
+    assert!(
+        warnings
+            .iter()
+            .any(|text| text.starts_with("could not serve the step's variable channel")),
+        "{warnings:?}"
     );
 }

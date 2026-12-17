@@ -8,11 +8,11 @@
 //! variable. [`run_cli`] is the client that the two commands run.
 //!
 //! Each connection carries one request and one response. A request is a
-//! byte, `GET` or `SET`, then the name, then for `SET` the value. A
-//! response is a byte, `ANSWERED` or `REFUSED`, then the value that
-//! `var get` asked for, empty text for `var set`, or the reason for a
-//! refusal. Each text is a little-endian `u32` byte count and then that many
-//! bytes of UTF-8.
+//! byte, `GET` or `SET`, then for `SET` a byte, `PLAIN` or `SECRET`, then
+//! the name, then for `SET` the value. A response is a byte, `ANSWERED` or
+//! `REFUSED`, then the value that `var get` asked for, empty text for
+//! `var set`, or the reason for a refusal. Each text is a little-endian
+//! `u32` byte count and then that many bytes of UTF-8.
 //!
 //! `docs/architecture/agent.md#agent` and
 //! `docs/architecture/task-sequence-engine.md#variables` hold the rules.
@@ -20,7 +20,7 @@
 //! No error or message holds a variable's value, because a value can be a
 //! secret.
 
-use std::ffi::OsString;
+use std::ffi::{OsString, c_void};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -34,8 +34,15 @@ use deployarr_core::store::{ReadOnlyError, Sensitivity, Value};
 use deployarr_core::variable::VarName;
 use deployarr_engine::StepVars;
 use windows::Win32::Foundation::{
-    E_FAIL, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
-    WAIT_EVENT, WAIT_OBJECT_0,
+    E_FAIL, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL,
+    LocalFree, WAIT_EVENT, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -46,8 +53,13 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
-use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+#[cfg(test)]
+mod tests;
 
 /// The environment variable that gives a step's processes the address of
 /// the step's channel.
@@ -64,11 +76,16 @@ const SET: u8 = 2;
 const ANSWERED: u8 = 0;
 /// The agent refused the request, and the text says why.
 const REFUSED: u8 = 1;
+/// A `SET` request that keeps the variable's sensitivity.
+const PLAIN: u8 = 0;
+/// A `SET` request that marks the variable secret.
+const SECRET: u8 = 1;
 
 /// The longest text a request can hold, in bytes. A command line holds at
-/// most 32,767 UTF-16 units, so no `var set` comes near it. The limit keeps
-/// a process that is not the client from making the agent hold an endless
-/// request.
+/// most 32,767 UTF-16 units, so no `var set` with the value as an argument
+/// comes near it. `var set <name> -` refuses longer standard input before it
+/// sends a request. The limit keeps a process that is not the client from
+/// making the agent hold an endless request.
 const MAX_REQUEST_TEXT: usize = 1 << 20;
 
 /// The pipe's buffer size in each direction, and the most the server reads
@@ -79,8 +96,15 @@ const BUFFER: usize = 64 * 1024;
 /// milliseconds.
 const BUSY_WAIT_MS: u32 = 1000;
 
+/// The SID of LocalSystem, the account that the agent's service runs as.
+const LOCAL_SYSTEM: &str = "S-1-5-18";
+
 const USAGE: &str =
-    "usage: deployarr-agent var get <name>\n       deployarr-agent var set <name> <value>";
+    "usage: deployarr-agent var get <name>\n       deployarr-agent var set [--secret] <name> <value>
+       deployarr-agent var set [--secret] <name> -
+
+With `-`, `var set` reads the value from standard input and removes one line
+ending at its end. `--secret` marks the variable secret.";
 
 /// The address of an open channel: the name of its pipe.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -227,8 +251,14 @@ enum Halt {
 
 /// A request, as the client sent it.
 enum Request {
-    Get { name: Vec<u8> },
-    Set { name: Vec<u8>, value: Vec<u8> },
+    Get {
+        name: Vec<u8>,
+    },
+    Set {
+        sensitivity: Sensitivity,
+        name: Vec<u8>,
+        value: Vec<u8>,
+    },
 }
 
 impl<'a> Server<'a> {
@@ -239,12 +269,21 @@ impl<'a> Server<'a> {
         };
         let name = HSTRING::from(address.as_str());
         let buffer = u32::try_from(BUFFER).expect("the buffer size fits in a u32");
-        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        let descriptor = pipe_security().map_err(fail)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
+                .expect("the structure's size fits in a u32"),
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        // SAFETY: `name` is a NUL-terminated string, and `attributes` and the
+        // descriptor it points to outlive the call.
         //
         // The first instance flag makes the call fail if any process already
         // made a pipe with this name, and one instance means that no other
         // process can add one. So every client that opens the name reaches
-        // this server.
+        // this server. The descriptor lets only the agent's account and
+        // LocalSystem open it, so no other account can hold that instance.
         let pipe = unsafe {
             CreateNamedPipeW(
                 PCWSTR(name.as_ptr()),
@@ -254,7 +293,7 @@ impl<'a> Server<'a> {
                 buffer,
                 buffer,
                 0,
-                None,
+                Some(&raw const attributes),
             )
         };
         if pipe.is_invalid() {
@@ -341,10 +380,18 @@ impl<'a> Server<'a> {
             GET => Request::Get {
                 name: self.read_text()?,
             },
-            SET => Request::Set {
-                name: self.read_text()?,
-                value: self.read_text()?,
-            },
+            SET => {
+                let sensitivity = match self.read_exact(1)?[0] {
+                    PLAIN => Sensitivity::Plain,
+                    SECRET => Sensitivity::Secret,
+                    _ => return Ok(None),
+                };
+                Request::Set {
+                    sensitivity,
+                    name: self.read_text()?,
+                    value: self.read_text()?,
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(request))
@@ -464,6 +511,98 @@ fn handle(owned: &OwnedHandle) -> HANDLE {
     HANDLE(owned.as_raw_handle())
 }
 
+/// Memory that Windows allocated with `LocalAlloc`. Dropping it frees it.
+struct LocalMemory(*mut c_void);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        // SAFETY: Windows allocated the memory with `LocalAlloc`, and nothing
+        // else frees it. `LocalFree` returns the handle only when it fails,
+        // and then there is nothing to do.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+    }
+}
+
+/// The pipe's security descriptor, in SDDL, for the agent's account `user`.
+///
+/// The DACL is protected, so it inherits nothing, and it allows full access
+/// only to `user` and LocalSystem. Everyone, the anonymous logon, and every
+/// other account get no access, where the default descriptor of
+/// `CreateNamedPipeW` gives Everyone and the anonymous logon read access.
+fn pipe_sddl(user: &str) -> String {
+    if user == LOCAL_SYSTEM {
+        format!("D:P(A;;GA;;;{LOCAL_SYSTEM})")
+    } else {
+        format!("D:P(A;;GA;;;{user})(A;;GA;;;{LOCAL_SYSTEM})")
+    }
+}
+
+/// The pipe's security descriptor, which [`pipe_sddl`] describes.
+fn pipe_security() -> windows::core::Result<LocalMemory> {
+    let sddl = HSTRING::from(pipe_sddl(&process_user_sid()?));
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `sddl` is a NUL-terminated string that outlives the call, and
+    // `descriptor` is a valid place for the result.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            None,
+        )
+    }?;
+    Ok(LocalMemory(descriptor.0))
+}
+
+/// The user SID of the agent process's token, as text. A step's processes
+/// run under the same token, so they have the same user SID.
+fn process_user_sid() -> windows::core::Result<String> {
+    let mut token = HANDLE::default();
+    // SAFETY: the process handle is the pseudo handle of this process, and
+    // `token` is a valid place for the opened token.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }?;
+    // SAFETY: `OpenProcessToken` succeeded, so the handle is open, and
+    // nothing else owns it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let mut size = 0_u32;
+    // SAFETY: the token is open with `TOKEN_QUERY`. With no buffer, the call
+    // fails and gives the size it needs in `size`.
+    let _ = unsafe { GetTokenInformation(handle(&token), TokenUser, None, 0, &raw mut size) };
+    // `u64` items keep the `TOKEN_USER` at the start aligned.
+    let mut buffer = vec![0_u64; (size as usize).div_ceil(size_of::<u64>())];
+    // SAFETY: the token is open with `TOKEN_QUERY`, and `buffer` holds at
+    // least `size` bytes.
+    unsafe {
+        GetTokenInformation(
+            handle(&token),
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size,
+            &raw mut size,
+        )
+    }?;
+    // SAFETY: the call succeeded, so the buffer starts with a `TOKEN_USER`,
+    // and its SID lies in the buffer, which outlives this use.
+    let user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read() };
+    // SAFETY: the SID is valid and lies in `buffer`, which is still alive.
+    unsafe { sid_text(user.User.Sid) }
+}
+
+/// The text form of `sid`, such as `S-1-5-18`.
+///
+/// # Safety
+///
+/// `sid` points to a valid SID.
+unsafe fn sid_text(sid: PSID) -> windows::core::Result<String> {
+    let mut text = PWSTR::null();
+    // SAFETY: the caller passes a valid SID, and `text` is a valid place for
+    // the result.
+    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }?;
+    let _free = LocalMemory(text.0.cast());
+    // SAFETY: the call succeeded, so `text` is a NUL-terminated string.
+    unsafe { text.to_string() }.map_err(|_| E_FAIL.into())
+}
+
 /// Does what `request` asks. The text is the value that `var get` asked for,
 /// or the reason for a refusal. Neither reason holds a value.
 fn respond(request: Request, vars: &mut StepVars<'_>) -> Result<String, String> {
@@ -478,11 +617,17 @@ fn respond(request: Request, vars: &mut StepVars<'_>) -> Result<String, String> 
                 )),
             }
         }
-        Request::Set { name, value } => {
+        Request::Set {
+            sensitivity,
+            name,
+            value,
+        } => {
             let name = parse_name(name)?;
             let value =
                 String::from_utf8(value).map_err(|_| "the value is not valid UTF-8".to_owned())?;
-            vars.set(name, value, Sensitivity::Plain)
+            // The store keeps a secret variable secret, whatever the request
+            // says.
+            vars.set(name, value, sensitivity)
                 .map_err(|error: ReadOnlyError| error.to_string())?;
             Ok(String::new())
         }
@@ -530,6 +675,10 @@ pub enum ClientError {
     Closed,
     /// The request is too long for the channel.
     TooLong,
+    /// `var set <name> -` could not read its standard input.
+    Stdin(io::Error),
+    /// `var set <name> -` read standard input that is not valid UTF-8.
+    StdinNotUtf8,
     /// The channel failed, or the agent closed it before it answered.
     Io(io::Error),
     /// The agent sent a response that the client cannot read.
@@ -551,6 +700,8 @@ impl fmt::Display for ClientError {
                 "the variable channel that `{ADDRESS_VAR}` names is closed. A step's channel closes when the step ends"
             ),
             Self::TooLong => f.write_str("the request is too long for the variable channel"),
+            Self::Stdin(error) => write!(f, "could not read standard input: {error}"),
+            Self::StdinNotUtf8 => f.write_str("standard input is not valid UTF-8"),
             Self::Io(error) => write!(f, "the variable channel failed: {error}"),
             Self::BadResponse => f.write_str("the agent sent a response that is not valid"),
             Self::Refused(reason) => f.write_str(reason),
@@ -576,12 +727,20 @@ pub fn get(name: &str) -> Result<String, ClientError> {
 /// Sets the variable `name` to `value` through the channel that
 /// [`ADDRESS_VAR`] names. The value records the step as its source.
 ///
+/// [`Sensitivity::Secret`] marks the variable secret. With
+/// [`Sensitivity::Plain`], the variable keeps the sensitivity it has, so a
+/// secret variable stays secret.
+///
 /// # Errors
 ///
 /// A [`ClientError`] when the channel cannot be reached, or when the agent
 /// refuses, such as for a name that starts with `_`.
-pub fn set(name: &str, value: &str) -> Result<(), ClientError> {
-    let mut request = vec![SET];
+pub fn set(name: &str, value: &str, sensitivity: Sensitivity) -> Result<(), ClientError> {
+    let sensitivity = match sensitivity {
+        Sensitivity::Plain => PLAIN,
+        Sensitivity::Secret => SECRET,
+    };
+    let mut request = vec![SET, sensitivity];
     push_text(&mut request, name).ok_or(ClientError::TooLong)?;
     push_text(&mut request, value).ok_or(ClientError::TooLong)?;
     call(&request).map(drop)
@@ -652,9 +811,11 @@ fn connect() -> Result<File, ClientError> {
 
 /// Runs `deployarr-agent var`, with `args` as the words after `var`.
 ///
-/// `var get <name>` prints the value and a line break. `var set <name>
-/// <value>` prints nothing. Each exits with code 0 when it works. When it
-/// fails, it prints the reason to standard error and exits with code 1.
+/// `var get <name>` prints the value and a line break. `var set [--secret]
+/// <name> <value>` and `var set [--secret] <name> -` print nothing. Each
+/// exits with code 0 when it works. When it fails, it prints the reason to
+/// standard error and exits with code 1. A form that it does not know prints
+/// the usage text and exits with code 1.
 pub fn run_cli(args: &[OsString]) -> ExitCode {
     let Some(args) = args
         .iter()
@@ -671,7 +832,22 @@ pub fn run_cli(args: &[OsString]) -> ExitCode {
                 .and_then(|()| out.flush())
                 .map_err(ClientError::Io)
         }),
-        ["set", name, value] => set(name, value),
+        ["set", words @ ..] => match parse_set(words) {
+            Some(SetArgs {
+                sensitivity,
+                name,
+                value: "-",
+            }) => read_value(io::stdin().lock()).and_then(|value| set(name, &value, sensitivity)),
+            Some(SetArgs {
+                sensitivity,
+                name,
+                value,
+            }) => set(name, value, sensitivity),
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;
@@ -684,4 +860,57 @@ pub fn run_cli(args: &[OsString]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The words after `var set`, as [`parse_set`] reads them.
+struct SetArgs<'a> {
+    sensitivity: Sensitivity,
+    name: &'a str,
+    /// The value, or `-` for standard input.
+    value: &'a str,
+}
+
+/// Reads the words after `var set`: `[--secret] <name> <value>`, where the
+/// value can be `-`. `None` for any other form.
+///
+/// Before the name, a word that starts with `--` is a flag, and `--secret`
+/// is the only one. A value of `--secret` is the flag after the name, so it
+/// is refused too.
+fn parse_set<'a>(words: &[&'a str]) -> Option<SetArgs<'a>> {
+    let (sensitivity, words) = match words {
+        ["--secret", rest @ ..] => (Sensitivity::Secret, rest),
+        _ => (Sensitivity::Plain, words),
+    };
+    match *words {
+        [name, value] if !name.starts_with("--") && value != "--secret" => Some(SetArgs {
+            sensitivity,
+            name,
+            value,
+        }),
+        _ => None,
+    }
+}
+
+/// Reads a value for `var set <name> -` from `input`, to its end, and
+/// removes one line ending, `\r\n` or `\n`, at the end.
+///
+/// No error holds a byte of the input.
+fn read_value(input: impl Read) -> Result<String, ClientError> {
+    // Room for the longest value and a line ending, and one byte more, which
+    // tells a value that is too long.
+    let limit = MAX_REQUEST_TEXT + 3;
+    let mut value = Vec::new();
+    input
+        .take(limit as u64)
+        .read_to_end(&mut value)
+        .map_err(ClientError::Stdin)?;
+    if value.ends_with(b"\r\n") {
+        value.truncate(value.len() - 2);
+    } else if value.ends_with(b"\n") {
+        value.truncate(value.len() - 1);
+    }
+    if value.len() > MAX_REQUEST_TEXT {
+        return Err(ClientError::TooLong);
+    }
+    String::from_utf8(value).map_err(|_| ClientError::StdinNotUtf8)
 }

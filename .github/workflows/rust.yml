@@ -65,6 +65,11 @@ jobs:
       - name: Build deployarr-agent in release mode
         if: matrix.agent
         run: cargo build --release -p deployarr-agent
+      # The manifest declares Windows 10 in supportedOS, so Windows reports its
+      # real version to the agent. See docs/architecture/agent.md.
+      - name: Check that the agent embeds its Windows 10 manifest
+        if: matrix.agent
+        run: cargo xtask agent-manifest target/release/deployarr-agent.exe
       # The check reads base WinPE's list and the full-OS lists of Windows 10
       # build 10240 and Windows Server 2016 build 14393 from docs/research/.
       - name: Check the agent's imports against base WinPE and the oldest full OS releases
