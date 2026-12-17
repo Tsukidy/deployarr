@@ -40,6 +40,7 @@ use windows::core::HSTRING;
 
 use crate::content::ContentFolder;
 use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
+use crate::folder::{self, FolderError};
 use crate::probe::WindowsProbe;
 use crate::reboot::Reboot;
 
@@ -53,8 +54,13 @@ pub const LOG_FILE: &str = "deployarr-agent.log";
 const LOG_COMPONENT: &str = "deployarr-agent";
 
 /// Where a deployment's files live.
+///
+/// The agent protects `root` and `log` with [`folder::ensure`] before it
+/// reads or writes anything in them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
+    /// The folder that holds `state` and `scripts`.
+    pub root: PathBuf,
     /// The folder of the state file and the journal.
     pub state: PathBuf,
     /// The folder that each `RunPowerShell` step's script is written to.
@@ -64,8 +70,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// The fixed paths on the running Windows: `<system drive>\Deployarr\state`,
-    /// `<system drive>\Deployarr\scripts`, and `<Windows folder>\Temp\Deployarr`,
+    /// The fixed paths on the running Windows: `<system drive>\Deployarr`,
+    /// with `state` and `scripts` in it, and `<Windows folder>\Temp\Deployarr`,
     /// such as `C:\Deployarr\state` and `C:\Windows\Temp\Deployarr`.
     ///
     /// # Errors
@@ -82,10 +88,11 @@ impl Paths {
                 )
             })
             .collect();
-        let deployarr = drive.join("Deployarr");
+        let root = drive.join("Deployarr");
         Ok(Self {
-            state: deployarr.join("state"),
-            scripts: deployarr.join("scripts"),
+            state: root.join("state"),
+            scripts: root.join("scripts"),
+            root,
             log: windows.join("Temp").join("Deployarr"),
         })
     }
@@ -93,9 +100,11 @@ impl Paths {
     /// The paths in `dir`, for tests.
     #[cfg(test)]
     pub(crate) fn in_folder(dir: &Path) -> Self {
+        let root = dir.join("Deployarr");
         Self {
-            state: dir.join("state"),
-            scripts: dir.join("scripts"),
+            state: root.join("state"),
+            scripts: root.join("scripts"),
+            root,
             log: dir.join("log"),
         }
     }
@@ -126,6 +135,9 @@ pub enum CreateError {
     Read(io::Error),
     Parse(ParseError),
     Plan(PlanErrors),
+    /// The Deployarr folder or the log folder could not be created, or the
+    /// agent refuses it.
+    Protect(FolderError),
     /// The state folder already holds a state file.
     Exists(PathBuf),
     /// The random bytes of the deployment ID could not be made.
@@ -141,6 +153,7 @@ impl fmt::Display for CreateError {
             Self::Read(error) => write!(f, "cannot read the sequence file: {error}"),
             Self::Parse(error) => write!(f, "the sequence file does not parse: {error}"),
             Self::Plan(errors) => write!(f, "the sequence does not plan: {errors}"),
+            Self::Protect(error) => write!(f, "{error}"),
             Self::Exists(path) => write!(
                 f,
                 "{} already holds a deployment, so the agent does not create another",
@@ -159,13 +172,17 @@ impl std::error::Error for CreateError {}
 /// plans it with no expansions and no images, makes a new deployment ID, and
 /// saves the run's first state in `paths.state`.
 ///
+/// Before it looks for a state file, it creates or checks `paths.root` and
+/// `paths.log` with [`folder::ensure`].
+///
 /// The run starts with no variables. With no server in M1, this is where the
 /// deployment ID comes from, and the state file keeps it.
 ///
 /// # Errors
 ///
 /// A [`CreateError`]. It fails before it writes anything when the state
-/// folder already holds a state file.
+/// folder already holds a state file, and before it reads or writes anything
+/// in a folder that [`folder::ensure`] refuses.
 pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateError> {
     let text = fs::read_to_string(sequence).map_err(CreateError::Read)?;
     let sequence = AuthoredSequence::from_json(&text).map_err(CreateError::Parse)?;
@@ -176,6 +193,8 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
         &ReadinessDefaults::default(),
     )
     .map_err(CreateError::Plan)?;
+    folder::ensure(&paths.root).map_err(CreateError::Protect)?;
+    folder::ensure(&paths.log).map_err(CreateError::Protect)?;
     let state_file = paths.state.join(FileStorage::STATE);
     if state_file.exists() {
         return Err(CreateError::Exists(state_file));
@@ -215,6 +234,9 @@ fn new_deployment_id() -> windows::core::Result<DeploymentId> {
 /// the end.
 #[derive(Debug)]
 pub enum RunError {
+    /// The Deployarr folder or the log folder could not be created, or the
+    /// agent refuses it.
+    Protect(FolderError),
     /// The state folder holds no state file.
     NoDeployment(PathBuf),
     Load(LoadError),
@@ -243,6 +265,7 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Protect(error) => write!(f, "{error}"),
             Self::NoDeployment(path) => write!(
                 f,
                 "{} holds no deployment. The install command creates one.",
@@ -301,6 +324,11 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// Runs the deployment whose state is in `paths.state` with the engine, the
 /// Windows probe, and the process runner, from where its state file says.
 ///
+/// It creates or checks `paths.log` with [`folder::ensure`] before it opens
+/// the log, and `paths.root` before it loads the state, so a folder that the
+/// check refuses fails the run with [`RunError::Protect`] before the agent
+/// reads or writes anything in it. A refusal of `paths.root` goes to the log.
+///
 /// It takes the deployment's named mutex first, so a second agent for the
 /// same deployment stops with [`RunError::AlreadyRunning`]. Then it refuses
 /// to resume while `reboot`'s marker exists, with
@@ -320,7 +348,7 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// without a restart: the deployment failed, a save failed, or the marker or
 /// the restart failed.
 pub fn run(content: &Path, paths: &Paths, reboot: &mut dyn Reboot) -> Result<Ended, RunError> {
-    fs::create_dir_all(&paths.log).map_err(RunError::Log)?;
+    folder::ensure(&paths.log).map_err(RunError::Protect)?;
     let file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -353,6 +381,7 @@ fn run_with_log(
     reboot: &mut dyn Reboot,
     log: &mut Log,
 ) -> Result<Ended, RunError> {
+    folder::ensure(&paths.root).map_err(RunError::Protect)?;
     let mut storage = FileStorage::new(&paths.state);
     let state_file = || RunError::NoDeployment(paths.state.join(FileStorage::STATE));
     let deployment = load(&mut storage)
