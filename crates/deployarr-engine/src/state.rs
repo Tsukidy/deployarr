@@ -11,6 +11,7 @@ use deployarr_core::variable::VarName;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::run::Failure;
 use crate::server::ServerError;
 
 /// A deployment's stable ID.
@@ -50,8 +51,13 @@ pub struct RunState {
     pub last: Option<StepResult>,
     /// An action's own progress across its reruns. The engine keeps it across
     /// a `Reboot { rerun: true }` and clears it when it records a step's final
-    /// result.
+    /// result or skips a step.
     pub progress: Option<StepProgress>,
+    /// The failure that ended the deployment. The engine sets it in the same
+    /// save that leaves `pc` at the group or step that failed. A run from a
+    /// state that holds it returns [`crate::Stop::Failed`] with it at once,
+    /// and runs nothing.
+    pub failed: Option<Failure>,
 }
 
 impl RunState {
@@ -65,6 +71,7 @@ impl RunState {
             in_flight: None,
             last: None,
             progress: None,
+            failed: None,
         }
     }
 
