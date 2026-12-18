@@ -14,17 +14,21 @@
 
 `deployarr-server --config <file> serve` starts the server. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none.
 
-The config file is TOML with three keys, and each one is required:
+The config file is TOML. The first three keys are required, and `admin_allow_remote` and `ui_dir` are optional:
 
 ```toml
 data_dir = "data"
 listen = ["0.0.0.0:8443"]
 certificate_names = ["deploy.example.lan", "192.0.2.10"]
+admin_allow_remote = false
+ui_dir = "ui"
 ```
 
 - `data_dir` is the data folder. A relative path is relative to the config file's folder, because a Windows service starts in `System32`.
 - `listen` lists each address and port that the HTTPS listener binds. It names at least one.
 - `certificate_names` lists the DNS names and IP addresses that agents and browsers use to reach the server. It may be empty.
+- `admin_allow_remote` lets the admin API and the web UI answer a client at any address. It is `false` when the file leaves it out, so they answer only `127.0.0.1` and `::1`, and each start with it on logs a warning ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)).
+- `ui_dir` is the folder of the web UI's files, which `cargo xtask ui` writes. A relative path is relative to the config file's folder. When the file leaves it out, it is the folder `ui` beside the server's executable (design decision). A start whose folder holds no `index.html` logs a warning and still serves. See [Build and serve](web-ui.md#build-and-serve).
 - An unknown key, or a name that is neither a DNS name nor an IP address, stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, and `pki/`, the certificates. Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
