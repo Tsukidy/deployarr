@@ -17,7 +17,7 @@ use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::folder::{FolderError, StepFolders};
 use crate::save::{JournalEntry, SaveError, append, save};
 use crate::server::{Server, ServerRequest};
-use crate::state::{InFlight, RunState, StepFailure, StepOutcome, StepResult};
+use crate::state::{InFlight, RunState, Started, StepFailure, StepOutcome, StepResult};
 use crate::storage::Storage;
 
 /// Why the run stopped.
@@ -139,6 +139,11 @@ pub fn run(
 /// Either way, the engine first deletes the folder that the interrupted step
 /// left behind.
 ///
+/// It evaluates a step's condition only before the step's first run. A step
+/// that has started, as [`RunState::started`] records, runs again after a
+/// `Reboot { rerun: true }` or a crash without its condition being
+/// evaluated.
+///
 /// After [`Stop::SaveFailed`], the state in memory can be ahead of the state
 /// file. The caller stops, and the next start loads the state file.
 ///
@@ -210,6 +215,10 @@ pub fn advance(
             // cannot borrow the program in it.
             let action = &action.clone();
             let interrupted = state.in_flight.take().is_some();
+            // A step that has started runs again after a reboot or a crash
+            // without its condition being evaluated, so it reaches its final
+            // result. An interrupted step has started too.
+            let rerun = interrupted || state.started.is_some();
             let leftover = if interrupted {
                 folders.remove(node)
             } else {
@@ -220,7 +229,12 @@ pub fn advance(
             } else if interrupted && !reruns(action) {
                 Err(StepFailure::Interrupted)
             } else {
-                match holds(condition.as_ref(), &state.vars, author, probe) {
+                let runs = if rerun {
+                    Ok(true)
+                } else {
+                    holds(condition.as_ref(), &state.vars, author, probe)
+                };
+                match runs {
                     Ok(true) => match start(
                         (node, author),
                         action,
@@ -242,6 +256,7 @@ pub fn advance(
                         }
                         Ok(Prepared::Exec(exec)) => {
                             state.in_flight = Some(InFlight { node });
+                            state.started = Some(Started { node });
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
@@ -262,6 +277,7 @@ pub fn advance(
                             max_runtime_secs,
                         }) => {
                             state.in_flight = Some(InFlight { node });
+                            state.started = Some(Started { node });
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
@@ -286,8 +302,8 @@ pub fn advance(
                     },
                     Ok(false) => {
                         log_skipped(sink, &state.vars, node, "Step");
-                        // A step that a reboot or a crash left with progress
-                        // has no result to record, but its progress must not
+                        // Only a step that has not started gets here. It has
+                        // no result to record, and stale progress must not
                         // reach the next step.
                         state.progress = None;
                         state.pc = next;
@@ -326,6 +342,7 @@ pub fn advance(
             };
             state.last = Some(result.clone());
             state.progress = None;
+            state.started = None;
             recorded = Some(result);
             match failure {
                 None => {
