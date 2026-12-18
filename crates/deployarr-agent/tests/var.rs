@@ -19,10 +19,10 @@ use deployarr_agent::content::ContentFolder;
 use deployarr_agent::executor::{NoSecrets, WindowsExecutor};
 use deployarr_agent::process::{self, AgentDir};
 use deployarr_agent::var::{self, ADDRESS_VAR, Address};
-use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::action::{Action, ReadinessDefaults};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
-use deployarr_core::sequence::{AuthoredSequence, NodeId};
+use deployarr_core::sequence::{AuthoredSequence, NodeId, Step};
 use deployarr_core::store::{Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::variable::VarName;
 use deployarr_engine::fake::{FakeContent, FakeProbe, FakeSecrets, FakeServer, FakeStorage};
@@ -140,6 +140,12 @@ fn start(command: &str, vars: Vars) -> RunState {
 
 /// A run of `children`, the steps under the root.
 fn start_steps(children: Vec<Json>, vars: Vars) -> RunState {
+    start_expanded(children, &Expansions::new(), vars)
+}
+
+/// A run of `children`, the steps under the root, with the add-on steps
+/// among them replaced by `expansions`.
+fn start_expanded(children: Vec<Json>, expansions: &Expansions, vars: Vars) -> RunState {
     let document = json!({
         "schema_version": 1,
         "id": "TEST",
@@ -151,7 +157,7 @@ fn start_steps(children: Vec<Json>, vars: Vars) -> RunState {
     let sequence = AuthoredSequence::from_json(&document.to_string()).expect("the document parses");
     let program = plan(
         &sequence,
-        &Expansions::new(),
+        expansions,
         &Images::new(),
         &ReadinessDefaults::default(),
     )
@@ -350,6 +356,72 @@ fn var_get_of_a_name_that_is_not_set_fails() {
     let error = dir.read("error.txt");
     assert!(error.contains("`Missing` is not set"), "{error}");
     assert!(state.vars.get(&name("Missing")).is_none());
+}
+
+/// `var get` from a step of an add-on's expansion refuses a secret that the
+/// host holds and prints no value. The same `var get` from a step that the
+/// admin wrote prints the value.
+#[test]
+fn var_get_refuses_a_host_held_secret_to_a_step_from_an_add_on() {
+    let dir = TestDir::create();
+    let mut vars = Vars::new();
+    vars.set(
+        name("ProductKey"),
+        "host held key",
+        Sensitivity::Secret,
+        SetSource::Prompt,
+    )
+    .expect("not an agent name");
+    let get = |label: &str| {
+        cmd(&[format!(
+            "{} > \"{}\" 2> \"{}\"",
+            agent("var get ProductKey"),
+            dir.file(&format!("{label}-out.txt")),
+            dir.file(&format!("{label}-error.txt"))
+        )])
+    };
+    let add_on = step(
+        3,
+        json!({ "add_on": {
+            "addon": "acme.activation",
+            "kind": "activate",
+            "config_version": 1,
+            "config": {},
+        } }),
+    );
+    let child: Step<Action> = serde_json::from_value(json!({
+        "meta": meta(0x100),
+        "run_in": "either",
+        "action": { "run_command": { "command": get("add-on"), "working_dir": null } },
+    }))
+    .expect("the step parses");
+    let mut state = start_expanded(
+        vec![command_step(2, &get("admin")), add_on],
+        &Expansions::from([(id(3), vec![child])]),
+        vars,
+    );
+
+    let stop = run_step(&mut state, &mut Agent::default());
+
+    // `var get` exits with code 1, which fails the add-on's step.
+    assert!(
+        matches!(
+            &stop,
+            Stop::Failed(Failure {
+                node,
+                cause: FailureCause::Step(StepFailure::Code(1)),
+            }) if *node != id(2)
+        ),
+        "{stop:?}"
+    );
+    assert_eq!(dir.read("admin-out.txt"), "host held key\n");
+    assert_eq!(dir.read("add-on-out.txt"), "");
+    let error = dir.read("add-on-error.txt");
+    assert!(
+        error.contains("`ProductKey` is a secret that the host holds"),
+        "{error}"
+    );
+    assert!(!error.contains("host held key"), "{error}");
 }
 
 #[test]

@@ -7,8 +7,9 @@ use deployarr_core::action::{
     ReadinessChecks, RestartTarget, StepFiles, StepLimits, SuspendRestarts, TpmFailure,
     UnattendTemplateId, UpdateExclusion, UpdateSource, UpdateTimeouts,
 };
+use deployarr_core::program::Author;
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::{ReadOnlyError, Sensitivity, SetSource, Value, Var};
+use deployarr_core::store::{HostSecretError, ReadOnlyError, Sensitivity, SetSource, Value, Var};
 use deployarr_core::variable::VarName;
 
 use crate::event::{Event, EventSink, Severity, emit};
@@ -163,23 +164,25 @@ pub struct StepVars<'a> {
     state: &'a mut RunState,
     storage: &'a mut dyn Storage,
     node: NodeId,
+    author: Author,
     sink: &'a mut dyn EventSink,
     save_failed: Option<SaveError>,
 }
 
 impl<'a> StepVars<'a> {
-    /// A handle for step `node`, whose `in_flight` the engine has set and
-    /// saved in `state`.
+    /// A handle for step `node`, which `author` wrote, and whose
+    /// `in_flight` the engine has set and saved in `state`.
     pub(crate) fn new(
         state: &'a mut RunState,
         storage: &'a mut dyn Storage,
-        node: NodeId,
+        (node, author): (NodeId, Author),
         sink: &'a mut dyn EventSink,
     ) -> Self {
         Self {
             state,
             storage,
             node,
+            author,
             sink,
             save_failed: None,
         }
@@ -191,8 +194,29 @@ impl<'a> StepVars<'a> {
         self.save_failed
     }
 
+    /// The variable `name`, whatever it holds, for the executor's own code.
+    /// A request from the step's process, such as `deployarr-agent var get`,
+    /// reads through [`StepVars::read`] instead.
     pub fn get(&self, name: &VarName) -> Option<&Var> {
         self.state.vars.get(name)
+    }
+
+    /// The variable `name`, as the step's process reads it with
+    /// `deployarr-agent var get`.
+    ///
+    /// # Errors
+    ///
+    /// A [`HostSecretError`] when an add-on wrote the step and the variable
+    /// is a secret that the host holds. The step's log then gets a warning
+    /// that names the variable and holds no part of its value. A step that
+    /// the admin wrote reads every variable.
+    pub fn read(&mut self, name: &VarName) -> Result<Option<&Var>, HostSecretError> {
+        let refused = self.state.vars.read(name, self.author).err();
+        if let Some(error) = refused {
+            self.log(Severity::Warning, format!("`var get` refused: {error}"));
+            return Err(error);
+        }
+        Ok(self.state.vars.get(name))
     }
 
     /// Sets a variable, with this step as its source. A secret variable stays

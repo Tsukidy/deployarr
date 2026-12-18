@@ -80,6 +80,9 @@ pub struct Call {
     /// What the step's save through its handle returned, or `None` when the
     /// script does not save.
     pub save: Option<Result<(), SaveError>>,
+    /// What each read that [`FakeExecutor::get`] gave the step returned, in
+    /// order: the value, or the refusal's message.
+    pub got: Vec<(VarName, Result<Option<Value>, String>)>,
 }
 
 /// An [`Executor`] scripted per node.
@@ -87,11 +90,14 @@ pub struct Call {
 /// Each run of a node takes the next [`Script`] queued for it. A node with no
 /// script left succeeds and sets nothing. Each run of a node also logs the
 /// lines that [`FakeExecutor::log`] gave it, after it sets its variables and
-/// its progress and saves. The executor records every call.
+/// its progress and saves. Before it sets anything, it reads the variables
+/// that [`FakeExecutor::get`] gave it, as `deployarr-agent var get` does.
+/// The executor records every call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeExecutor {
     scripts: BTreeMap<NodeId, VecDeque<Script>>,
     logs: BTreeMap<NodeId, Vec<(Severity, String)>>,
+    gets: BTreeMap<NodeId, Vec<VarName>>,
     calls: Vec<Call>,
 }
 
@@ -112,6 +118,14 @@ impl FakeExecutor {
             .entry(node)
             .or_default()
             .push((severity, text.to_owned()));
+        self
+    }
+
+    /// Adds a variable that each run of `node` reads through
+    /// [`StepVars::read`], as the step's process does with
+    /// `deployarr-agent var get`.
+    pub fn get(&mut self, node: NodeId, name: VarName) -> &mut Self {
+        self.gets.entry(node).or_default().push(name);
         self
     }
 
@@ -157,6 +171,19 @@ impl Executor for FakeExecutor {
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| Script::outcome(ExecOutcome::Succeeded));
         let progress = vars.progress().cloned();
+        let got = self
+            .gets
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .map(|name| {
+                let read = vars
+                    .read(name)
+                    .map(|var| var.map(|var| var.value().clone()))
+                    .map_err(|error| error.to_string());
+                (name.clone(), read)
+            })
+            .collect();
         for (name, value, sensitivity) in script.set {
             // A name that starts with `_` is refused, as the agent refuses it.
             let _ = vars.set(name, value, sensitivity);
@@ -172,6 +199,7 @@ impl Executor for FakeExecutor {
             files: dir.map_or_else(BTreeMap::new, |dir| read_folder(&dir)),
             progress,
             save,
+            got,
         });
         for (severity, text) in self.logs.get(&node).into_iter().flatten() {
             vars.log(*severity, text.as_str());
