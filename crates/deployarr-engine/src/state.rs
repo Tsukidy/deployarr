@@ -45,6 +45,13 @@ pub struct RunState {
     /// records what the executor returned. A saved state with it set means the
     /// step was interrupted.
     pub in_flight: Option<InFlight>,
+    /// The step at `pc` that has started and has no final result yet. The
+    /// engine sets it with `in_flight`, keeps it across a
+    /// `Reboot { rerun: true }`, and clears it when it records the step's
+    /// final result. A step that has started runs again without its
+    /// condition being evaluated, so its condition is evaluated only before
+    /// its first run.
+    pub started: Option<Started>,
     /// The result of the last step that ran, like MDT's
     /// `_SMSTSLastActionSucceeded`. A skipped step and a group whose condition
     /// fails to evaluate leave it unchanged.
@@ -52,7 +59,7 @@ pub struct RunState {
     /// An action's own progress across its reruns. The step reads, sets, and
     /// saves it through its [`crate::StepVars`]. The engine keeps it across
     /// a `Reboot { rerun: true }` and clears it when it records a step's final
-    /// result or skips a step.
+    /// result or skips a step that has not started.
     pub progress: Option<StepProgress>,
     /// The failure that ended the deployment. The engine sets it in the same
     /// save that leaves `pc` at the group or step that failed. A run from a
@@ -70,6 +77,7 @@ impl RunState {
             pc: Pc(0),
             vars,
             in_flight: None,
+            started: None,
             last: None,
             progress: None,
             failed: None,
@@ -86,6 +94,13 @@ impl RunState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InFlight {
+    pub node: NodeId,
+}
+
+/// The step that has started and has no final result yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Started {
     pub node: NodeId,
 }
 

@@ -49,14 +49,25 @@ pub fn load(storage: &mut dyn Storage) -> Result<Option<RunState>, LoadError> {
     if state.pc > end {
         return Err(LoadError::PcPastEnd { pc: state.pc, end });
     }
-    if let Some(in_flight) = state.in_flight {
+    let at_pc = |step: NodeId| {
         let at = state.program.instrs().get(state.pc.0);
-        if !matches!(at, Some(Instr::Exec { node, .. }) if *node == in_flight.node) {
-            return Err(LoadError::InFlight {
-                node: in_flight.node,
-                pc: state.pc,
-            });
-        }
+        matches!(at, Some(Instr::Exec { node, .. }) if *node == step)
+    };
+    if let Some(in_flight) = state.in_flight
+        && !at_pc(in_flight.node)
+    {
+        return Err(LoadError::InFlight {
+            node: in_flight.node,
+            pc: state.pc,
+        });
+    }
+    if let Some(started) = state.started
+        && !at_pc(started.node)
+    {
+        return Err(LoadError::Started {
+            node: started.node,
+            pc: state.pc,
+        });
     }
     Ok(Some(state))
 }
@@ -202,6 +213,8 @@ pub enum LoadError {
     PcPastEnd { pc: Pc, end: Pc },
     /// `in_flight` names a step that is not the instruction at `pc`.
     InFlight { node: NodeId, pc: Pc },
+    /// `started` names a step that is not the instruction at `pc`.
+    Started { node: NodeId, pc: Pc },
 }
 
 impl LoadError {
@@ -261,6 +274,11 @@ impl fmt::Display for LoadError {
             Self::InFlight { node, pc: Pc(pc) } => write!(
                 f,
                 "the state file's `in_flight` names step {}, which is not the step at instruction {pc}",
+                node.0
+            ),
+            Self::Started { node, pc: Pc(pc) } => write!(
+                f,
+                "the state file's `started` names step {}, which is not the step at instruction {pc}",
                 node.0
             ),
         }
