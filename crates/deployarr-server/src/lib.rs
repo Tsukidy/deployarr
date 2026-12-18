@@ -7,8 +7,10 @@
 //! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
 //! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use anyhow::Context;
 use axum_server::Handle;
@@ -21,6 +23,8 @@ pub mod config;
 pub mod db;
 pub mod http;
 pub mod pki;
+#[cfg(windows)]
+pub mod service;
 #[cfg(test)]
 mod testing;
 
@@ -28,6 +32,10 @@ pub use config::Config;
 
 /// The folder under the data folder that holds the certificates.
 pub const PKI_DIR: &str = "pki";
+
+/// How long a stop waits for open connections to finish before it closes
+/// them.
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// A started server.
 pub struct Server {
@@ -89,23 +97,32 @@ impl Server {
         &self.pool
     }
 
-    /// Serves until a listener fails.
-    pub async fn run(mut self) -> anyhow::Result<()> {
-        let result = match self.listeners.join_next().await {
-            Some(ended) => ended
-                .context("a listener panicked")?
-                .context("a listener failed"),
-            None => Ok(()),
+    /// Serves until a listener fails or `stop` finishes, then shuts down.
+    /// A stop returns `Ok`.
+    pub async fn run_until(mut self, stop: impl Future<Output = ()>) -> anyhow::Result<()> {
+        let result = tokio::select! {
+            ended = self.listeners.join_next() => match ended {
+                Some(ended) => ended
+                    .context("a listener panicked")
+                    .and_then(|served| served.context("a listener failed")),
+                None => Ok(()),
+            },
+            () = stop => {
+                info!("stopping");
+                Ok(())
+            }
         };
         self.shutdown().await;
         result
     }
 
-    /// Stops every listener and closes the database.
+    /// Stops every listener, gives open connections up to [`STOP_GRACE`] to
+    /// finish, and closes the database.
     pub async fn shutdown(mut self) {
-        self.handle.shutdown();
+        self.handle.graceful_shutdown(Some(STOP_GRACE));
         while self.listeners.join_next().await.is_some() {}
         self.pool.close().await;
+        info!("stopped");
     }
 }
 
@@ -146,6 +163,24 @@ mod tests {
             .unwrap_or_else(|| panic!("not a TLS error: {error}"));
         assert!(matches!(tls, rustls::Error::InvalidCertificate(_)), "{tls}");
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_run_and_closes_the_listeners_and_the_database() {
+        let dir = TestDir::create("server-stop");
+        let server = start(&dir.config()).await.unwrap();
+        let addr = server.local_addrs()[0];
+        assert!(health_from(&server, &dir).await.ends_with("ok"));
+        let pool = server.pool().clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(server.run_until(async {
+            let _ = stopped.await;
+        }));
+        stop.send(()).unwrap();
+        run.await.unwrap().unwrap();
+        assert!(pool.is_closed());
+        let refused = tokio::net::TcpStream::connect(addr).await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
     }
 
     #[tokio::test]
