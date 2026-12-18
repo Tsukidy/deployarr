@@ -602,11 +602,11 @@ Add `LAB_NET=<n>` after `env` for another lab network. With a value of `LAB_EXCL
 
 While another lab network runs, `up` makes no change. It prints one line for each lab network that runs, such as `Not taking the lab host for a timing run: lab network 1 runs. Stop it first with sudo env LAB_NET=1 tools/lab/network.sh down.`, and exits with code 1. A lab network runs when its bridge or one of its namespaces exists, or one of its VMs runs. `down` does not stop VMs, so after that line, one line names each VM of that lab network that runs, such as `Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.`
 
-Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`, which every user can read. `status` of every lab network that runs then ends with `The lab host is held for a timing run by lab network <n>.` While the default lab network is down, its `status` stops at its first line with `Device "br-lab" does not exist.` and exit code 1, before the hold line. While the hold lasts:
+Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`, which every user can read. `status` of every lab network then ends with `The lab host is held for a timing run by lab network <n>.`, also of a lab network that is down or partly built. In place of each link that is missing, `status` prints a line such as `br-lab is missing` or `tap-uefi is missing`, goes on, and exits with code 0. While the hold lasts:
 
 - `network.sh up` of any other lab network, and `vm.sh` and `check.sh` in it, refuse before they create anything. They print `The lab host is held for a timing run by lab network <n>. Wait for it to end, or end it with sudo env LAB_NET=<n> tools/lab/network.sh down.` and exit with code 1.
 - The holding lab network's own `up`, `vm.sh`, and `check.sh` work.
-- `down` of every lab network works, and so does `status` of every lab network that runs.
+- `down` of every lab network works, and so does `status` of every lab network.
 - A hold file that the script cannot read counts as a hold. The script prints `Cannot read /run/deployarr-lab.hold, so a lab network may hold the lab host for a timing run.` with the `chmod` command that fixes it, and exits with code 1.
 
 The hold ends when the holding lab network runs `up` without `LAB_EXCLUSIVE=1`, or runs `down`. `/run` does not survive a reboot, so a reboot ends it too.
