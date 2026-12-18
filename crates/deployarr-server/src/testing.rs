@@ -40,11 +40,12 @@ impl TestDir {
         &self.0
     }
 
-    /// A config whose data folder is `data` in this folder, and whose one
-    /// listener takes a free loopback port.
+    /// A config whose data folder is `data` in this folder, whose web UI
+    /// folder is `ui` in this folder, and whose one listener takes a free
+    /// loopback port.
     pub fn config(&self) -> Config {
         Config::parse(
-            "data_dir = \"data\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\n",
+            "data_dir = \"data\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\nui_dir = \"ui\"\n",
             self.path(),
         )
         .expect("a valid config")
@@ -83,13 +84,21 @@ pub fn trusting_system_roots() -> ClientConfig {
 /// Reads `/health` over HTTPS from `addr` as `localhost`, and returns the
 /// whole response.
 pub async fn get_health(addr: SocketAddr, client: ClientConfig) -> io::Result<String> {
+    get(addr, client, "/health").await
+}
+
+/// Reads `path` over HTTPS from `addr` as `localhost`, and returns the whole
+/// response.
+pub async fn get(addr: SocketAddr, client: ClientConfig, path: &str) -> io::Result<String> {
     let tcp = TcpStream::connect(addr).await?;
     let name = ServerName::try_from("localhost").expect("a DNS name");
     let mut tls = TlsConnector::from(Arc::new(client))
         .connect(name, tcp)
         .await?;
-    tls.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await?;
+    tls.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await?;
     let mut response = Vec::new();
     // The server may close the connection without a TLS close_notify after
     // the response, which reads as an unexpected end.

@@ -15,7 +15,7 @@ use axum_server::Handle;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tokio::task::JoinSet;
-use tracing::info;
+use tracing::{info, warn};
 
 pub mod config;
 pub mod db;
@@ -51,6 +51,21 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         checkpoint,
     )?;
     let pool = db::open(&config.data_dir).await?;
+    if config.admin_allow_remote {
+        warn!(
+            "`admin_allow_remote` is on, so the admin API and the web UI answer a client at any address, and they have no sign-in yet"
+        );
+    }
+    if !config.ui_dir.join("index.html").is_file() {
+        warn!(
+            folder = %config.ui_dir.display(),
+            "the web UI folder holds no index.html. Build it with `cargo xtask ui`, or set `ui_dir`"
+        );
+    }
+    let state = http::AppState {
+        admin_allow_remote: config.admin_allow_remote,
+        ui_dir: config.ui_dir.clone(),
+    };
     let tls = http::tls_config(&pki)?;
     let handle = Handle::new();
     let mut listeners = JoinSet::new();
@@ -60,7 +75,9 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
             std::net::TcpListener::bind(addr).with_context(|| format!("listen on {addr}"))?;
         let local = listener.local_addr()?;
         let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle.clone());
-        listeners.spawn(server.serve(http::router().into_make_service()));
+        listeners.spawn(server.serve(
+            http::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+        ));
         info!(address = %local, "listening for HTTPS");
         local_addrs.push(local);
     }
@@ -113,14 +130,39 @@ impl Server {
 mod tests {
     use super::*;
     use crate::pki::tests::{checkpoints, crash_at, none_or_whole};
-    use crate::testing::{TestDir, get_health, trusting_only, trusting_system_roots};
+    use crate::testing::{TestDir, get, get_health, trusting_only, trusting_system_roots};
+
+    fn ca_client(dir: &TestDir) -> rustls::ClientConfig {
+        let ca = std::fs::read(dir.path().join("data/pki/ca/cert.pem")).unwrap();
+        trusting_only(rustls::pki_types::pem::PemObject::from_pem_slice(&ca).unwrap())
+    }
 
     async fn health_from(server: &Server, dir: &TestDir) -> String {
-        let ca = std::fs::read(dir.path().join("data/pki/ca/cert.pem")).unwrap();
-        let ca = rustls::pki_types::pem::PemObject::from_pem_slice(&ca).unwrap();
-        get_health(server.local_addrs()[0], trusting_only(ca))
+        get_health(server.local_addrs()[0], ca_client(dir))
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_reads_the_ui_index_page_over_https() {
+        let dir = TestDir::create("server-ui-index");
+        let config = dir.config();
+        std::fs::create_dir(&config.ui_dir).unwrap();
+        let page = "<!DOCTYPE html><title>deployarr</title>";
+        std::fs::write(config.ui_dir.join("index.html"), page).unwrap();
+        let server = start(&config).await.unwrap();
+        for path in ["/", "/task-sequences"] {
+            let response = get(server.local_addrs()[0], ca_client(&dir), path)
+                .await
+                .unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+            assert!(
+                response.contains("\r\ncontent-type: text/html\r\n"),
+                "{response}"
+            );
+            assert!(response.ends_with(&format!("\r\n\r\n{page}")), "{response}");
+        }
+        server.shutdown().await;
     }
 
     #[tokio::test]
