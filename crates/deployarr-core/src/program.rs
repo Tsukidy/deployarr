@@ -187,14 +187,36 @@ pub enum Instr {
     /// A step. If the condition is false, the run skips the step.
     ///
     /// A step of an expansion has a node ID derived from the add-on step or
-    /// join slot that it replaces. See [`crate::plan::plan`].
+    /// join slot that it replaces, and [`Author::AddOn`]. See
+    /// [`crate::plan::plan`].
     Exec {
         node: NodeId,
         condition: Option<Condition>,
         run_in: RunIn,
         action: BuiltinAction,
         on_error: OnError,
+        author: Author,
     },
+}
+
+/// Who wrote a step: the admin in the task sequence, or an add-on in an
+/// expansion.
+///
+/// A step that an add-on wrote cannot read a secret that the host holds: not
+/// through `%Name%` in any of its templates, not through its condition, and
+/// not through `deployarr-agent var get`. See [`crate::store::Var::is_host_held`].
+/// The condition of the [`Instr::Enter`] that holds an expansion is the
+/// admin's, so only the steps inside it carry [`Author::AddOn`].
+///
+/// It is written as `"admin"` or `"add_on"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    /// The admin wrote the step in the task sequence.
+    Admin,
+    /// The step comes from the expansion of an add-on step, or of the join
+    /// slot of an add-on's join kind.
+    AddOn,
 }
 
 /// Where the run goes when a step fails, or when a group's condition fails to

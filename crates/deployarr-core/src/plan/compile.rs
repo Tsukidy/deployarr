@@ -11,7 +11,7 @@ use super::{
 };
 use crate::action::{ActionKind, BuiltinAction, OsImageRef, ReadinessCheck, RestartTarget};
 use crate::image::{Images, ServerImage};
-use crate::program::{Instr, OnError, Pc};
+use crate::program::{Author, Instr, OnError, Pc};
 use crate::sequence::{NodeId, NodeMeta, RunIn};
 
 /// Checks the rules over the tree, and builds the instructions of its
@@ -179,7 +179,7 @@ impl Compiler {
                     node: step.id,
                     path: self.path(),
                 };
-                self.step(step, &at, place);
+                self.step(step, &at, place, Author::Admin);
             }
             Node::Deferred(deferred) => self.deferred(deferred, place),
         }
@@ -266,7 +266,7 @@ impl Compiler {
                         node: meta.id,
                         path: at.path.clone().with_child(index),
                     };
-                    self.step(child, &at, Place::Kept { on_failure });
+                    self.step(child, &at, Place::Kept { on_failure }, Author::AddOn);
                 }
                 debug_assert_eq!(
                     Pc(self.instrs.len()),
@@ -277,7 +277,9 @@ impl Compiler {
         }
     }
 
-    fn step(&mut self, step: &Step<'_>, at: &At, place: Place) {
+    /// A step that the admin wrote, or a step of an expansion, which an
+    /// add-on wrote.
+    fn step(&mut self, step: &Step<'_>, at: &At, place: Place, author: Author) {
         let meta = step.meta;
         self.check_id(step.id, at);
         self.check_step(step, at);
@@ -306,6 +308,7 @@ impl Compiler {
             } else {
                 on_failure
             },
+            author,
         });
     }
 

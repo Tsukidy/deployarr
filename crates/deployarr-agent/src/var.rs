@@ -605,11 +605,15 @@ unsafe fn sid_text(sid: PSID) -> windows::core::Result<String> {
 
 /// Does what `request` asks. The text is the value that `var get` asked for,
 /// or the reason for a refusal. Neither reason holds a value.
+///
+/// `var get` reads through [`StepVars::read`], so a step from an add-on's
+/// expansion gets a refusal for a secret that the host holds.
 fn respond(request: Request, vars: &mut StepVars<'_>) -> Result<String, String> {
     match request {
         Request::Get { name } => {
             let name = parse_name(name)?;
-            match vars.get(&name).map(|var| var.value()) {
+            let var = vars.read(&name).map_err(|error| error.to_string())?;
+            match var.map(|var| var.value()) {
                 None => Err(format!("`{name}` is not set")),
                 Some(Value::Scalar(value)) => Ok(value.clone()),
                 Some(Value::List(_)) => Err(format!(

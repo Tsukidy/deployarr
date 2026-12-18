@@ -11,7 +11,7 @@ use deployarr_core::plan::{
     DeferredKind, Expansions, NodePath, PlanCheck, PlanErrors, PlanIssue, Rule, SaveCheck,
     SaveIssue, Severity, deferred, plan, validate,
 };
-use deployarr_core::program::{Instr, OnError, Program};
+use deployarr_core::program::{Author, Instr, OnError, Program};
 use deployarr_core::sequence::{AuthoredSequence, Node, NodeId, RunIn, Step};
 use serde_json::{Value, json};
 
@@ -1171,4 +1171,77 @@ fn a_wmi_group_after_a_deferred_step_waits_for_planning() {
             )],
         );
     }
+}
+
+/// `docs/architecture/add-ons.md#configuration-secrets-and-data`: `plan`
+/// marks each step of an add-on step's expansion and of a join slot's
+/// expansion as the add-on's, and each step that the admin wrote as the
+/// admin's. A saved and loaded program keeps the marks.
+#[test]
+fn plan_marks_each_step_of_an_expansion_as_the_add_ons() {
+    let sequence = sequence(vec![
+        step(5, "full_os", command()),
+        step(2, "full_os", add_on()),
+        group(6, vec![step(7, "full_os", command())]),
+        step(3, "full_os", join_slot("full_os")),
+    ]);
+    let expansions = Expansions::from([
+        (
+            id(2),
+            vec![
+                child(0x100, "full_os", collect_hash()),
+                child(0x101, "full_os", server_call()),
+            ],
+        ),
+        (id(3), vec![child(0x102, "full_os", command())]),
+    ]);
+
+    let program = plan_ok(&sequence, &expansions);
+    let authors = |program: &Program| -> Vec<(NodeId, Author)> {
+        program
+            .instrs()
+            .iter()
+            .filter_map(|instr| match instr {
+                Instr::Exec { node, author, .. } => Some((*node, *author)),
+                Instr::Enter { .. } => None,
+            })
+            .collect()
+    };
+    let marked = authors(&program);
+
+    let by_node: Vec<Author> = marked.iter().map(|(_, author)| *author).collect();
+    assert_eq!(
+        by_node,
+        [
+            Author::Admin,
+            Author::AddOn,
+            Author::AddOn,
+            Author::Admin,
+            Author::AddOn,
+        ]
+    );
+    assert_eq!(marked[0].0, id(5));
+    assert_eq!(marked[3].0, id(7));
+
+    let saved = serde_json::to_value(&program).expect("the program saves");
+    let written: Vec<&Value> = saved["instrs"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|instr| instr.get("exec"))
+        .map(|exec| &exec["author"])
+        .collect();
+    assert_eq!(
+        written,
+        [
+            &json!("admin"),
+            &json!("add_on"),
+            &json!("add_on"),
+            &json!("admin"),
+            &json!("add_on"),
+        ]
+    );
+    let loaded: Program = serde_json::from_value(saved).expect("the saved program loads");
+    assert_eq!(loaded, program);
+    assert_eq!(authors(&loaded), marked);
 }

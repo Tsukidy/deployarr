@@ -4,8 +4,11 @@ use std::cell::RefCell;
 
 use deployarr_core::addon::AddOnRef;
 use deployarr_core::lookup::Resolver;
+use deployarr_core::program::Author;
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::{ReadOnlyError, Sensitivity, SetSource, Source, Value, Vars};
+use deployarr_core::store::{
+    HostSecretError, ReadOnlyError, Sensitivity, SetSource, Source, Value, Vars,
+};
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
@@ -36,7 +39,7 @@ fn no_env(_: &str) -> Option<String> {
 }
 
 fn substitute(template: &str, vars: &Vars) -> Result<String, SubstituteError> {
-    Template::new(template).substitute(vars, no_env)
+    Template::new(template).substitute(vars, Author::Admin, no_env)
 }
 
 fn value_of(vars: &Vars, text: &str) -> Option<Value> {
@@ -457,7 +460,7 @@ fn the_caller_answers_for_the_process_environment() {
             _ => None,
         }
     };
-    let run = |template: &str| Template::new(template).substitute(&vars, env);
+    let run = |template: &str| Template::new(template).substitute(&vars, Author::Admin, env);
 
     // The store answers first, so `env` never hears of `Temp` or `Empty`.
     assert_eq!(run("%TEMP%"), Ok("from-the-store".to_owned()));
@@ -500,7 +503,7 @@ fn a_list_cannot_be_substituted() {
     // The environment does not answer for a name the store holds.
     let env = |_: &str| Some("from-env".to_owned());
 
-    let result = Template::new("install %applications%").substitute(&vars, env);
+    let result = Template::new("install %applications%").substitute(&vars, Author::Admin, env);
 
     assert_eq!(
         result,
@@ -524,10 +527,153 @@ fn a_substituted_secret_is_redacted_from_the_command_line() {
         .unwrap();
     let template = Template::new("netdom join /ud:%JoinAccount% /pd:%JoinPassword%");
 
-    let command = template.substitute(&vars, no_env).unwrap();
+    let command = template.substitute(&vars, Author::Admin, no_env).unwrap();
     let logged = vars.redactor().redact(&command).into_owned();
 
     assert_eq!(command, "netdom join /ud:svc-join /pd:s3cr%t!");
     assert_eq!(logged, "netdom join /ud:svc-join /pd:████████");
     assert!(!logged.contains("s3cr%t!"));
+}
+
+/// Each secret that `held_and_marked` sets, with whether the host holds it.
+const SECRETS: [(&str, bool); 10] = [
+    ("FromFact", true),
+    ("FromRule", true),
+    ("FromPreStaged", true),
+    ("FromAddOnResolver", true),
+    ("FromPrompt", true),
+    ("FromDefault", true),
+    ("_FromAgent", true),
+    ("FromServerCall", false),
+    ("FromVarSet", false),
+    ("SetAgainByStep", false),
+];
+
+/// A secret from each source. `FromServerCall` and `FromVarSet` stand for a
+/// `ServerCall` answer and `deployarr-agent var set --secret`, which both
+/// set a secret with the step as its source. `SetAgainByStep` starts as a
+/// prompt's secret, and a step sets it again. `Plain` is not secret.
+fn held_and_marked() -> Vars {
+    let mut vars = Vars::new();
+    let mut set = |text: &str, source: SetSource| {
+        vars.set(name(text), "secret value", Secret, source)
+            .expect("not an agent name");
+    };
+    set("FromFact", SetSource::Fact);
+    set("FromRule", SetSource::Rule);
+    set("FromPreStaged", SetSource::Lookup(Resolver::PreStaged));
+    set(
+        "FromAddOnResolver",
+        SetSource::Lookup(order_lookup("by-serial")),
+    );
+    set("FromPrompt", SetSource::Prompt);
+    set("FromServerCall", step());
+    set("FromVarSet", step());
+    set("SetAgainByStep", SetSource::Prompt);
+    // A sequence default fills an empty secret, which stays secret.
+    vars.set(name("FromDefault"), "", Secret, SetSource::Rule)
+        .expect("not an agent name");
+    assert_eq!(
+        vars.apply_default(name("FromDefault"), "secret value"),
+        Ok(true)
+    );
+    vars.set_by_agent(name("_FromAgent"), "secret value", Secret);
+    vars.set(name("SetAgainByStep"), "the step's value", Plain, step())
+        .expect("not an agent name");
+    vars.set(name("Plain"), "plain value", Plain, SetSource::Prompt)
+        .expect("not an agent name");
+    vars
+}
+
+/// `docs/architecture/add-ons.md#configuration-secrets-and-data`: a secret
+/// is host-held unless a step marked it. A saved and loaded store gives the
+/// same answers.
+#[test]
+fn a_secret_is_host_held_unless_a_step_marked_it() {
+    let vars = held_and_marked();
+    let loaded: Vars =
+        serde_json::from_str(&serde_json::to_string(&vars).expect("the store saves"))
+            .expect("the saved store loads");
+    assert_eq!(loaded, vars);
+    for store in [&vars, &loaded] {
+        for (text, held) in SECRETS {
+            let var = store.get(&name(text)).expect("set");
+            assert!(var.is_secret(), "{text}");
+            assert_eq!(var.is_host_held(), held, "{text}");
+        }
+        assert_eq!(
+            source(store, "FromDefault"),
+            Source::SequenceDefault,
+            "the default filled the secret"
+        );
+        assert!(!store.get(&name("Plain")).expect("set").is_host_held());
+    }
+}
+
+/// A step from an add-on's expansion cannot read a host-held secret. A step
+/// that the admin wrote reads every variable, and both read a step-marked
+/// secret.
+#[test]
+fn an_add_on_step_cannot_read_a_host_held_secret() {
+    let vars = held_and_marked();
+    for (text, held) in SECRETS {
+        let admin = vars.read(&name(text), Author::Admin);
+        assert_eq!(
+            admin.map(|var| var.map(|var| var.value().clone())),
+            Ok(vars.get(&name(text)).map(|var| var.value().clone())),
+            "{text}"
+        );
+        let add_on = vars.read(&name(text), Author::AddOn);
+        if held {
+            let error = add_on.expect_err(text);
+            assert_eq!(error.name(), &name(text));
+            let message = error.to_string();
+            assert!(message.contains(&format!("`{text}`")), "{message}");
+            assert!(!message.contains("secret value"), "{message}");
+        } else {
+            assert!(add_on.is_ok_and(|var| var.is_some()), "{text}");
+        }
+    }
+    assert_eq!(
+        vars.read(&name("Missing"), Author::AddOn)
+            .map(|var| var.is_none()),
+        Ok::<_, HostSecretError>(true)
+    );
+}
+
+/// `%Name%` in a template of a step from an add-on's expansion fails when it
+/// names a host-held secret, names the variable, holds no part of the value,
+/// and does not fall back to the process environment. A step-marked secret
+/// substitutes. The admin's template substitutes both, as before.
+#[test]
+fn an_add_on_template_cannot_name_a_host_held_secret() {
+    let vars = held_and_marked();
+    let env = |name: &str| (name == "FromPrompt").then(|| "from the environment".to_owned());
+    let template = Template::new("setup.exe /key:%FromPrompt%");
+
+    let error = template
+        .substitute(&vars, Author::AddOn, env)
+        .expect_err("the host holds the secret");
+    assert_eq!(
+        error,
+        SubstituteError::HostSecret {
+            name: name("FromPrompt")
+        }
+    );
+    let message = error.to_string();
+    assert!(message.contains("`%FromPrompt%`"), "{message}");
+    assert!(!message.contains("secret value"), "{message}");
+
+    assert_eq!(
+        template.substitute(&vars, Author::Admin, env),
+        Ok("setup.exe /key:secret value".to_owned())
+    );
+    assert_eq!(
+        Template::new("%FromServerCall% %FromVarSet% %SetAgainByStep% %Plain%").substitute(
+            &vars,
+            Author::AddOn,
+            no_env
+        ),
+        Ok("secret value secret value the step's value plain value".to_owned())
+    );
 }

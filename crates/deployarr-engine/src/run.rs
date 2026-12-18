@@ -5,7 +5,7 @@ use std::path::Path;
 use deployarr_core::action::BuiltinAction;
 use deployarr_core::condition::Condition;
 use deployarr_core::evaluate::{ConditionError, Probe, evaluate};
-use deployarr_core::program::{Instr, OnError, Pc};
+use deployarr_core::program::{Author, Instr, OnError, Pc};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::template::Template;
@@ -167,7 +167,7 @@ pub fn advance(
             condition,
             skip_to,
             on_error,
-        } => match holds(condition.as_ref(), &state.vars, probe) {
+        } => match holds(condition.as_ref(), &state.vars, GROUP_AUTHOR, probe) {
             Ok(true) => {
                 state.pc = next;
                 None
@@ -200,10 +200,12 @@ pub fn advance(
             condition,
             action,
             on_error,
+            author,
             ..
         } => {
             let node = *node;
             let on_error = *on_error;
+            let author = *author;
             // The step's handle borrows the whole run state, so the action
             // cannot borrow the program in it.
             let action = &action.clone();
@@ -218,8 +220,15 @@ pub fn advance(
             } else if interrupted && !reruns(action) {
                 Err(StepFailure::Interrupted)
             } else {
-                match holds(condition.as_ref(), &state.vars, probe) {
-                    Ok(true) => match start(node, action, folders, &mut state.vars, probe, sink) {
+                match holds(condition.as_ref(), &state.vars, author, probe) {
+                    Ok(true) => match start(
+                        (node, author),
+                        action,
+                        folders,
+                        &mut state.vars,
+                        probe,
+                        sink,
+                    ) {
                         Ok(Prepared::SetVariable { name, value }) => {
                             if let Err(error) = append(storage, &JournalEntry::StepStarted { node })
                             {
@@ -236,7 +245,7 @@ pub fn advance(
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
-                            let step = (node, action);
+                            let step = (node, author, action);
                             let outcome = match execute(
                                 step, exec, executor, folders, state, storage, sink,
                             ) {
@@ -380,13 +389,22 @@ fn reruns(action: &BuiltinAction) -> bool {
     }
 }
 
-/// Whether a condition holds. No condition always holds.
+/// The author of every group's condition. The admin wrote it, also for the
+/// group that holds an add-on's expansion, which is the add-on step or join
+/// slot itself.
+const GROUP_AUTHOR: Author = Author::Admin;
+
+/// Whether a condition of a group or a step that `author` wrote holds. No
+/// condition always holds.
 fn holds(
     condition: Option<&Condition>,
     vars: &Vars,
+    author: Author,
     probe: &dyn Probe,
 ) -> Result<bool, ConditionError> {
-    condition.map_or(Ok(true), |condition| evaluate(condition, vars, probe))
+    condition.map_or(Ok(true), |condition| {
+        evaluate(condition, vars, author, probe)
+    })
 }
 
 /// Logs that a group or a step is skipped.
@@ -406,7 +424,7 @@ fn log_skipped(sink: &mut dyn EventSink, vars: &Vars, node: NodeId, what: &str) 
 /// before substitution, sets `_StepDir` for a command, and then [`prepare`]s
 /// the step.
 fn start<'a>(
-    node: NodeId,
+    (node, author): (NodeId, Author),
     action: &'a BuiltinAction,
     folders: &StepFolders<'_>,
     vars: &mut Vars,
@@ -435,7 +453,7 @@ fn start<'a>(
         };
         vars.set_by_agent(step_dir_name(), text, Sensitivity::Plain);
     }
-    prepare(action, vars, probe, &dir)
+    prepare(action, vars, author, probe, &dir)
 }
 
 /// `_StepDir`, which names the folder of the step that runs.
@@ -453,7 +471,7 @@ fn step_dir_name() -> VarName {
 /// The first save that the step made through its handle and that failed.
 /// The step then has no result.
 fn execute(
-    (node, action): (NodeId, &BuiltinAction),
+    (node, author, action): (NodeId, Author, &BuiltinAction),
     exec: ExecAction<'_>,
     executor: &mut dyn Executor,
     folders: &mut StepFolders<'_>,
@@ -464,7 +482,7 @@ fn execute(
     let mut save_failed = None;
     let outcome = match folders.fill(state.deployment, node, action) {
         Ok(()) => {
-            let mut vars = StepVars::new(state, storage, node, sink);
+            let mut vars = StepVars::new(state, storage, (node, author), sink);
             let outcome = executor.execute(node, exec, &mut vars);
             save_failed = vars.save_failed();
             Ok(outcome)
@@ -508,16 +526,19 @@ enum Prepared<'a> {
 
 /// Substitutes a step's templates, or reads the values that a `ServerCall`
 /// sends. A `ServerCall` that names a variable marked secret fails here, so
-/// nothing reaches the server.
+/// nothing reaches the server. A template of a step that an add-on wrote
+/// that names a secret that the host holds fails here too, so nothing
+/// reaches the executor, and a `SetVariable` sets nothing.
 fn prepare<'a>(
     action: &'a BuiltinAction,
     vars: &Vars,
+    author: Author,
     probe: &dyn Probe,
     dir: &Path,
 ) -> Result<Prepared<'a>, StepFailure> {
     let substitute = |template: &Template| {
         template
-            .substitute(vars, |name| probe.env_var(name))
+            .substitute(vars, author, |name| probe.env_var(name))
             .map_err(|error| StepFailure::Substitute {
                 template: template.clone(),
                 error,
