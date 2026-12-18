@@ -78,11 +78,18 @@ jobs:
           sudo /usr/local/bin/deployarr-server --config /etc/deployarr/server.toml ca-cert > "$RUNNER_TEMP/ca.pem"
           test "$(curl --fail --silent --show-error --cacert "$RUNNER_TEMP/ca.pem" https://localhost:8443/health)" = ok
           sudo systemctl disable --now "$unit"
-          test "$(systemctl show -P Result "$unit")" = success
-          # 1 is CLD_EXITED. A process that the signal killed shows 2.
-          test "$(systemctl show -P ExecMainCode "$unit")" = 1
-          test "$(systemctl show -P ExecMainStatus "$unit")" = 0
-          sudo journalctl -u "$unit" --no-pager | grep 'received SIGTERM' > /dev/null
+          # systemd may unload the stopped unit and forget its exit status,
+          # so the check reads the journal. The server logs `stopped` only
+          # after it closed its listeners and its database, so a server that
+          # the signal killed logs no `stopped`. systemd logs a nonzero exit
+          # or a failed result.
+          sudo journalctl -u "$unit" --no-pager > "$RUNNER_TEMP/journal.txt"
+          grep 'received SIGTERM' "$RUNNER_TEMP/journal.txt" > /dev/null
+          grep 'deployarr_server: stopped$' "$RUNNER_TEMP/journal.txt" > /dev/null
+          grep 'Deactivated successfully' "$RUNNER_TEMP/journal.txt" > /dev/null
+          if grep -E 'code=(killed|dumped|exited, status=[1-9])|Failed with result' "$RUNNER_TEMP/journal.txt"; then
+            exit 1
+          fi
           sudo rm "/etc/systemd/system/$unit.service" /usr/local/bin/deployarr-server
           sudo rm -r /etc/deployarr /var/lib/private/deployarr /var/lib/deployarr
           sudo systemctl daemon-reload
