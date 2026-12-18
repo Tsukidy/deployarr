@@ -37,6 +37,8 @@ pub fn target_dir() -> PathBuf {
 /// Builds the UI into `out`, which it empties first.
 pub fn run(out: &Path) -> Result<(), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // Naming the target folder keeps the build where the wasm-bindgen step
+    // looks, even when a cargo config file sets `build.target-dir`.
     let status = Command::new(cargo)
         .current_dir(workspace_root())
         .args([
@@ -47,7 +49,9 @@ pub fn run(out: &Path) -> Result<(), String> {
             "--release",
             "--target",
             TARGET,
+            "--target-dir",
         ])
+        .arg(target_dir())
         .status()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
     if !status.success() {

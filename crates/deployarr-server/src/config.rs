@@ -18,8 +18,8 @@ pub struct Config {
     /// The DNS names and IP addresses that the server certificate covers,
     /// besides the loopback names that it always covers.
     pub certificate_names: Vec<ServerName<'static>>,
-    /// Whether the admin API answers a client at any address. Off by
-    /// default, so the admin API answers only `127.0.0.1` and `::1`.
+    /// Whether the admin API and the web UI answer a client at any address.
+    /// Off by default, so they answer only `127.0.0.1` and `::1`.
     pub admin_allow_remote: bool,
     /// The folder of the web UI's files, which `cargo xtask ui` writes. A
     /// relative path in the file is relative to the folder of the file.
@@ -50,7 +50,8 @@ impl Config {
             .with_context(|| format!("check the config file {}", path.display()))
     }
 
-    /// Parses config text. A relative `data_dir` is joined to `base`.
+    /// Parses config text. A relative `data_dir` or `ui_dir` is joined to
+    /// `base`.
     pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
         let file: File = toml::from_str(text)?;
         if file.listen.is_empty() {
