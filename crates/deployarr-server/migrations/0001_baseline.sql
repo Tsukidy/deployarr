@@ -1,0 +1,2 @@
+-- The first migration creates no table. It gives later migrations a
+-- recorded starting point. Each ticket that stores data adds its own file.
