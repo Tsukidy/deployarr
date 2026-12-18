@@ -1,10 +1,12 @@
 //! The `DeployarrServer` Windows service starts, serves the health route
-//! over HTTPS, and stops cleanly on a stop request with exit code 0.
+//! over HTTPS, and stops cleanly on a stop request with exit code 0. A
+//! service whose config file does not load stops with the service-specific
+//! exit code 1.
 //!
-//! The test installs the service, so `cargo test` skips it. CI runs it on its
-//! Windows job with `cargo test -p deployarr-server --test windows_service --
-//! --ignored`. It needs an administrator, and no installed `DeployarrServer`
-//! service.
+//! The tests install services, so `cargo test` skips them. CI runs them on
+//! its Windows job with `cargo test -p deployarr-server --test
+//! windows_service -- --ignored`. They need an administrator, and no
+//! installed `DeployarrServer` or `DeployarrServerBadConfig` service.
 
 #![cfg(windows)]
 
@@ -12,11 +14,12 @@ mod common;
 
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{TestDir, get_health};
-use deployarr_server::service::NAME;
+use deployarr_server::service::{FAILED, NAME};
 use windows_service::service::{
     Service, ServiceAccess, ServiceErrorControl, ServiceExitCode, ServiceInfo, ServiceStartType,
     ServiceState, ServiceType,
@@ -63,21 +66,17 @@ fn free_port() -> u16 {
         .port()
 }
 
-#[test]
-#[ignore = "installs the DeployarrServer service, which needs an administrator"]
-fn the_service_serves_and_stops_cleanly() {
-    let dir = TestDir::create("windows-service");
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, free_port()));
-    let config = dir.write_config(&addr.to_string());
-
+/// Installs the service `name`, whose command line runs `service` with the
+/// config file at `config`.
+fn install(name: &str, config: PathBuf) -> Installed {
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
     )
     .expect("connect to the service control manager");
     let info = ServiceInfo {
-        name: OsString::from(NAME),
-        display_name: OsString::from("deployarr server"),
+        name: OsString::from(name),
+        display_name: OsString::from(name),
         service_type: ServiceType::OWN_PROCESS,
         start_type: ServiceStartType::OnDemand,
         error_control: ServiceErrorControl::Normal,
@@ -91,7 +90,7 @@ fn the_service_serves_and_stops_cleanly() {
         account_name: None,
         account_password: None,
     };
-    let service = Installed(
+    Installed(
         manager
             .create_service(
                 &info,
@@ -101,7 +100,16 @@ fn the_service_serves_and_stops_cleanly() {
                     | ServiceAccess::DELETE,
             )
             .expect("install the service"),
-    );
+    )
+}
+
+#[test]
+#[ignore = "installs the DeployarrServer service, which needs an administrator"]
+fn the_service_serves_and_stops_cleanly() {
+    let dir = TestDir::create("windows-service");
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, free_port()));
+    let config = dir.write_config(&addr.to_string());
+    let service = install(NAME, config);
 
     service.0.start::<&str>(&[]).expect("start the service");
     wait_for(&service.0, ServiceState::Running).expect("the service runs");
@@ -116,4 +124,22 @@ fn the_service_serves_and_stops_cleanly() {
         std::net::TcpStream::connect(addr).is_err(),
         "the listener is still open"
     );
+}
+
+/// The process runs one service, so the service control manager does not
+/// check the name that the server gives it, and this test can use its own
+/// name beside the other test.
+#[test]
+#[ignore = "installs the DeployarrServerBadConfig service, which needs an administrator"]
+fn a_config_file_that_does_not_load_reports_a_failed_start() {
+    let dir = TestDir::create("windows-service-bad-config");
+    // `listen` holds no socket address, so the config file does not load.
+    let config = dir.write_config("not an address");
+    let service = install("DeployarrServerBadConfig", config);
+
+    // The service may stop before the start call returns, so the test reads
+    // the exit code from the stopped state either way.
+    let _ = service.0.start::<&str>(&[]);
+    let exit = wait_for(&service.0, ServiceState::Stopped).expect("the service stops");
+    assert_eq!(exit, ServiceExitCode::ServiceSpecific(FAILED));
 }

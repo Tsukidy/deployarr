@@ -55,18 +55,23 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
-    let config = Config::load(&cli.config)?;
     match cli.command {
-        Command::Serve => tokio::runtime::Runtime::new()?.block_on(async {
-            let stop = stop_signal()?;
-            deployarr_server::start(&config)
-                .await?
-                .run_until(stop)
-                .await
-        }),
+        Command::Serve => {
+            let config = Config::load(&cli.config)?;
+            tokio::runtime::Runtime::new()?.block_on(async {
+                let stop = stop_signal()?;
+                deployarr_server::start(&config)
+                    .await?
+                    .run_until(stop)
+                    .await
+            })
+        }
+        // The service loads the config file itself, so that a file that does
+        // not load reports a failed start to the service control manager.
         #[cfg(windows)]
-        Command::Service => deployarr_server::service::run(config),
+        Command::Service => deployarr_server::service::run(cli.config),
         Command::CaCert => {
+            let config = Config::load(&cli.config)?;
             print!("{}", deployarr_server::ca_cert_pem(&config)?);
             Ok(())
         }
