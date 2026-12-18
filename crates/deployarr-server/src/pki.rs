@@ -85,7 +85,7 @@ pub fn ensure(
 /// Creates the CA under `dir` if it is missing, and returns its certificate
 /// in PEM form.
 pub fn ensure_ca(dir: &Path, now: OffsetDateTime) -> anyhow::Result<String> {
-    create_private_dir_all(dir)?;
+    create_pki_dir(dir)?;
     Ok(ensure_ca_with(dir, now, &mut || Ok(()))?.cert_pem)
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn ensure_with(
     now: OffsetDateTime,
     checkpoint: Checkpoint<'_>,
 ) -> anyhow::Result<Pki> {
-    create_private_dir_all(dir)?;
+    create_pki_dir(dir)?;
     let ca = ensure_ca_with(dir, now, checkpoint)?;
     let mut all_names = loopback_names().to_vec();
     for name in names {
@@ -313,6 +313,17 @@ fn write_folder(
     fs::rename(&staging, &target)?;
     checkpoint()?;
     sync_dir(parent)
+}
+
+/// Creates `dir` and any missing parent, and makes the entry of `dir`
+/// durable, so a power loss after the CA is made cannot drop the folder
+/// that holds it.
+fn create_pki_dir(dir: &Path) -> io::Result<()> {
+    create_private_dir_all(dir)?;
+    match dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => sync_dir(parent),
+        _ => Ok(()),
+    }
 }
 
 fn exists(path: &Path) -> io::Result<bool> {
