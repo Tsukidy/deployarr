@@ -22,12 +22,16 @@ jobs:
             no_std: true
             docs: true
             agent: false
+            windows_service: false
+            systemd: true
           - name: Windows
             os: windows-latest
             wasm: false
             no_std: false
             docs: false
             agent: true
+            windows_service: true
+            systemd: false
     steps:
       - uses: actions/checkout@v7
       - name: Install the toolchain from rust-toolchain.toml
@@ -43,6 +47,53 @@ jobs:
       - name: Run a task sequence with the agent service
         if: matrix.agent
         run: cargo test -p deployarr-agent --test service -- --ignored
+      # The test installs the DeployarrServer service, starts it, reads the
+      # health route over HTTPS, stops it, checks its exit code, and deletes
+      # it, so `cargo test` skips it everywhere else.
+      - name: Run the server as a Windows service
+        if: matrix.windows_service
+        run: cargo test -p deployarr-server --test windows_service -- --ignored
+      # Installs the systemd unit with the server that `cargo test` built,
+      # starts it, reads the health route over HTTPS with only the server's
+      # CA trusted, stops it, checks that it exited with code 0 rather than
+      # dying of the signal, and removes it.
+      - name: Run the server as a systemd unit
+        if: matrix.systemd
+        shell: bash
+        run: |
+          set -euo pipefail
+          unit=deployarr-server
+          trap 'sudo journalctl -u "$unit" --no-pager || true' EXIT
+          sudo install -m 0755 target/debug/deployarr-server /usr/local/bin/deployarr-server
+          sudo install -d /etc/deployarr
+          printf '%s\n' 'data_dir = "/var/lib/deployarr"' 'listen = ["127.0.0.1:8443"]' 'certificate_names = []' \
+            | sudo tee /etc/deployarr/server.toml
+          sudo install -m 0644 "crates/deployarr-server/systemd/$unit.service" /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now "$unit"
+          for _ in $(seq 60); do
+            sudo journalctl -u "$unit" --no-pager | grep 'listening for HTTPS' > /dev/null && break
+            sleep 1
+          done
+          sudo /usr/local/bin/deployarr-server --config /etc/deployarr/server.toml ca-cert > "$RUNNER_TEMP/ca.pem"
+          test "$(curl --fail --silent --show-error --cacert "$RUNNER_TEMP/ca.pem" https://localhost:8443/health)" = ok
+          sudo systemctl disable --now "$unit"
+          # systemd may unload the stopped unit and forget its exit status,
+          # so the check reads the journal. The server logs `stopped` only
+          # after it closed its listeners and its database, so a server that
+          # the signal killed logs no `stopped`. systemd logs a nonzero exit
+          # or a failed result.
+          sudo journalctl -u "$unit" --no-pager > "$RUNNER_TEMP/journal.txt"
+          grep 'received SIGTERM' "$RUNNER_TEMP/journal.txt" > /dev/null
+          grep 'deployarr_server: stopped$' "$RUNNER_TEMP/journal.txt" > /dev/null
+          grep 'Deactivated successfully' "$RUNNER_TEMP/journal.txt" > /dev/null
+          if grep -E 'code=(killed|dumped|exited, status=[1-9])|Failed with result' "$RUNNER_TEMP/journal.txt"; then
+            exit 1
+          fi
+          sudo rm "/etc/systemd/system/$unit.service" /usr/local/bin/deployarr-server
+          sudo rm -r /etc/deployarr /var/lib/private/deployarr /var/lib/deployarr
+          sudo systemctl daemon-reload
+          test "$(systemctl show -P LoadState "$unit")" = not-found
       - name: Add the wasm32 target
         if: matrix.wasm
         run: rustup target add wasm32-unknown-unknown
