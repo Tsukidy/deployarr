@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -114,10 +114,36 @@ async fn list_sequences(State(state): State<AppState>) -> Response {
     }
 }
 
+/// Whether the request says that its body is `application/json`, with or
+/// without parameters such as `charset`.
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+}
+
 /// `POST /task-sequences`: saves the task sequence JSON in the body as a new
 /// version. Answers 201 with [`SaveAnswer::Saved`], or 422 with
 /// [`SaveAnswer::Refused`] or [`SaveAnswer::Unreadable`].
-async fn save_sequence(State(state): State<AppState>, body: String) -> Response {
+///
+/// A body that is not marked `application/json` gets 415. A web page on
+/// another origin cannot send that content type without a CORS preflight,
+/// which the server does not allow, so a page that a browser on the server
+/// opens cannot save a sequence through the loopback address.
+async fn save_sequence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !is_json(&headers) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "a task sequence is saved with `Content-Type: application/json`",
+        )
+            .into_response();
+    }
     // The save check reads no catalog and no images until the tickets that
     // store them, and the readiness defaults are the built-in ones.
     let checked = save::check(
@@ -211,9 +237,22 @@ mod tests {
             body: &str,
             from: &str,
         ) -> (StatusCode, String) {
+            self.send_as(method, path, body, from, "application/json")
+                .await
+        }
+
+        async fn send_as(
+            &self,
+            method: Method,
+            path: &str,
+            body: &str,
+            from: &str,
+            content_type: &str,
+        ) -> (StatusCode, String) {
             let mut request = Request::builder()
                 .method(method)
                 .uri(format!("{ADMIN_API}{path}"))
+                .header(header::CONTENT_TYPE, content_type)
                 .body(Body::from(body.to_owned()))
                 .unwrap();
             let client: SocketAddr = from.parse().unwrap();
@@ -329,6 +368,37 @@ mod tests {
 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(answer["unreadable"]["path"], "root.children[0].step.run_in");
+    }
+
+    #[tokio::test]
+    async fn a_save_needs_a_json_content_type() {
+        let api = Api::new("http-content-type", false).await;
+        let document = sequence_json("W11", "Windows 11", 1);
+
+        for content_type in ["text/plain", "application/x-www-form-urlencoded", ""] {
+            let (status, _) = api
+                .send_as(
+                    Method::POST,
+                    "/task-sequences",
+                    &document,
+                    LOOPBACK_V4,
+                    content_type,
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{content_type}");
+        }
+        assert_eq!(api.get("/task-sequences").await.1, "[]");
+
+        let (status, _) = api
+            .send_as(
+                Method::POST,
+                "/task-sequences",
+                &document,
+                LOOPBACK_V4,
+                "Application/JSON; charset=utf-8",
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
     }
 
     #[tokio::test]

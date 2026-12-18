@@ -37,11 +37,12 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 
 - Until M9 adds staff sign-in, the admin API answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403 ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` it answers every address, and each start logs a warning. The agent API listens on every address in `listen`.
 - The owner's decision covers the web UI too, so it follows the same rule.
+- A save needs `Content-Type: application/json` (design decision). A web page on another origin cannot send that type without a CORS preflight, and the server allows none. So a page that a browser on the server opens cannot save through the loopback address.
 
 | Route | Answer |
 | --- | --- |
 | `GET /api/v1/admin/task-sequences` | Each sequence as `{"id", "name", "latest_version"}`, by ID. `name` comes from the latest version. |
-| `POST /api/v1/admin/task-sequences` | Saves the task sequence JSON in the body. 201 with `{"saved": {"id", "version", "findings"}}`, where `findings` holds the warnings. 422 with `{"refused": {"findings"}}` when a finding is an error, or with `{"unreadable": {"path", "message"}}` when the JSON does not parse. |
+| `POST /api/v1/admin/task-sequences` | Saves the task sequence JSON in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"saved": {"id", "version", "findings"}}`, where `findings` holds the warnings. 422 with `{"refused": {"findings"}}` when a finding is an error, or with `{"unreadable": {"path", "message"}}` when the JSON does not parse. |
 | `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
 
 `deployarr_core::save` holds the types of the save answer and its findings, so the web UI reads the answer the server writes. Each finding is `{"node", "path", "severity", "message"}`, with the path written like a parse error's, such as `root.children[1]`.
