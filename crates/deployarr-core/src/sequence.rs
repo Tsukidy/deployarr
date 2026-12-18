@@ -10,8 +10,11 @@ use uuid::Uuid;
 
 use crate::action::Action;
 use crate::condition::Condition;
+use crate::program::Author;
+use crate::store::Vars;
+use crate::substitution::SubstituteError;
 use crate::validated_string::validated_string;
-use crate::variable::{SettableVarName, VarAssignment};
+use crate::variable::{SettableVarName, VarAssignment, VarName};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -114,6 +117,109 @@ impl DefaultVars {
 
     pub fn into_vec(self) -> Vec<VarAssignment> {
         self.0
+    }
+
+    /// Applies the defaults to `vars` as the server does, after the facts,
+    /// rules, lookup matches, and prompt answers have filled them.
+    ///
+    /// It takes the entries in list order. For each one it substitutes the
+    /// template against `vars` as they stand at that point, so a template
+    /// reads a variable that an earlier entry filled. Then it calls
+    /// [`Vars::apply_default`], which fills the variable only when it is unset
+    /// or empty, and records [`Source::SequenceDefault`](crate::store::Source::SequenceDefault)
+    /// as its source.
+    ///
+    /// No name falls back to a process environment, because the server's
+    /// environment is not the PC's and can hold server settings. A name that
+    /// `vars` does not hold is undefined, and so is a name that is not a valid
+    /// variable name, such as `ProgramFiles(x86)`.
+    ///
+    /// # Errors
+    ///
+    /// An entry whose template names an undefined variable, has a `%` with no
+    /// closing `%`, or names a list fails the whole call, also when its
+    /// variable is already set. The call then leaves `vars` as it found them.
+    /// The error names the entry's index and the kind of error, and holds no
+    /// variable's value.
+    pub fn apply(&self, vars: &mut Vars) -> Result<(), ApplyDefaultError> {
+        let mut applied = vars.clone();
+        for (index, default) in self.0.iter().enumerate() {
+            let value = default
+                .value
+                .substitute(&applied, Author::Admin, |_| None)
+                .map_err(|error| ApplyDefaultError {
+                    index,
+                    kind: ApplyDefaultErrorKind::of(error),
+                })?;
+            applied
+                .apply_default(default.name.clone().into(), value)
+                .expect("a `SettableVarName` does not start with `_`");
+        }
+        *vars = applied;
+        Ok(())
+    }
+}
+
+/// An entry of `default_vars` whose template could not be substituted.
+///
+/// No field holds a variable's value, so the error cannot leak a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyDefaultError {
+    /// The entry's index in `default_vars`.
+    pub index: usize,
+    pub kind: ApplyDefaultErrorKind,
+}
+
+impl fmt::Display for ApplyDefaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { index, kind } = self;
+        write!(f, "default_vars[{index}]: {kind}")
+    }
+}
+
+impl core::error::Error for ApplyDefaultError {}
+
+/// Why the template of an entry of `default_vars` could not be substituted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyDefaultErrorKind {
+    /// The `%` at this byte offset of the template has no closing `%`.
+    Unterminated { offset: usize },
+    /// No variable defines this name at this point. The text is the name as
+    /// the template writes it.
+    Undefined { name: String },
+    /// This variable holds a list.
+    List { name: VarName },
+}
+
+impl ApplyDefaultErrorKind {
+    fn of(error: SubstituteError) -> Self {
+        match error {
+            SubstituteError::Unterminated { offset } => Self::Unterminated { offset },
+            SubstituteError::Undefined { name } => Self::Undefined { name },
+            SubstituteError::List { name } => Self::List { name },
+            SubstituteError::HostSecret { .. } => {
+                unreachable!("a template that the admin wrote reads every variable")
+            }
+        }
+    }
+}
+
+impl fmt::Display for ApplyDefaultErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unterminated { offset } => write!(
+                f,
+                "the `%` at byte {offset} has no closing `%`. Write `%%` for a literal `%`"
+            ),
+            Self::Undefined { name } => write!(
+                f,
+                "`%{name}%` names no variable that is set at this point, and a sequence default does not read the server's environment"
+            ),
+            Self::List { name } => write!(
+                f,
+                "`%{name}%` names a list, and a list cannot be substituted into text"
+            ),
+        }
     }
 }
 
