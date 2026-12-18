@@ -1,0 +1,221 @@
+//! The deployarr server: it reads its config file, keeps its data in
+//! SQLite, creates its private CA, and serves HTTPS.
+//!
+//! The data folder holds:
+//!
+//! - `deployarr.db`, the SQLite database
+//! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
+//! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
+
+use std::io;
+use std::net::SocketAddr;
+
+use anyhow::Context;
+use axum_server::Handle;
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
+use tokio::task::JoinSet;
+use tracing::info;
+
+pub mod config;
+pub mod db;
+pub mod http;
+pub mod pki;
+#[cfg(test)]
+mod testing;
+
+pub use config::Config;
+
+/// The folder under the data folder that holds the certificates.
+pub const PKI_DIR: &str = "pki";
+
+/// A started server.
+pub struct Server {
+    local_addrs: Vec<SocketAddr>,
+    handle: Handle<SocketAddr>,
+    listeners: JoinSet<io::Result<()>>,
+    pool: SqlitePool,
+}
+
+/// Creates or reuses the CA and the server certificate, opens and migrates
+/// the database, and binds each listen address.
+pub async fn start(config: &Config) -> anyhow::Result<Server> {
+    start_with(config, &mut || Ok(())).await
+}
+
+async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow::Result<Server> {
+    let pki = pki::ensure_with(
+        &config.data_dir.join(PKI_DIR),
+        &config.certificate_names,
+        OffsetDateTime::now_utc(),
+        checkpoint,
+    )?;
+    let pool = db::open(&config.data_dir).await?;
+    let tls = http::tls_config(&pki)?;
+    let handle = Handle::new();
+    let mut listeners = JoinSet::new();
+    let mut local_addrs = Vec::with_capacity(config.listen.len());
+    for addr in &config.listen {
+        let listener =
+            std::net::TcpListener::bind(addr).with_context(|| format!("listen on {addr}"))?;
+        let local = listener.local_addr()?;
+        let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle.clone());
+        listeners.spawn(server.serve(http::router().into_make_service()));
+        info!(address = %local, "listening for HTTPS");
+        local_addrs.push(local);
+    }
+    Ok(Server {
+        local_addrs,
+        handle,
+        listeners,
+        pool,
+    })
+}
+
+/// Returns the CA certificate in PEM form. Creates the CA first if the
+/// data folder has none.
+pub fn ca_cert_pem(config: &Config) -> anyhow::Result<String> {
+    pki::ensure_ca(&config.data_dir.join(PKI_DIR), OffsetDateTime::now_utc())
+}
+
+impl Server {
+    /// The address that each listener bound, in the config's order.
+    pub fn local_addrs(&self) -> &[SocketAddr] {
+        &self.local_addrs
+    }
+
+    /// The database.
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// Serves until a listener fails.
+    pub async fn run(mut self) -> anyhow::Result<()> {
+        let result = match self.listeners.join_next().await {
+            Some(ended) => ended
+                .context("a listener panicked")?
+                .context("a listener failed"),
+            None => Ok(()),
+        };
+        self.shutdown().await;
+        result
+    }
+
+    /// Stops every listener and closes the database.
+    pub async fn shutdown(mut self) {
+        self.handle.shutdown();
+        while self.listeners.join_next().await.is_some() {}
+        self.pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pki::tests::{checkpoints, crash_at, none_or_whole};
+    use crate::testing::{TestDir, get_health, trusting_only, trusting_system_roots};
+
+    async fn health_from(server: &Server, dir: &TestDir) -> String {
+        let ca = std::fs::read(dir.path().join("data/pki/ca/cert.pem")).unwrap();
+        let ca = rustls::pki_types::pem::PemObject::from_pem_slice(&ca).unwrap();
+        get_health(server.local_addrs()[0], trusting_only(ca))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_client_that_trusts_only_the_ca_reads_the_health_route() {
+        let dir = TestDir::create("server-health");
+        let server = start(&dir.config()).await.unwrap();
+        let response = health_from(&server, &dir).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\nok"), "{response}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_client_with_the_system_roots_alone_is_refused() {
+        let dir = TestDir::create("server-system-roots");
+        let server = start(&dir.config()).await.unwrap();
+        let error = get_health(server.local_addrs()[0], trusting_system_roots())
+            .await
+            .unwrap_err();
+        let tls = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            .unwrap_or_else(|| panic!("not a TLS error: {error}"));
+        assert!(matches!(tls, rustls::Error::InvalidCertificate(_)), "{tls}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_second_start_reuses_the_certificates_and_the_database() {
+        let dir = TestDir::create("server-restart");
+        let pki = dir.path().join("data/pki");
+        let server = start(&dir.config()).await.unwrap();
+        let ca = std::fs::read(pki.join("ca/cert.pem")).unwrap();
+        let cert = std::fs::read(pki.join("server/cert.pem")).unwrap();
+        server.shutdown().await;
+
+        let server = start(&dir.config()).await.unwrap();
+        assert_eq!(std::fs::read(pki.join("ca/cert.pem")).unwrap(), ca);
+        assert_eq!(std::fs::read(pki.join("server/cert.pem")).unwrap(), cert);
+        let migrations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+            .fetch_one(server.pool())
+            .await
+            .unwrap();
+        assert_eq!(migrations, db::MIGRATOR.iter().count() as i64);
+        assert!(health_from(&server, &dir).await.ends_with("ok"));
+        server.shutdown().await;
+    }
+
+    /// A first start stops at each step of creating the CA and the server
+    /// certificate. After each stop the CA is absent or whole, and the next
+    /// start keeps a whole CA, starts, and serves.
+    #[tokio::test]
+    async fn a_crash_at_each_step_of_creating_the_ca_leaves_none_or_a_whole_one() {
+        let count_dir = TestDir::create("server-crash-count");
+        let total = checkpoints(|checkpoint| {
+            pki::ensure_with(
+                &count_dir.path().join("pki"),
+                &[],
+                OffsetDateTime::now_utc(),
+                checkpoint,
+            )
+            .unwrap();
+        });
+        // For each of the two folders: created the folder, created and
+        // wrote two files, and renamed the folder.
+        assert_eq!(total, 12);
+
+        let mut whole = 0;
+        for stop in 0..total {
+            let dir = TestDir::create("server-crash");
+            let config = dir.config();
+            start_with(&config, &mut crash_at(stop))
+                .await
+                .err()
+                .unwrap();
+            let pki = dir.path().join("data/pki");
+            let ca = none_or_whole(&pki.join("ca"));
+            whole += usize::from(ca.is_some());
+
+            let server = start(&config).await.unwrap();
+            if let Some(ca) = ca {
+                assert_eq!(
+                    std::fs::read(pki.join("ca/cert.pem")).unwrap(),
+                    ca,
+                    "stop {stop}"
+                );
+            }
+            assert!(
+                health_from(&server, &dir).await.ends_with("ok"),
+                "stop {stop}"
+            );
+            server.shutdown().await;
+        }
+        // The crashes before the rename left no CA. The later ones left a
+        // whole one.
+        assert_eq!(whole, total - 5);
+    }
+}

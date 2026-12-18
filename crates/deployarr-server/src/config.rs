@@ -1,0 +1,141 @@
+//! The server's config file, parsed into typed values where it enters.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use rustls::pki_types::ServerName;
+use serde::Deserialize;
+
+/// The settings that the config file gives.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The folder that holds the database and the certificates. A relative
+    /// path in the file is relative to the folder of the file.
+    pub data_dir: PathBuf,
+    /// Each address that the HTTPS listener binds.
+    pub listen: Vec<SocketAddr>,
+    /// The DNS names and IP addresses that the server certificate covers,
+    /// besides the loopback names that it always covers.
+    pub certificate_names: Vec<ServerName<'static>>,
+}
+
+/// The file as TOML gives it, before the checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    data_dir: PathBuf,
+    listen: Vec<SocketAddr>,
+    certificate_names: Vec<String>,
+}
+
+impl Config {
+    /// Reads and checks the config file at `path`.
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("read the config file {}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new(""));
+        Self::parse(&text, base)
+            .with_context(|| format!("check the config file {}", path.display()))
+    }
+
+    /// Parses config text. A relative `data_dir` is joined to `base`.
+    pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
+        let file: File = toml::from_str(text)?;
+        if file.listen.is_empty() {
+            bail!("`listen` names no address");
+        }
+        let mut certificate_names = Vec::with_capacity(file.certificate_names.len());
+        for name in file.certificate_names {
+            let parsed = ServerName::try_from(name.clone()).map_err(|_| {
+                anyhow::anyhow!(
+                    "`certificate_names` holds {name:?}, which is not a DNS name or an IP address"
+                )
+            })?;
+            certificate_names.push(parsed);
+        }
+        Ok(Self {
+            data_dir: base.join(file.data_dir),
+            listen: file.listen,
+            certificate_names,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_file_parses_into_typed_values() {
+        let config = Config::parse(
+            r#"
+            data_dir = "data"
+            listen = ["0.0.0.0:8443", "[::1]:8443"]
+            certificate_names = ["deploy.example.lan", "192.0.2.10", "2001:db8::10"]
+            "#,
+            Path::new("etc"),
+        )
+        .unwrap();
+        assert_eq!(config.data_dir, Path::new("etc").join("data"));
+        assert_eq!(
+            config.listen,
+            [
+                "0.0.0.0:8443".parse::<SocketAddr>().unwrap(),
+                "[::1]:8443".parse().unwrap()
+            ]
+        );
+        assert_eq!(
+            config.certificate_names,
+            [
+                ServerName::try_from("deploy.example.lan")
+                    .unwrap()
+                    .to_owned(),
+                ServerName::try_from("192.0.2.10").unwrap().to_owned(),
+                ServerName::try_from("2001:db8::10").unwrap().to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_absolute_data_dir_stays_as_written() {
+        let absolute = std::env::temp_dir().join("deployarr-data");
+        let text = format!(
+            "data_dir = {:?}\nlisten = [\"127.0.0.1:8443\"]\ncertificate_names = []\n",
+            absolute.to_str().unwrap()
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(config.data_dir, absolute);
+    }
+
+    #[test]
+    fn a_file_with_no_listen_address_is_refused() {
+        let error = Config::parse(
+            "data_dir = \"d\"\nlisten = []\ncertificate_names = []\n",
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("listen"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_is_neither_dns_nor_ip_is_refused() {
+        let error = Config::parse(
+            "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = [\"not a name\"]\n",
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("not a name"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_or_missing_key_is_refused() {
+        for text in [
+            "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\nport = 1\n",
+            "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\n",
+            "data_dir = \"d\"\nlisten = [\"not an address\"]\ncertificate_names = []\n",
+        ] {
+            assert!(Config::parse(text, Path::new("")).is_err(), "{text}");
+        }
+    }
+}

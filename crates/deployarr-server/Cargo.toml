@@ -4,3 +4,33 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+# Every TLS and signing dependency uses the `aws-lc-rs` provider, which is
+# rustls's default and has post-quantum key exchange. rustls deprecates its
+# `ring` provider for lacking it. `aws-lc-sys` builds with the C compiler
+# that Linux and Windows CI already have, and uses prebuilt NASM objects on
+# Windows, so the build needs no CMake or NASM.
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "tracing"] }
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls"] }
+clap = { version = "4", features = ["derive"] }
+# The private CA and the server certificate. `x509-parser` lets the server
+# sign with the CA that an earlier start stored.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+# The queries are checked at run time and the migrations are embedded, so
+# the build needs no database.
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
+time = "0.3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
+
+[dev-dependencies]
+# The health test reads the route with the platform's own verifier, which
+# trusts the system roots alone, to show that the server is refused.
+rustls-platform-verifier = "0.7"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
