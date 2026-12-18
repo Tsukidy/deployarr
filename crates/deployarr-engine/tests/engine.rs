@@ -7,7 +7,10 @@
 //! these tests cover.
 
 use deployarr_core::action::{Action, ActionKind, BuiltinAction, ContentRef, ReadinessDefaults};
-use deployarr_core::evaluate::{ConditionError, ProbeError, ProbeKind};
+use deployarr_core::condition::{FileVersion, MsiProduct};
+use deployarr_core::evaluate::{
+    ConditionError, Probe, ProbeError, ProbeKind, RegKey, RegValue, WmiError,
+};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::{Instr, Pc, Program};
@@ -21,11 +24,12 @@ use deployarr_engine::fake::{
 };
 use deployarr_engine::{
     DeploymentId, Event, EventSink, ExecOutcome, Failure, FailureCause, FileStorage, InFlight,
-    JournalEntry, LoadError, RunState, SaveWrite, ServerError, ServerRequest, Severity, StepEnd,
-    StepFailure, StepFolders, StepOutcome, StepProgress, StepResult, Stop, Storage, advance, load,
-    read_journal, save,
+    JournalEntry, LoadError, RunState, SaveWrite, ServerError, ServerRequest, Severity, Started,
+    StepEnd, StepFailure, StepFolders, StepOutcome, StepProgress, StepResult, Stop, Storage,
+    advance, load, read_journal, save,
 };
 use serde_json::{Value as Json, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const ACCESS_DENIED: i32 = 0x8007_0005_u32.cast_signed();
@@ -2338,9 +2342,17 @@ fn progress_set_before_a_rerun_reboot_reaches_the_rerun() {
 }
 
 /// Step 2, then `step_3` with a condition that asks whether `C:\node-3`
-/// exists, then step 4. Step 3 is instruction 2.
-fn skip_program(step_3: Json) -> Program {
-    program(vec![command(2), when(step_3, 3), command(4)])
+/// exists, then step 4 with a condition that asks whether `C:\node-4`
+/// exists. Step 3 is instruction 2.
+fn rerun_program(step_3: Json) -> Program {
+    program(vec![command(2), when(step_3, 3), when(command(4), 4)])
+}
+
+/// A probe for which step 3's condition holds.
+fn step_3_holds() -> FakeProbe {
+    let mut probe = FakeProbe::new();
+    probe.file(&path(3), Ok(true));
+    probe
 }
 
 /// Runs one instruction with a fresh server, no step files, and no events
@@ -2348,7 +2360,7 @@ fn skip_program(step_3: Json) -> Program {
 fn advance_one(
     state: &mut RunState,
     executor: &mut FakeExecutor,
-    probe: &FakeProbe,
+    probe: &dyn Probe,
     storage: &mut FakeStorage,
 ) -> Option<Stop> {
     advance(
@@ -2362,54 +2374,159 @@ fn advance_one(
     )
 }
 
-#[test]
-fn a_step_skipped_after_a_reboot_that_reruns_it_clears_its_progress() {
-    let mut executor = FakeExecutor::new();
-    executor.script(id(3), Script::outcome(ExecOutcome::Reboot { rerun: true }));
-    let mut holds = FakeProbe::new();
-    holds.file(&path(3), Ok(true));
-    let mut storage = FakeStorage::new();
-    let mut state = start(skip_program(command(3)));
-    // The root, then step 2.
-    for _ in 0..2 {
-        assert_eq!(
-            advance_one(&mut state, &mut executor, &holds, &mut storage),
-            None
-        );
-    }
-    state.progress = Some(StepProgress(vec![9]));
-    assert_eq!(
-        advance_one(&mut state, &mut executor, &holds, &mut storage),
-        Some(Stop::Reboot { rerun: true })
+/// Runs [`rerun_program`] with a command as step 3, whose condition holds,
+/// until step 3 sets `progress` and returns `Reboot { rerun: true }`. Then it
+/// loads the state that the reboot leaves.
+fn reboot_in_step_3(
+    executor: &mut FakeExecutor,
+    progress: Option<StepProgress>,
+    storage: &mut FakeStorage,
+) -> RunState {
+    executor.script(
+        id(3),
+        Script {
+            progress,
+            ..Script::outcome(ExecOutcome::Reboot { rerun: true })
+        },
     );
-    let mut state = load(&mut storage).unwrap().expect("a saved state");
+    let mut state = start(rerun_program(command(3)));
+    let stop = deployarr_engine::run(
+        &mut state,
+        executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &step_3_holds(),
+        storage,
+        &mut Vec::new(),
+    );
+    assert_eq!(stop, Stop::Reboot { rerun: true });
+    let state = load(storage).unwrap().expect("a saved state");
     assert_eq!(state.pc, Pc(2));
-    assert_eq!(state.progress, Some(StepProgress(vec![9])));
-
-    // After the reboot, step 3's condition is false, so the run skips it.
-    let fails = FakeProbe::new();
-    assert_eq!(
-        advance_one(&mut state, &mut executor, &fails, &mut storage),
-        None
-    );
-    let saved = load(&mut storage).unwrap().expect("a saved state");
-    assert_eq!(saved, state);
-    assert_eq!(saved.pc, Pc(3));
-    assert_eq!(saved.progress, None);
-    assert_eq!(saved.last, succeeded(2));
-    assert_eq!(called(&executor), vec![id(2), id(3)]);
+    assert_eq!(state.in_flight, None);
+    assert_eq!(state.started, Some(Started { node: id(3) }));
+    state
 }
 
 #[test]
-fn a_step_skipped_after_a_crash_clears_its_progress() {
-    // A typed action runs again after a crash, so the engine checks its
-    // condition again.
+fn a_step_runs_again_after_a_rerun_reboot_when_its_condition_is_now_false() {
+    for progress in [Some(StepProgress(vec![9])), None] {
+        let mut executor = FakeExecutor::new();
+        let mut storage = FakeStorage::new();
+        let mut state = reboot_in_step_3(&mut executor, progress.clone(), &mut storage);
+        assert_eq!(state.progress, progress);
+
+        // After the reboot, step 3's condition is false. The step has
+        // started, so it runs again with its progress. Step 4's condition is
+        // evaluated as usual, and it is false, so the run skips step 4.
+        let fails = FakeProbe::new();
+        let stop = deployarr_engine::run(
+            &mut state,
+            &mut executor,
+            &mut FakeServer::new(),
+            no_files!(),
+            &fails,
+            &mut storage,
+            &mut Vec::new(),
+        );
+        assert_eq!(stop, Stop::Finished, "{progress:?}");
+        assert_eq!(called(&executor), vec![id(2), id(3), id(3)]);
+        assert_eq!(executor.calls()[2].progress, progress);
+        assert_eq!(state.started, None);
+        assert_eq!(state.progress, None);
+        assert_eq!(state.last, succeeded(3));
+        assert_eq!(load(&mut storage).unwrap(), Some(state));
+    }
+}
+
+/// A probe that fails the test when the engine asks it about a condition.
+struct Unasked;
+
+impl Probe for Unasked {
+    fn env_var(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    fn registry_key_exists(&self, _key: &RegKey) -> Result<bool, ProbeError> {
+        panic!("the engine asked about a registry key")
+    }
+
+    fn registry_value(&self, _key: &RegKey, _name: &str) -> Result<Option<RegValue>, ProbeError> {
+        panic!("the engine asked about a registry value")
+    }
+
+    fn file_exists(&self, path: &str) -> Result<bool, ProbeError> {
+        panic!("the engine asked whether {path} exists")
+    }
+
+    fn folder_exists(&self, path: &str) -> Result<bool, ProbeError> {
+        panic!("the engine asked whether {path} exists")
+    }
+
+    fn file_version(&self, path: &str) -> Result<Option<FileVersion>, ProbeError> {
+        panic!("the engine asked for the version of {path}")
+    }
+
+    fn modified(&self, path: &str) -> Result<OffsetDateTime, ProbeError> {
+        panic!("the engine asked when {path} changed")
+    }
+
+    fn installed_msi(&self, _product: &MsiProduct) -> Result<bool, ProbeError> {
+        panic!("the engine asked about an MSI product")
+    }
+
+    fn wmi_has_rows(&self, _namespace: &str, _query: &str) -> Result<bool, WmiError> {
+        panic!("the engine ran a WMI query")
+    }
+}
+
+#[test]
+fn a_rerun_does_not_evaluate_the_condition_so_it_cannot_fail_to_evaluate() {
+    let mut executor = FakeExecutor::new();
+    let mut storage = FakeStorage::new();
+    let mut state = reboot_in_step_3(&mut executor, None, &mut storage);
+    assert_eq!(
+        advance_one(&mut state, &mut executor, &Unasked, &mut storage),
+        None
+    );
+    assert_eq!(state.pc, Pc(3));
+    assert_eq!(state.last, succeeded(3));
+    assert_eq!(called(&executor), vec![id(2), id(3), id(3)]);
+}
+
+#[test]
+fn a_rerun_that_fails_the_deployment_clears_its_started_record() {
+    let mut executor = FakeExecutor::new();
+    let mut storage = FakeStorage::new();
+    let mut state = reboot_in_step_3(&mut executor, Some(StepProgress(vec![9])), &mut storage);
+    fails_with_code(&mut executor, 3);
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut Vec::new(),
+    );
+    let failure = Failure {
+        node: id(3),
+        cause: FailureCause::Step(StepFailure::Code(5)),
+    };
+    assert_eq!(stop, Stop::Failed(failure));
+    assert_eq!(state.last, failed(3, StepFailure::Code(5)));
+    assert_eq!(state.started, None);
+    assert_eq!(state.progress, None);
+    assert_eq!(load(&mut storage).unwrap(), Some(state));
+}
+
+#[test]
+fn an_interrupted_step_runs_again_after_a_crash_when_its_condition_is_now_false() {
+    // A typed action runs again after a crash.
     let restart = step(3, json!({ "restart": { "into": "installed_os" } }));
     let mut executor = FakeExecutor::new();
-    let mut holds = FakeProbe::new();
-    holds.file(&path(3), Ok(true));
+    let holds = step_3_holds();
     let mut storage = FakeStorage::new();
-    let mut state = start(skip_program(restart));
+    let mut state = start(rerun_program(restart));
     // The root, then step 2.
     for _ in 0..2 {
         assert_eq!(
@@ -2428,9 +2545,11 @@ fn a_step_skipped_after_a_crash_clears_its_progress() {
     let mut state = load(&mut storage).unwrap().expect("a saved state");
     assert_eq!(state.pc, Pc(2));
     assert_eq!(state.in_flight, Some(InFlight { node: id(3) }));
+    assert_eq!(state.started, Some(Started { node: id(3) }));
     assert_eq!(state.progress, Some(StepProgress(vec![9])));
 
-    // After the crash, step 3's condition is false, so the run skips it.
+    // After the crash, step 3's condition is false. The step has started,
+    // so it runs again with its progress.
     let fails = FakeProbe::new();
     assert_eq!(
         advance_one(&mut state, &mut executor, &fails, &mut storage),
@@ -2440,9 +2559,58 @@ fn a_step_skipped_after_a_crash_clears_its_progress() {
     assert_eq!(saved, state);
     assert_eq!(saved.pc, Pc(3));
     assert_eq!(saved.in_flight, None);
+    assert_eq!(saved.started, None);
     assert_eq!(saved.progress, None);
-    assert_eq!(saved.last, succeeded(2));
+    assert_eq!(saved.last, succeeded(3));
+    assert_eq!(called(&executor), vec![id(2), id(3)]);
+    assert_eq!(executor.calls()[1].progress, Some(StepProgress(vec![9])));
+}
+
+#[test]
+fn a_step_whose_condition_is_false_when_the_run_first_reaches_it_is_skipped() {
+    let mut executor = FakeExecutor::new();
+    let mut state = start(rerun_program(command(3)));
+    let mut events = Vec::new();
+    let stop = run(&mut state, &mut executor, &FakeProbe::new(), &mut events);
+    assert_eq!(stop, Stop::Finished);
     assert_eq!(called(&executor), vec![id(2)]);
+    assert_eq!(state.last, succeeded(2));
+    assert_eq!(state.started, None);
+    assert_eq!(
+        logged(&events, id(3)),
+        ["Step skipped, because its condition is false"]
+    );
+}
+
+#[test]
+fn a_saved_started_record_loads_only_when_it_names_the_step_at_pc() {
+    let mut vars = Vars::new();
+    vars.set(
+        name("Password"),
+        "hunter2-secret",
+        Sensitivity::Secret,
+        SetSource::Prompt,
+    )
+    .unwrap();
+    let program = program(vec![command(2), command(3)]);
+    let mut state = RunState::new(DeploymentId(Uuid::nil()), program, vars);
+    state.pc = Pc(1);
+    state.started = Some(Started { node: id(2) });
+    let mut storage = FakeStorage::new();
+    save(&mut storage, &state).unwrap();
+    assert_eq!(load(&mut storage), Ok(Some(state.clone())));
+
+    state.started = Some(Started { node: id(3) });
+    save(&mut storage, &state).unwrap();
+    let error = load(&mut storage).expect_err("step 3 is not at `pc`");
+    assert_eq!(
+        error,
+        LoadError::Started {
+            node: id(3),
+            pc: Pc(1)
+        }
+    );
+    assert!(!error.to_string().contains("hunter2"), "{error}");
 }
 
 #[test]
