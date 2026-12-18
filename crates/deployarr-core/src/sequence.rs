@@ -51,7 +51,10 @@ impl<A: DeserializeOwned> TaskSequence<A> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a task sequence's JSON does not parse. It is written as
+/// `{"path": "...", "message": "..."}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParseError {
     path: String,
     message: String,
@@ -62,6 +65,11 @@ impl ParseError {
     /// It is `.` when the document itself is at fault.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Why the field failed.
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
