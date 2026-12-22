@@ -372,12 +372,12 @@ fn create_file(path: &Path, secret: bool) -> io::Result<fs::File> {
 /// Makes a folder's entries durable. Windows offers no such call on a
 /// folder, and NTFS journals renames.
 #[cfg(unix)]
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     fs::File::open(path)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
