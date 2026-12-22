@@ -4,8 +4,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use axum::http::Uri;
 use rustls::pki_types::ServerName;
 use serde::Deserialize;
+
+use crate::pki::loopback_names;
 
 /// The settings that the config file gives.
 #[derive(Debug, Clone)]
@@ -26,6 +29,11 @@ pub struct Config {
     /// When the file leaves it out, it is the folder `ui` beside the
     /// server's executable.
     pub ui_dir: PathBuf,
+    /// The URL that agents use to reach the server, such as
+    /// `https://deploy.example.lan:8443`, written without a path. The agent
+    /// config file holds it. Its host is a name that the server certificate
+    /// covers.
+    pub server_url: Option<String>,
 }
 
 /// The file as TOML gives it, before the checks.
@@ -38,6 +46,7 @@ struct File {
     #[serde(default)]
     admin_allow_remote: bool,
     ui_dir: Option<PathBuf>,
+    server_url: Option<String>,
 }
 
 impl Config {
@@ -66,6 +75,10 @@ impl Config {
             })?;
             certificate_names.push(parsed);
         }
+        let server_url = file
+            .server_url
+            .map(|url| check_server_url(&url, &certificate_names))
+            .transpose()?;
         Ok(Self {
             data_dir: base.join(file.data_dir),
             listen: file.listen,
@@ -75,7 +88,60 @@ impl Config {
                 Some(dir) => base.join(dir),
                 None => default_ui_dir()?,
             },
+            server_url,
         })
+    }
+}
+
+/// Checks that `url` is `https://` and a host with an optional port, and
+/// that the server certificate covers the host. Returns it without a
+/// trailing `/`.
+fn check_server_url(
+    url: &str,
+    certificate_names: &[ServerName<'static>],
+) -> anyhow::Result<String> {
+    let form = "`server_url` is `https://` and a host with an optional port, such as `https://deploy.example.lan:8443`";
+    let uri: Uri = url
+        .parse()
+        .map_err(|_| anyhow::anyhow!("`server_url` holds {url:?}. {form}"))?;
+    let authority = match (uri.scheme_str(), uri.authority()) {
+        (Some("https"), Some(authority))
+            if !authority.as_str().contains('@')
+                && matches!(uri.path(), "" | "/")
+                && uri.query().is_none()
+                && !url.ends_with('?') =>
+        {
+            authority
+        }
+        _ => bail!("`server_url` holds {url:?}. {form}"),
+    };
+    let host = authority.host();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    let covered = ServerName::try_from(host).is_ok_and(|name| {
+        certificate_names
+            .iter()
+            .chain(&loopback_names())
+            .any(|covered| same_name(covered, &name))
+    });
+    if !covered {
+        bail!(
+            "the host {host:?} of `server_url` is not in `certificate_names`, so an agent would refuse the server certificate"
+        );
+    }
+    Ok(format!("https://{authority}"))
+}
+
+/// Whether two names are the same, ignoring the case of a DNS name.
+fn same_name(a: &ServerName<'_>, b: &ServerName<'_>) -> bool {
+    match (a, b) {
+        (ServerName::DnsName(a), ServerName::DnsName(b)) => {
+            a.as_ref().eq_ignore_ascii_case(b.as_ref())
+        }
+        (ServerName::IpAddress(a), ServerName::IpAddress(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -161,6 +227,44 @@ mod tests {
         );
         let config = Config::parse(&text, Path::new("etc")).unwrap();
         assert_eq!(config.data_dir, absolute);
+    }
+
+    #[test]
+    fn the_server_url_names_a_host_that_the_certificate_covers() {
+        let base = "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\n\
+                    certificate_names = [\"Deploy.Example.lan\", \"192.0.2.10\", \"2001:db8::10\"]\n";
+        let config = Config::parse(base, Path::new("")).unwrap();
+        assert_eq!(config.server_url, None);
+        for (url, stored) in [
+            (
+                "https://deploy.example.lan:8443",
+                "https://deploy.example.lan:8443",
+            ),
+            ("https://DEPLOY.example.lan/", "https://DEPLOY.example.lan"),
+            ("https://192.0.2.10:8443/", "https://192.0.2.10:8443"),
+            ("https://[2001:db8::10]:8443", "https://[2001:db8::10]:8443"),
+            ("https://localhost:8443", "https://localhost:8443"),
+            ("https://[::1]:8443", "https://[::1]:8443"),
+        ] {
+            let config =
+                Config::parse(&format!("{base}server_url = {url:?}\n"), Path::new("")).unwrap();
+            assert_eq!(config.server_url.as_deref(), Some(stored), "{url}");
+        }
+        for url in [
+            "http://deploy.example.lan:8443",
+            "https://deploy.example.lan:8443/api",
+            "https://deploy.example.lan:8443?x=1",
+            "https://user@deploy.example.lan:8443",
+            "deploy.example.lan:8443",
+            "https://other.example.lan:8443",
+            "https://192.0.2.11:8443",
+            "not a url",
+            "",
+        ] {
+            let error =
+                Config::parse(&format!("{base}server_url = {url:?}\n"), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("server_url"), "{url}: {error}");
+        }
     }
 
     #[test]

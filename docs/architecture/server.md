@@ -12,9 +12,9 @@
 
 ## Config file
 
-`deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none.
+`deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote` and `ui_dir` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, and `server_url` are optional:
 
 ```toml
 data_dir = "data"
@@ -22,6 +22,7 @@ listen = ["0.0.0.0:8443"]
 certificate_names = ["deploy.example.lan", "192.0.2.10"]
 admin_allow_remote = false
 ui_dir = "ui"
+server_url = "https://deploy.example.lan:8443"
 ```
 
 - `data_dir` is the data folder. A relative path is relative to the config file's folder, because a Windows service starts in `System32`.
@@ -30,7 +31,8 @@ ui_dir = "ui"
 - `admin_allow_remote` lets the admin API and the web UI answer a client at any address. It is `false` when the file leaves it out, so they answer only `127.0.0.1` and `::1`, and each start with it on logs a warning ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). See [Admin API](#admin-api).
 - `ui_dir` is the folder of the web UI's files, which `cargo xtask ui` writes. A relative path is relative to the config file's folder. When the file leaves it out, it is the folder `ui` beside the server's executable (design decision). A start whose folder holds no `index.html` logs a warning and still serves. See [Build and serve](web-ui.md#build-and-serve).
 - On an installed server, the UI goes in `/usr/local/share/deployarr/ui` on Linux, and the config names that folder as `ui_dir`. On Windows, it goes in the folder `ui` beside `deployarr-server.exe`, the default, so the config leaves `ui_dir` out ([Owner input on #787](https://github.com/Tsukidy/deployarr/issues/787#issuecomment-7962646007)). [Stop](#stop) describes the systemd unit and the Windows service.
-- An unknown key, or a name that is neither a DNS name nor an IP address, stops the start.
+- `server_url` is the URL that agents use to reach the server, which the [agent config file](#agent-config-file) holds. It is `https://` and a host with an optional port, with no path. Its host is a name in `certificate_names`, or `localhost`, `127.0.0.1`, or `::1`, so that the server certificate covers it. `agent-config` refuses to run when the file leaves it out. The server takes the URL from the config file because a server can have several names and addresses, and only the admin knows which one the PCs reach (design decision).
+- An unknown key, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
 
@@ -90,11 +92,25 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
 
 The agent API answers under `/api/v1/agent`, versioned as the admin API is (design decision). It answers a client at any address in `listen`. A path under `/api/v1/agent` that names no route gets 404.
 
+- The agent tells the server which PC it is by its adapters' MAC addresses, and the server matches them against the [pre-staged records](#pre-staged-records). In M2 the server runs only the `PreStaged` resolver, and answers no match otherwise ([Owner input on #7, Q1](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)).
+- Each deployment gets a random credential, 32 bytes written as 64 lowercase hex digits. Registration returns it, and the server keeps only its SHA-256. A call on a route under a deployment sends it as `Authorization: Bearer <credential>`, and the server refuses the call without it ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The credential is random, so a plain SHA-256 is enough to keep it, and the server needs no slow password hash (design decision).
+- `deployarr_core::agent_api` holds the types of the registration, its answer, the manifest, and the credential, so the agent reads the answer the server writes.
+
 | Route | Answer |
 | --- | --- |
-| `GET /api/v1/agent/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 404 when the store does not hold it, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
+| `POST /api/v1/agent/registrations` | Registers the PC whose identity facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}]}`, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
+| `GET /api/v1/agent/deployments/{id}/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 401 without the credential of deployment `{id}`, whether or not the server holds that deployment. 404 when the deployment's manifest holds no blob with that SHA-256, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
 
-The registration ticket makes the blob route check the deployment's credential ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). Until then it answers any client.
+### Registration
+
+- The server keeps the usable facts with `UsableIdentity::from_gathered`, so a blank MAC address or a placeholder, such as `00:00:00:00:00:00`, never matches. It reads each usable `mac` fact as a MAC address and finds the record for it. A fact of another kind matches nothing in M2.
+- No record answers `"no_match"`. Records for more than one of the PC's MAC addresses answer `{"ambiguous": {"macs"}}`, so a PC never gets a sequence that one of two records picked (design decision). The admin deletes a record to fix it.
+- One record gives the wipe authority through `WipeAuthority::from_pre_staged_match`, with the usable identity and the kind `mac`, as [Wipe safety](order-lookup.md#wipe-safety) says. The deployment stores it.
+- The server creates the deployment with its own ID, a random version 4 UUID, and pins the latest version of the record's task sequence. It applies the record's variables, then the sequence's `default_vars` with `DefaultVars::apply`, as [Variables](task-sequence-engine.md#variables) says. So a record's variable keeps its value over a default for the same name. It plans the program with `plan::plan` with no expansions, no images, and the built-in readiness defaults, as the save check does. Then it freezes the [content manifest](#content-store).
+- A default that fails stores the deployment as Failed, with the error that names the `default_vars` entry, and the answer holds the error. A plan that fails, or a `ContentRef` that the content library does not hold, does the same (design decision). The PC's disk has not changed at that point.
+- The server stores the deployment and its manifest in one transaction, so a crash leaves the whole deployment or none.
+- A PC has at most one running deployment. A unique index on the record's MAC address for running deployments enforces it, also for two registrations at the same time.
+- A registration repeated after a crash answers the PC's running deployment: its ID, the program, the variables, and the manifest that the server stored, with status 200 and a new credential. The server keeps only the credential's hash and cannot send the old one again, so the new credential replaces it, and the old one stops working (design decision). The pinned version and the frozen manifest stay, so a later save or upload does not change them. A Failed deployment is not running, so the next registration of that PC creates a new deployment.
 
 ## Content store
 
@@ -102,8 +118,28 @@ The registration ticket makes the blob route check the deployment's credential (
 - An upload writes the body to a new file in `content/tmp/` as it arrives, hashes it on the way, and flushes it to disk. Then it renames the file to its hash. A crash leaves no blob under the hash, only the temporary file, and each start deletes `content/tmp/` and its files.
 - When the store already holds the hash, the upload deletes its temporary file and keeps the one blob. Two uploads of the same bytes at the same time keep one blob too.
 - A `ContentRef` names a file in the content library, and planning a deployment resolves it ([Owner input on #7, Q3](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The library is the `content_library` table. It maps each name to the SHA-256 and size of a blob. An upload under a name that the library holds points the name at the new blob, and the old blob stays (design decision).
-- `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. The registration ticket keeps the manifest with the deployment, so a later upload under the same name does not change it.
+- `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. [Registration](#registration) keeps the manifest with the deployment in the `deployment_content` table, so a later upload under the same name does not change it. The agent reads only the blobs of its own deployment's manifest.
 - The server never deletes a blob yet.
+
+## Agent config file
+
+One agent config file holds the server URL and the CA certificate ([Owner input on #7, Q2](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). `deployarr-server --config <file> agent-config <output file>` writes it. `deployarr-agent install` copies it onto the PC, and M3's boot image builder writes the same file into the boot image. See [Agent](agent.md#agent) and [Boot image](boot-image.md#boot-image).
+
+The file is TOML, as the server's config file is (design decision). It holds two keys, and `deployarr_core::agent_api::AgentConfig` reads it:
+
+```toml
+server_url = "https://deploy.example.lan:8443"
+ca_certificate = """
+-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----
+"""
+```
+
+- `server_url` is the config's `server_url`. The agent API's routes are under it.
+- `ca_certificate` is the private CA's certificate in PEM form, as `ca-cert` prints it. The agent trusts it and nothing else.
+- The file holds no secret. The deployment's credential comes from registration, not from this file.
+- The command writes the file under a `.new` name beside the output file, flushes it, and renames it over the output file. A crash leaves the old file or the whole new one.
 
 ## Private CA
 

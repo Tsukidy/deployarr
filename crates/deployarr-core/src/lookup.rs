@@ -58,7 +58,10 @@ impl fmt::Display for IdentityKind {
 }
 
 /// One identity fact that the agent gathered from the PC.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It is written as `{"kind": "mac", "value": "00:15:5D:01:02:03"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IdentityFact {
     pub kind: IdentityKind,
     pub value: String,

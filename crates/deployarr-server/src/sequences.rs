@@ -112,6 +112,28 @@ pub async fn get(
     .context("read a task sequence version")
 }
 
+/// Returns the latest version of a sequence and its stored JSON, or `None`
+/// when the sequence is not stored.
+pub async fn latest(
+    pool: &SqlitePool,
+    id: &TaskSequenceId,
+) -> anyhow::Result<Option<(u32, String)>> {
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT version, document FROM task_sequence_versions WHERE sequence_id = ? \
+         ORDER BY version DESC LIMIT 1",
+    )
+    .bind(id.as_str())
+    .fetch_optional(pool)
+    .await
+    .context("read the latest version of a task sequence")?;
+    row.map(|(version, document)| {
+        let version = u32::try_from(version)
+            .with_context(|| format!("the stored version {version} of {id}"))?;
+        Ok((version, document))
+    })
+    .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

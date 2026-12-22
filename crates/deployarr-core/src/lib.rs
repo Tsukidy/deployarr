@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod action;
 pub mod addon;
+pub mod agent_api;
 pub mod catalog;
 pub mod condition;
 pub mod end_state;
