@@ -7,3 +7,7 @@ publish.workspace = true
 
 [dependencies]
 object = { version = "0.41.0", default-features = false, features = ["read_core", "pe"] }
+# `cargo xtask ui` runs wasm-bindgen as a library, so the build needs no
+# wasm-bindgen command. It must be the exact version of deployarr-ui's
+# `wasm-bindgen`. Change both together.
+wasm-bindgen-cli-support = "=0.2.130"

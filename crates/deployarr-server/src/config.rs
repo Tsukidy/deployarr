@@ -1,0 +1,185 @@
+//! The server's config file, parsed into typed values where it enters.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use rustls::pki_types::ServerName;
+use serde::Deserialize;
+
+/// The settings that the config file gives.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The folder that holds the database and the certificates. A relative
+    /// path in the file is relative to the folder of the file.
+    pub data_dir: PathBuf,
+    /// Each address that the HTTPS listener binds.
+    pub listen: Vec<SocketAddr>,
+    /// The DNS names and IP addresses that the server certificate covers,
+    /// besides the loopback names that it always covers.
+    pub certificate_names: Vec<ServerName<'static>>,
+    /// Whether the admin API and the web UI answer a client at any address.
+    /// Off by default, so they answer only `127.0.0.1` and `::1`.
+    pub admin_allow_remote: bool,
+    /// The folder of the web UI's files, which `cargo xtask ui` writes. A
+    /// relative path in the file is relative to the folder of the file.
+    /// When the file leaves it out, it is the folder `ui` beside the
+    /// server's executable.
+    pub ui_dir: PathBuf,
+}
+
+/// The file as TOML gives it, before the checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    data_dir: PathBuf,
+    listen: Vec<SocketAddr>,
+    certificate_names: Vec<String>,
+    #[serde(default)]
+    admin_allow_remote: bool,
+    ui_dir: Option<PathBuf>,
+}
+
+impl Config {
+    /// Reads and checks the config file at `path`.
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("read the config file {}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new(""));
+        Self::parse(&text, base)
+            .with_context(|| format!("check the config file {}", path.display()))
+    }
+
+    /// Parses config text. A relative `data_dir` or `ui_dir` is joined to
+    /// `base`.
+    pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
+        let file: File = toml::from_str(text)?;
+        if file.listen.is_empty() {
+            bail!("`listen` names no address");
+        }
+        let mut certificate_names = Vec::with_capacity(file.certificate_names.len());
+        for name in file.certificate_names {
+            let parsed = ServerName::try_from(name.clone()).map_err(|_| {
+                anyhow::anyhow!(
+                    "`certificate_names` holds {name:?}, which is not a DNS name or an IP address"
+                )
+            })?;
+            certificate_names.push(parsed);
+        }
+        Ok(Self {
+            data_dir: base.join(file.data_dir),
+            listen: file.listen,
+            certificate_names,
+            admin_allow_remote: file.admin_allow_remote,
+            ui_dir: match file.ui_dir {
+                Some(dir) => base.join(dir),
+                None => default_ui_dir()?,
+            },
+        })
+    }
+}
+
+/// The folder `ui` beside the server's executable.
+fn default_ui_dir() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe().context("find the server's executable")?;
+    let folder = exe.parent().context("find the executable's folder")?;
+    Ok(folder.join("ui"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_file_parses_into_typed_values() {
+        let config = Config::parse(
+            r#"
+            data_dir = "data"
+            listen = ["0.0.0.0:8443", "[::1]:8443"]
+            certificate_names = ["deploy.example.lan", "192.0.2.10", "2001:db8::10"]
+            "#,
+            Path::new("etc"),
+        )
+        .unwrap();
+        assert_eq!(config.data_dir, Path::new("etc").join("data"));
+        assert_eq!(
+            config.listen,
+            [
+                "0.0.0.0:8443".parse::<SocketAddr>().unwrap(),
+                "[::1]:8443".parse().unwrap()
+            ]
+        );
+        assert_eq!(
+            config.certificate_names,
+            [
+                ServerName::try_from("deploy.example.lan")
+                    .unwrap()
+                    .to_owned(),
+                ServerName::try_from("192.0.2.10").unwrap().to_owned(),
+                ServerName::try_from("2001:db8::10").unwrap().to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_admin_api_answers_only_loopback_unless_the_file_opens_it() {
+        let base = "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n";
+        let closed = Config::parse(base, Path::new("")).unwrap();
+        assert!(!closed.admin_allow_remote);
+        let open =
+            Config::parse(&format!("{base}admin_allow_remote = true\n"), Path::new("")).unwrap();
+        assert!(open.admin_allow_remote);
+    }
+
+    #[test]
+    fn the_ui_folder_is_beside_the_executable_unless_the_file_names_one() {
+        let base = "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n";
+        let default = Config::parse(base, Path::new("etc")).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(default.ui_dir, exe.parent().unwrap().join("ui"));
+        let named = Config::parse(&format!("{base}ui_dir = \"web\"\n"), Path::new("etc")).unwrap();
+        assert_eq!(named.ui_dir, Path::new("etc").join("web"));
+    }
+
+    #[test]
+    fn an_absolute_data_dir_stays_as_written() {
+        let absolute = std::env::temp_dir().join("deployarr-data");
+        let text = format!(
+            "data_dir = {:?}\nlisten = [\"127.0.0.1:8443\"]\ncertificate_names = []\n",
+            absolute.to_str().unwrap()
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(config.data_dir, absolute);
+    }
+
+    #[test]
+    fn a_file_with_no_listen_address_is_refused() {
+        let error = Config::parse(
+            "data_dir = \"d\"\nlisten = []\ncertificate_names = []\n",
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("listen"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_is_neither_dns_nor_ip_is_refused() {
+        let error = Config::parse(
+            "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = [\"not a name\"]\n",
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("not a name"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_or_missing_key_is_refused() {
+        for text in [
+            "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\nport = 1\n",
+            "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\n",
+            "data_dir = \"d\"\nlisten = [\"not an address\"]\ncertificate_names = []\n",
+        ] {
+            assert!(Config::parse(text, Path::new("")).is_err(), "{text}");
+        }
+    }
+}

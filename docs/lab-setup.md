@@ -33,8 +33,10 @@ sudo apt-get update
 ```
 
 ```bash
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools p7zip-full osslsigncode python3-venv git xorriso
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools 7zip osslsigncode python3-venv git xorriso
 ```
+
+[Check the lab](#5-check-the-lab) tests that each of these packages is installed. `tools/lab/packages.txt` lists them for the check. A unit test in `tools/lab/test_check_summary.py` fails when that file and this command list different packages, so a change to the command changes the file too.
 
 The list has `dnsmasq-base` and not `dnsmasq`. The `dnsmasq` package adds a system service that holds UDP port 67 on every interface.
 
@@ -145,12 +147,13 @@ sudo tools/lab/check.sh
 The check takes about a minute. It starts a packet capture and the [PXE prototype](../tools/pxe-prototype/README.md), and boots the three VMs to their network boot with no screen. The prototype serves a 1 KB unsigned test program in place of the Windows boot program. The check then prints one line for each test:
 
 - The host's CPU has the eight processor features that the [Test lab](roadmap.md#test-lab) section lists. The check reads the `flags` line of each processor in `/proc/cpuinfo`, and a feature counts only when every line lists it. A `FAIL` line names each missing feature and its flag. The VM tests run either way.
+- Each package that [step 1](#1-install-the-packages) installs is installed. The check asks `dpkg-query` for each package in `tools/lab/packages.txt`, and only the status `installed` counts. `versions.txt` says `missing` for a package that is not installed, and a `FAIL` line names each one. The other tests run either way.
 - Each VM's PXE DISCOVER carries option 93 and option 97 with the VM's UUID.
 - Each VM gets an address from dnsmasq.
 - The PXE prototype answers each VM on port 4011.
 - Each UEFI VM refuses the unsigned program with `Access Denied`, so Secure Boot is on.
 
-The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `vms.tsv` with the name, MAC address, SMBIOS UUID, and option 93 value of each VM that the check boots, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
+The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `vms.tsv` with the name, MAC address, SMBIOS UUID, and option 93 value of each VM that the check boots, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component and of each step 1 package, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
 
 To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all three. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, or `bios`, or a name given twice, prints the usage and stops.
 
@@ -715,11 +718,11 @@ Add `LAB_NET=<n>` after `env` for another lab network. With a value of `LAB_EXCL
 
 While another lab network runs, `up` makes no change. It prints one line for each lab network that runs, such as `Not taking the lab host for a timing run: lab network 1 runs. Stop it first with sudo env LAB_NET=1 tools/lab/network.sh down.`, and exits with code 1. A lab network runs when its bridge or one of its namespaces exists, or one of its VMs runs. `down` does not stop VMs, so after that line, one line names each VM of that lab network that runs, such as `Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.`
 
-Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`, which every user can read. `status` of every lab network that runs then ends with `The lab host is held for a timing run by lab network <n>.` While the default lab network is down, its `status` stops at its first line with `Device "br-lab" does not exist.` and exit code 1, before the hold line. While the hold lasts:
+Otherwise `up` builds the lab network as usual and writes its number to `/run/deployarr-lab.hold`, which every user can read. `status` of every lab network then ends with `The lab host is held for a timing run by lab network <n>.`, also of a lab network that is down or partly built. In place of each link that is missing, `status` prints a line such as `br-lab is missing` or `tap-uefi is missing`, goes on, and exits with code 0. While the hold lasts:
 
 - `network.sh up` of any other lab network, and `vm.sh` and `check.sh` in it, refuse before they create anything. They print `The lab host is held for a timing run by lab network <n>. Wait for it to end, or end it with sudo env LAB_NET=<n> tools/lab/network.sh down.` and exit with code 1.
 - The holding lab network's own `up`, `vm.sh`, and `check.sh` work.
-- `down` of every lab network works, and so does `status` of every lab network that runs.
+- `down` of every lab network works, and so does `status` of every lab network.
 - A hold file that the script cannot read counts as a hold. The script prints `Cannot read /run/deployarr-lab.hold, so a lab network may hold the lab host for a timing run.` with the `chmod` command that fixes it, and exits with code 1.
 
 The hold ends when the holding lab network runs `up` without `LAB_EXCLUSIVE=1`, or runs `down`. `/run` does not survive a reboot, so a reboot ends it too.

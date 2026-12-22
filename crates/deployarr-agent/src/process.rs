@@ -9,7 +9,9 @@
 //! on running.
 //!
 //! Given a [`crate::var`] channel, the runner adds its address to the step's
-//! environment, so the step's processes can read and set variables.
+//! environment, and puts the agent's folder first in the step's `PATH`, so
+//! the step's processes can run `deployarr-agent var get` and `var set` by
+//! name.
 //!
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` and
 //! `docs/architecture/agent.md#agent` hold the rules.
@@ -21,14 +23,14 @@ use std::ffi::OsString;
 use std::fmt;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use deployarr_core::action::{ExitCodes, StepLimits};
 use deployarr_engine::ExecOutcome;
 use windows::Win32::Foundation::{
-    E_FAIL, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_TIMEOUT, HANDLE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    E_FAIL, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_TIMEOUT, HANDLE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -41,7 +43,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOW,
     TerminateProcess, WaitForSingleObject,
 };
-use windows::core::{PCWSTR, PWSTR, WIN32_ERROR};
+use windows::core::{HRESULT, PCWSTR, PWSTR, WIN32_ERROR};
 
 use crate::var::{ADDRESS_VAR, Address};
 
@@ -59,6 +61,49 @@ const END_TREE_WAIT: Duration = Duration::from_secs(30);
 
 /// How often the runner checks whether the job is empty.
 const END_TREE_POLL: Duration = Duration::from_millis(10);
+
+/// The variable that names the folders where Windows and the shells look for
+/// a program that a command names without a folder.
+const PATH_VAR: &str = "PATH";
+
+/// The folder of the agent's exe, which the runner puts first in the `PATH`
+/// of a step that has a variable channel, or the error that kept the agent
+/// from finding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDir(Result<PathBuf, HRESULT>);
+
+impl AgentDir {
+    /// The folder `dir`, such as the folder of the agent that `cargo test`
+    /// built.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self(Ok(dir.into()))
+    }
+
+    /// The folder of the running exe, from [`std::env::current_exe`]. In the
+    /// `deployarr-agent` binary, that is the agent's folder. When the call
+    /// fails, a step with a channel fails with its error before its process
+    /// starts.
+    pub fn current() -> Self {
+        let dir = match std::env::current_exe() {
+            Ok(exe) => exe
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or(ERROR_PATH_NOT_FOUND.to_hresult()),
+            Err(error) => Err(match error.raw_os_error() {
+                Some(code) if code != 0 => WIN32_ERROR(code.cast_unsigned()).to_hresult(),
+                _ => E_FAIL,
+            }),
+        };
+        Self(dir)
+    }
+
+    fn path(&self) -> Result<&Path, RunError> {
+        self.0.as_deref().map_err(|&code| RunError {
+            stage: Stage::FindAgent,
+            error: code.into(),
+        })
+    }
+}
 
 /// How a step's process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,6 +140,9 @@ pub enum Stage {
     /// Checking the command line, the working folder, or the script path, or
     /// finding `powershell.exe`.
     Prepare,
+    /// Finding the agent's folder, which the `PATH` of a step with a channel
+    /// starts with.
+    FindAgent,
     CreateJob,
     StartProcess,
     AssignToJob,
@@ -108,6 +156,7 @@ impl fmt::Display for Stage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Prepare => "prepare the step's process",
+            Self::FindAgent => "find the folder of the agent's exe for the step's `PATH`",
             Self::CreateJob => "create the step's job object",
             Self::StartProcess => "start the step's process",
             Self::AssignToJob => "put the step's process in its job object",
@@ -149,7 +198,8 @@ impl std::error::Error for RunError {}
 /// in the agent's working folder when it is `None`.
 ///
 /// The process gets the agent's environment. With a `channel`, it also gets
-/// the channel's address in [`ADDRESS_VAR`].
+/// the channel's address in [`ADDRESS_VAR`], and `agent`'s folder first in
+/// its `PATH`. Without a channel, `agent` is not read.
 ///
 /// `CreateProcessW` gets the command line unchanged, with no application
 /// name. So Windows finds the program the way `CreateProcessW` does, and no
@@ -158,16 +208,28 @@ impl std::error::Error for RunError {}
 /// # Errors
 ///
 /// A [`RunError`] when a Windows call fails. A command line or a working
-/// folder that holds NUL fails with `ERROR_INVALID_PARAMETER`.
+/// folder that holds NUL fails with `ERROR_INVALID_PARAMETER`. With a
+/// channel, an `agent` whose folder the agent could not find fails with
+/// [`Stage::FindAgent`].
 pub fn run_command(
     command: &str,
     working_dir: Option<&str>,
     limits: &StepLimits,
     channel: Option<&Address>,
+    agent: &AgentDir,
 ) -> Result<Exit, RunError> {
     let command_line = wide(command)?;
     let working_dir = working_dir.map(wide).transpose()?;
-    run(None, command_line, working_dir.as_deref(), limits, channel)
+    let environment = channel
+        .map(|channel| environment(channel.as_str(), agent))
+        .transpose()?;
+    run(
+        None,
+        command_line,
+        working_dir.as_deref(),
+        limits,
+        environment,
+    )
 }
 
 /// Runs a `RunPowerShell` step: `powershell.exe -NoProfile -ExecutionPolicy
@@ -179,18 +241,21 @@ pub fn run_command(
 /// and quotes the script path and each argument so that the C runtime's
 /// rules read each one back unchanged. The process gets the agent's
 /// environment. With a `channel`, it also gets the channel's address in
-/// [`ADDRESS_VAR`].
+/// [`ADDRESS_VAR`], and `agent`'s folder first in its `PATH`. Without a
+/// channel, `agent` is not read.
 ///
 /// # Errors
 ///
 /// A [`RunError`] when a Windows call fails. A script path or an argument
 /// that holds NUL, or a script path that is not valid Unicode, fails with
-/// `ERROR_INVALID_PARAMETER`.
+/// `ERROR_INVALID_PARAMETER`. With a channel, an `agent` whose folder the
+/// agent could not find fails with [`Stage::FindAgent`].
 pub fn run_powershell(
     script: &Path,
     args: &[String],
     limits: &StepLimits,
     channel: Option<&Address>,
+    agent: &AgentDir,
 ) -> Result<Exit, RunError> {
     let script = script
         .to_str()
@@ -208,7 +273,16 @@ pub fn run_powershell(
         push_arg(&mut command, arg);
     }
     let application = wide(&powershell)?;
-    run(Some(&application), wide(&command)?, None, limits, channel)
+    let environment = channel
+        .map(|channel| environment(channel.as_str(), agent))
+        .transpose()?;
+    run(
+        Some(&application),
+        wide(&command)?,
+        None,
+        limits,
+        environment,
+    )
 }
 
 /// Appends `arg` in double quotes, by the rules that the C runtime and
@@ -270,18 +344,59 @@ fn wide(text: &str) -> Result<Vec<u16>, RunError> {
     Ok(text.encode_utf16().chain([0]).collect())
 }
 
-/// The environment block for a step's process: the agent's own variables,
-/// with [`ADDRESS_VAR`] set to the channel's address in place of any value it
-/// had.
+/// The environment block for a step's process with the channel at
+/// `address`: the agent's own variables, as [`environment_block`] changes them.
+///
+/// # Errors
+///
+/// A [`RunError`] at [`Stage::FindAgent`] when the agent could not find its
+/// folder. Then the step's process does not start, because its `PATH` would
+/// lack the agent.
+fn environment(address: &str, agent: &AgentDir) -> Result<Vec<u16>, RunError> {
+    Ok(environment_block(
+        std::env::vars_os(),
+        address,
+        agent.path()?,
+    ))
+}
+
+/// The environment block of `vars`, with two changes.
+///
+/// - [`ADDRESS_VAR`] holds `address`, in place of any value it had.
+/// - `PATH` starts with `agent_dir`, then a `;`, then the value that `vars`
+///   gave it, unchanged. When `vars` gives `PATH` no value, or an empty one,
+///   it is `agent_dir` alone. Windows compares names without regard to case,
+///   so the block keeps one `PATH`, with the name and the value of the first
+///   one in `vars`.
 ///
 /// The block is sorted by name without regard to case, as Windows keeps its
 /// own. Each entry is `name=value` and a NUL, and one more NUL ends the
 /// block.
-fn environment(channel: &Address) -> Vec<u16> {
-    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case(ADDRESS_VAR))
-        .collect();
-    vars.push((ADDRESS_VAR.into(), channel.as_str().into()));
+fn environment_block(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    address: &str,
+    agent_dir: &Path,
+) -> Vec<u16> {
+    let mut path = None;
+    let mut kept = Vec::new();
+    for (name, value) in vars {
+        if name.eq_ignore_ascii_case(PATH_VAR) {
+            if path.is_none() {
+                path = Some((name, value));
+            }
+        } else if !name.eq_ignore_ascii_case(ADDRESS_VAR) {
+            kept.push((name, value));
+        }
+    }
+    let mut vars = kept;
+    let (name, rest) = path.unwrap_or_else(|| (PATH_VAR.into(), OsString::new()));
+    let mut value = agent_dir.as_os_str().to_owned();
+    if !rest.is_empty() {
+        value.push(";");
+        value.push(rest);
+    }
+    vars.push((name, value));
+    vars.push((ADDRESS_VAR.into(), address.into()));
     vars.sort_by_cached_key(|(name, _)| {
         name.encode_wide()
             .map(|unit| match u8::try_from(unit) {
@@ -313,15 +428,15 @@ fn error_at(stage: Stage) -> impl FnOnce(windows::core::Error) -> RunError {
 }
 
 /// Starts the process suspended, puts it in a new job object, resumes it, and
-/// waits for it within the step's time limit.
+/// waits for it within the step's time limit. With no `environment` block,
+/// the process gets the agent's environment.
 fn run(
     application: Option<&[u16]>,
     mut command_line: Vec<u16>,
     working_dir: Option<&[u16]>,
     limits: &StepLimits,
-    channel: Option<&Address>,
+    environment: Option<Vec<u16>>,
 ) -> Result<Exit, RunError> {
-    let environment = channel.map(environment);
     let job = Job::create()?;
     let startup = STARTUPINFOW {
         cb: u32::try_from(size_of::<STARTUPINFOW>()).expect("STARTUPINFOW fits in a u32"),

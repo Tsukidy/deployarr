@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use deployarr_core::lookup::Resolver;
+use deployarr_core::program::Author;
 use deployarr_core::store::{Redactor, Sensitivity, SetSource, Vars};
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
@@ -159,14 +160,16 @@ fn a_copy_of_an_old_secret_is_masked_after_the_secret_changes() {
     let mut vars = Vars::new();
     vars.set(name("Pw"), "old", Secret, SetSource::Prompt)
         .unwrap();
-    let copy = Template::new("%Pw%").substitute(&vars, |_| None).unwrap();
+    let copy = Template::new("%Pw%")
+        .substitute(&vars, Author::Admin, |_| None)
+        .unwrap();
     vars.set(name("Copy"), copy, Plain, SetSource::Rule)
         .unwrap();
     vars.set(name("Pw"), "new", Secret, SetSource::Prompt)
         .unwrap();
 
     let line = Template::new("copy=%Copy% pw=%Pw%")
-        .substitute(&vars, |_| None)
+        .substitute(&vars, Author::Admin, |_| None)
         .unwrap();
 
     assert_eq!(line, "copy=old pw=new");

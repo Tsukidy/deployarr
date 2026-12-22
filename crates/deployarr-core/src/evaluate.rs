@@ -23,6 +23,7 @@ use crate::condition::{
     CompareOp, Comparison, Condition, FileVersion, MsiProduct, NonEmptyTemplate, PathTemplate,
     RegData, RegType, RegValueName, RegistryCondition, Test, Timestamp,
 };
+use crate::program::Author;
 use crate::store::{Value, Vars};
 use crate::substitution::SubstituteError;
 use crate::template::Template;
@@ -282,6 +283,9 @@ pub enum ConditionError {
         field: TemplateField,
         template: Template,
     },
+    /// A `var` condition named a secret that the host holds, and an add-on
+    /// wrote the step. It fails whatever the test, `exists` included.
+    HostSecret { name: VarName },
     /// A `var` comparison or `Like` test named a variable that holds a list.
     /// `Exists` and `NotExists` work on a list. A list in a `Template` fails
     /// to substitute, so both fail the step (owner decision on #177).
@@ -318,6 +322,10 @@ impl fmt::Display for ConditionError {
                 "`{}` substitutes to empty text, and {} must not be empty",
                 template.as_str(),
                 field.name()
+            ),
+            Self::HostSecret { name } => write!(
+                f,
+                "`{name}` is a secret that the host holds, and the condition of a step from an add-on's expansion cannot test it"
             ),
             Self::List { name } => write!(
                 f,
@@ -365,21 +373,34 @@ impl core::error::Error for ConditionError {}
 /// (`TsCore!0x1801a0dc0`, `TsCore!0x1801a55e8`, `TsCore!0x1801a53e4`). A child
 /// that fails to evaluate stops them with its error.
 ///
+/// `author` wrote the group or step that the condition belongs to. For
+/// [`Author::AddOn`], a condition that names a secret that the host holds
+/// fails to evaluate: as the variable of a `var` condition, whatever its
+/// test, or through `%Name%` in any template field. See
+/// [`Vars::read`].
+///
 /// # Errors
 ///
 /// A [`ConditionError`] when a template cannot be substituted, a field holds
-/// a value that the condition cannot use, or the probe cannot answer. An
-/// error is never false.
+/// a value that the condition cannot use, the condition names a secret that
+/// `author` cannot read, or the probe cannot answer. An error is never false.
 pub fn evaluate(
     condition: &Condition,
     vars: &Vars,
+    author: Author,
     probe: &dyn Probe,
 ) -> Result<bool, ConditionError> {
-    Evaluator { vars, probe }.condition(condition)
+    Evaluator {
+        vars,
+        author,
+        probe,
+    }
+    .condition(condition)
 }
 
 struct Evaluator<'a> {
     vars: &'a Vars,
+    author: Author,
     probe: &'a dyn Probe,
 }
 
@@ -433,7 +454,7 @@ impl Evaluator<'_> {
 
     fn substitute(&self, template: &Template) -> Result<String, ConditionError> {
         template
-            .substitute(self.vars, |name| self.probe.env_var(name))
+            .substitute(self.vars, self.author, |name| self.probe.env_var(name))
             .map_err(|error| ConditionError::Substitute {
                 template: template.clone(),
                 error,
@@ -469,7 +490,13 @@ impl Evaluator<'_> {
     }
 
     fn var(&self, name: &VarName, test: &Test<NonEmptyTemplate>) -> Result<bool, ConditionError> {
-        let value = self.vars.get(name).map(|var| var.value());
+        let value = self
+            .vars
+            .read(name, self.author)
+            .map_err(|error| ConditionError::HostSecret {
+                name: error.name().clone(),
+            })?
+            .map(|var| var.value());
         let Some((op, operand)) = Op::split(test) else {
             // A list with at least one item exists.
             let set = value.is_some_and(|value| !value.is_empty());

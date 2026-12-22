@@ -5,18 +5,19 @@ use std::path::Path;
 use deployarr_core::action::BuiltinAction;
 use deployarr_core::condition::Condition;
 use deployarr_core::evaluate::{ConditionError, Probe, evaluate};
-use deployarr_core::program::{Instr, OnError, Pc};
+use deployarr_core::program::{Author, Instr, OnError, Pc};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
+use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, EventSink, Severity, StepEnd, emit};
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::folder::{FolderError, StepFolders};
 use crate::save::{JournalEntry, SaveError, append, save};
 use crate::server::{Server, ServerRequest};
-use crate::state::{DeploymentId, InFlight, RunState, StepFailure, StepOutcome, StepResult};
+use crate::state::{InFlight, RunState, Started, StepFailure, StepOutcome, StepResult};
 use crate::storage::Storage;
 
 /// Why the run stopped.
@@ -26,7 +27,8 @@ pub enum Stop {
     Finished,
     /// The deployment failed, because no enclosing group has
     /// `continue_on_error`. The program counter stays at the instruction that
-    /// failed, and the run is over.
+    /// failed, and the run is over. The state file records the failure in
+    /// [`RunState::failed`], so a run from it returns the same failure.
     Failed(Failure),
     /// A step asked for a reboot. The state already points at the instruction
     /// to run after it: the next one with `rerun` false, the same one with
@@ -36,17 +38,29 @@ pub enum Stop {
     /// A save failed, so the run stops before the next step and before any
     /// reboot. The state file holds the state of the last save that
     /// succeeded.
+    ///
+    /// A save or a journal append can fail after a step's
+    /// [`Event::StepStart`] and before its result. That step then has no
+    /// [`Event::StepEnd`] in this run. The next run starts it again, or ends
+    /// it as an interrupted step, as [`Event::StepStart`] says.
     SaveFailed(SaveError),
 }
 
 /// The group or step that failed the deployment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It holds no secret value and no text from the server. The state file holds
+/// it in [`RunState::failed`], written as an object with `node` and `cause`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Failure {
     pub node: NodeId,
     pub cause: FailureCause,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// It is written in serde's externally tagged form, such as
+/// `{"step": {"code": 5}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FailureCause {
     /// The group's condition failed to evaluate.
     Group(ConditionError),
@@ -74,7 +88,9 @@ impl std::error::Error for Failure {}
 ///
 /// To start a run, the caller passes the state that [`crate::load`] returns,
 /// or a new [`RunState`] when there is no state file. After a reboot, the
-/// caller loads the state again and calls `run`.
+/// caller loads the state again and calls `run`. A run from a state that
+/// records a failure returns [`Stop::Failed`] with that failure at once, as
+/// [`advance`] does.
 ///
 /// The run sends each `ServerCall` step to `server`. It puts each step's files
 /// and each provisioning package in a private folder of `folders`. It reports
@@ -100,7 +116,10 @@ pub fn run(
 ///
 /// Returns `None` when the run goes on with the instruction that `state.pc`
 /// now names, and the reason when the run stops. At [`Program::end`] it
-/// returns [`Stop::Finished`] and changes nothing. It sends a `ServerCall`
+/// returns [`Stop::Finished`] and changes nothing. When `state.failed` holds
+/// a failure, it returns [`Stop::Failed`] with it and does nothing else: it
+/// evaluates no condition, calls neither the executor nor the server,
+/// reports no event, and saves nothing. It sends a `ServerCall`
 /// to `server`, uses `folders`, and reports events to `sink` as [`run`] does.
 ///
 /// Before a `RunCommand` or `RunPowerShell` step, it sets `_StepDir` to the
@@ -110,12 +129,20 @@ pub fn run(
 /// whose folder cannot be prepared or deleted fails.
 ///
 /// Before a step that the executor runs, and before a `ServerCall` sends
-/// anything, it sets `in_flight` and saves the state. After the instruction,
-/// it saves the state again, so a reboot always follows a save. When `in_flight` is already set, a crash or a power loss
+/// anything, it sets `in_flight` and saves the state. A step that the
+/// executor runs can save the state again through its [`StepVars`]. When
+/// that save fails, the run stops with [`Stop::SaveFailed`] after the step
+/// returns, and records no result for it. After the instruction, it saves
+/// the state again, so a reboot always follows a save. When `in_flight` is already set, a crash or a power loss
 /// interrupted that step. A `RunCommand` or `RunPowerShell` step then fails
 /// unless its `rerun_if_interrupted` is set. Any other step runs again.
 /// Either way, the engine first deletes the folder that the interrupted step
 /// left behind.
+///
+/// It evaluates a step's condition only before the step's first run. A step
+/// that has started, as [`RunState::started`] records, runs again after a
+/// `Reboot { rerun: true }` or a crash without its condition being
+/// evaluated.
 ///
 /// After [`Stop::SaveFailed`], the state in memory can be ahead of the state
 /// file. The caller stops, and the next start loads the state file.
@@ -130,6 +157,9 @@ pub fn advance(
     storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
 ) -> Option<Stop> {
+    if let Some(failure) = &state.failed {
+        return Some(Stop::Failed(failure.clone()));
+    }
     let Some(instr) = state.program.instrs().get(state.pc.0) else {
         return Some(Stop::Finished);
     };
@@ -142,7 +172,7 @@ pub fn advance(
             condition,
             skip_to,
             on_error,
-        } => match holds(condition.as_ref(), &state.vars, probe) {
+        } => match holds(condition.as_ref(), &state.vars, GROUP_AUTHOR, probe) {
             Ok(true) => {
                 state.pc = next;
                 None
@@ -175,11 +205,20 @@ pub fn advance(
             condition,
             action,
             on_error,
+            author,
             ..
         } => {
             let node = *node;
             let on_error = *on_error;
+            let author = *author;
+            // The step's handle borrows the whole run state, so the action
+            // cannot borrow the program in it.
+            let action = &action.clone();
             let interrupted = state.in_flight.take().is_some();
+            // A step that has started runs again after a reboot or a crash
+            // without its condition being evaluated, so it reaches its final
+            // result. An interrupted step has started too.
+            let rerun = interrupted || state.started.is_some();
             let leftover = if interrupted {
                 folders.remove(node)
             } else {
@@ -190,8 +229,20 @@ pub fn advance(
             } else if interrupted && !reruns(action) {
                 Err(StepFailure::Interrupted)
             } else {
-                match holds(condition.as_ref(), &state.vars, probe) {
-                    Ok(true) => match start(node, action, folders, &mut state.vars, probe, sink) {
+                let runs = if rerun {
+                    Ok(true)
+                } else {
+                    holds(condition.as_ref(), &state.vars, author, probe)
+                };
+                match runs {
+                    Ok(true) => match start(
+                        (node, author),
+                        action,
+                        folders,
+                        &mut state.vars,
+                        probe,
+                        sink,
+                    ) {
                         Ok(Prepared::SetVariable { name, value }) => {
                             if let Err(error) = append(storage, &JournalEntry::StepStarted { node })
                             {
@@ -205,12 +256,19 @@ pub fn advance(
                         }
                         Ok(Prepared::Exec(exec)) => {
                             state.in_flight = Some(InFlight { node });
+                            state.started = Some(Started { node });
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
-                            let step = (state.deployment, node, action);
-                            let outcome =
-                                execute(step, exec, executor, folders, &mut state.vars, sink);
+                            let step = (node, author, action);
+                            let outcome = match execute(
+                                step, exec, executor, folders, state, storage, sink,
+                            ) {
+                                Ok(outcome) => outcome,
+                                // The step saved through its handle, and the
+                                // save failed, so it has no result.
+                                Err(error) => return Some(Stop::SaveFailed(error)),
+                            };
                             state.in_flight = None;
                             outcome
                         }
@@ -219,6 +277,7 @@ pub fn advance(
                             max_runtime_secs,
                         }) => {
                             state.in_flight = Some(InFlight { node });
+                            state.started = Some(Started { node });
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
@@ -230,15 +289,10 @@ pub fn advance(
                             });
                             state.in_flight = None;
                             answer.map_err(StepFailure::Server).map(|assigned| {
-                                for (name, value) in assigned {
+                                for (name, value, sensitivity) in assigned {
                                     state
                                         .vars
-                                        .set(
-                                            name.into(),
-                                            value,
-                                            Sensitivity::Plain,
-                                            SetSource::Step(node),
-                                        )
+                                        .set(name.into(), value, sensitivity, SetSource::Step(node))
                                         .expect("a `SettableVarName` never starts with `_`");
                                 }
                                 ExecOutcome::Succeeded
@@ -248,6 +302,10 @@ pub fn advance(
                     },
                     Ok(false) => {
                         log_skipped(sink, &state.vars, node, "Step");
+                        // Only a step that has not started gets here. It has
+                        // no result to record, and stale progress must not
+                        // reach the next step.
+                        state.progress = None;
                         state.pc = next;
                         return finish(state, storage, None, None);
                     }
@@ -284,6 +342,7 @@ pub fn advance(
             };
             state.last = Some(result.clone());
             state.progress = None;
+            state.started = None;
             recorded = Some(result);
             match failure {
                 None => {
@@ -301,6 +360,11 @@ pub fn advance(
             }
         }
     };
+    // The deployment is over, so the same save that leaves `pc` at the group
+    // or step that failed records the failure.
+    if let Some(Stop::Failed(failure)) = &stop {
+        state.failed = Some(failure.clone());
+    }
     finish(state, storage, recorded, stop)
 }
 
@@ -342,13 +406,22 @@ fn reruns(action: &BuiltinAction) -> bool {
     }
 }
 
-/// Whether a condition holds. No condition always holds.
+/// The author of every group's condition. The admin wrote it, also for the
+/// group that holds an add-on's expansion, which is the add-on step or join
+/// slot itself.
+const GROUP_AUTHOR: Author = Author::Admin;
+
+/// Whether a condition of a group or a step that `author` wrote holds. No
+/// condition always holds.
 fn holds(
     condition: Option<&Condition>,
     vars: &Vars,
+    author: Author,
     probe: &dyn Probe,
 ) -> Result<bool, ConditionError> {
-    condition.map_or(Ok(true), |condition| evaluate(condition, vars, probe))
+    condition.map_or(Ok(true), |condition| {
+        evaluate(condition, vars, author, probe)
+    })
 }
 
 /// Logs that a group or a step is skipped.
@@ -368,7 +441,7 @@ fn log_skipped(sink: &mut dyn EventSink, vars: &Vars, node: NodeId, what: &str) 
 /// before substitution, sets `_StepDir` for a command, and then [`prepare`]s
 /// the step.
 fn start<'a>(
-    node: NodeId,
+    (node, author): (NodeId, Author),
     action: &'a BuiltinAction,
     folders: &StepFolders<'_>,
     vars: &mut Vars,
@@ -397,7 +470,7 @@ fn start<'a>(
         };
         vars.set_by_agent(step_dir_name(), text, Sensitivity::Plain);
     }
-    prepare(action, vars, probe, &dir)
+    prepare(action, vars, author, probe, &dir)
 }
 
 /// `_StepDir`, which names the folder of the step that runs.
@@ -409,22 +482,35 @@ fn step_dir_name() -> VarName {
 
 /// Writes a step's files or package into its folder, hands the step to the
 /// executor, and deletes the folder, success or failure.
+///
+/// # Errors
+///
+/// The first save that the step made through its handle and that failed.
+/// The step then has no result.
 fn execute(
-    (deployment, node, action): (DeploymentId, NodeId, &BuiltinAction),
+    (node, author, action): (NodeId, Author, &BuiltinAction),
     exec: ExecAction<'_>,
     executor: &mut dyn Executor,
     folders: &mut StepFolders<'_>,
-    vars: &mut Vars,
+    state: &mut RunState,
+    storage: &mut dyn Storage,
     sink: &mut dyn EventSink,
-) -> Result<ExecOutcome, StepFailure> {
-    let outcome = match folders.fill(deployment, node, action) {
-        Ok(()) => Ok(executor.execute(node, exec, &mut StepVars::new(vars, node, sink))),
-        Err(error) => Err(error.log(sink, vars, node)),
+) -> Result<Result<ExecOutcome, StepFailure>, SaveError> {
+    let mut save_failed = None;
+    let outcome = match folders.fill(state.deployment, node, action) {
+        Ok(()) => {
+            let mut vars = StepVars::new(state, storage, (node, author), sink);
+            let outcome = executor.execute(node, exec, &mut vars);
+            save_failed = vars.save_failed();
+            Ok(outcome)
+        }
+        Err(error) => Err(error.log(sink, &state.vars, node)),
     };
-    match folders.remove(node) {
+    let outcome = match folders.remove(node) {
         Ok(()) => outcome,
-        Err(error) => Err(error.log(sink, vars, node)),
-    }
+        Err(error) => Err(error.log(sink, &state.vars, node)),
+    };
+    save_failed.map_or(Ok(outcome), Err)
 }
 
 /// A step's templates, in the order the action declares them and the
@@ -457,16 +543,19 @@ enum Prepared<'a> {
 
 /// Substitutes a step's templates, or reads the values that a `ServerCall`
 /// sends. A `ServerCall` that names a variable marked secret fails here, so
-/// nothing reaches the server.
+/// nothing reaches the server. A template of a step that an add-on wrote
+/// that names a secret that the host holds fails here too, so nothing
+/// reaches the executor, and a `SetVariable` sets nothing.
 fn prepare<'a>(
     action: &'a BuiltinAction,
     vars: &Vars,
+    author: Author,
     probe: &dyn Probe,
     dir: &Path,
 ) -> Result<Prepared<'a>, StepFailure> {
     let substitute = |template: &Template| {
         template
-            .substitute(vars, |name| probe.env_var(name))
+            .substitute(vars, author, |name| probe.env_var(name))
             .map_err(|error| StepFailure::Substitute {
                 template: template.clone(),
                 error,

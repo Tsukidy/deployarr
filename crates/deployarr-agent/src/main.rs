@@ -7,9 +7,15 @@
 //! - `deployarr-agent run <content folder>` runs the same deployment in the
 //!   console. A second agent for a deployment that an agent is running stops
 //!   with an error. When a step asks for a restart, it restarts Windows, as
-//!   the service does.
-//! - `deployarr-agent var get <name>` and `var set <name> <value>` read and
-//!   set a task sequence variable. A step's process runs them.
+//!   the service does. At the end of the run, it deletes or changes the
+//!   service as the service does.
+//! - `deployarr-agent remove` deletes the `DeployarrAgent` service and the
+//!   state folder, either of which may be gone already. It refuses while the
+//!   service is running.
+//! - `deployarr-agent var get <name>` and `var set [--secret] <name>
+//!   <value>` read and set a task sequence variable. A step's process runs
+//!   them. `var set [--secret] <name> -` reads the value from standard
+//!   input.
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -30,14 +36,16 @@ mod windows_main {
     use deployarr_agent::content::ContentFolder;
     use deployarr_agent::deployment::{self, Ended, Paths};
     use deployarr_agent::reboot::WindowsReboot;
-    use deployarr_agent::service;
+    use deployarr_agent::service::{self, WindowsService};
 
     const USAGE: &str = "usage:
   deployarr-agent install <sequence file>
   deployarr-agent run <content folder>
+  deployarr-agent remove
   deployarr-agent service <content folder>
   deployarr-agent var get <name>
-  deployarr-agent var set <name> <value>";
+  deployarr-agent var set [--secret] <name> <value>
+  deployarr-agent var set [--secret] <name> -";
 
     pub fn main() -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -47,6 +55,7 @@ mod windows_main {
             [command, rest @ ..] if command == "var" => return deployarr_agent::var::run_cli(rest),
             [command, path] if command == "install" => install(Path::new(path)),
             [command, path] if command == "run" => run(Path::new(path)),
+            [command] if command == "remove" => remove(),
             [command, path] if command == "service" => service::dispatch(PathBuf::from(path))
                 .map_err(|error| format!("cannot run as the {} service: {error}", service::NAME)),
             _ => {
@@ -72,7 +81,7 @@ mod windows_main {
             .map_err(|error| format!("cannot find the agent's own file: {error}"))?;
         let id = deployment::create(&sequence, &paths).map_err(|error| error.to_string())?;
         if let Err(error) = service::install(&exe, content.dir()) {
-            // Without the service, the state file would only stop the next
+            // Without the service, the state folder would only stop the next
             // install.
             let _ = deployment::remove(&paths);
             return Err(format!(
@@ -92,15 +101,54 @@ mod windows_main {
         let content = std::path::absolute(content)
             .map_err(|error| format!("cannot find the content folder: {error}"))?;
         let paths = Paths::system().map_err(|error| error.to_string())?;
-        match deployment::run(&content, &paths, &mut WindowsReboot::new())
-            .map_err(|error| error.to_string())?
+        match deployment::run(
+            &content,
+            &paths,
+            &mut WindowsReboot::new(),
+            &mut WindowsService,
+        )
+        .map_err(|error| error.to_string())?
         {
-            Ended::Finished(id) => println!("Deployment {} finished.", id.0),
+            Ended::Finished(id) => println!(
+                "Deployment {} finished. The {} service, if it was installed, and the state folder are deleted.",
+                id.0,
+                service::NAME
+            ),
             Ended::Restarting(id) => println!(
                 "Deployment {} restarts Windows, and goes on after the restart.",
                 id.0
             ),
         }
+        Ok(())
+    }
+
+    /// Deletes the service and then the state folder. With the service gone
+    /// first, a crash between the two leaves only the state folder, which
+    /// the next `remove` deletes.
+    fn remove() -> Result<(), String> {
+        let paths = Paths::system().map_err(|error| error.to_string())?;
+        let running = service::is_running()
+            .map_err(|error| format!("cannot query the {} service: {error}", service::NAME))?;
+        if running {
+            return Err(format!(
+                "the {} service is running, and it accepts no stop request, so the agent does not remove it. Run remove again after the service stops.",
+                service::NAME
+            ));
+        }
+        service::delete()
+            .map_err(|error| format!("cannot delete the {} service: {error}", service::NAME))?;
+        deployment::remove(&paths).map_err(|error| {
+            format!(
+                "the {} service is gone, but the agent cannot delete {}: {error}",
+                service::NAME,
+                paths.state.display()
+            )
+        })?;
+        println!(
+            "Removed the {} service and {}, where they were present.",
+            service::NAME,
+            paths.state.display()
+        );
         Ok(())
     }
 }
