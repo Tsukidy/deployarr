@@ -117,11 +117,16 @@ pub fn ca_cert_pem(config: &Config) -> anyhow::Result<String> {
 /// The agent config file's text: the config's `server_url` and the CA
 /// certificate, as TOML that [`AgentConfig`] reads. Creates the CA first if
 /// the data folder has none.
+///
+/// The PEM goes in with LF line ends on every OS. On Windows the CA's
+/// `cert.pem` has CRLF line ends, and TOML would write each `\r` as an
+/// escape, so the file would no longer hold one PEM line per line.
 pub fn agent_config(config: &Config) -> anyhow::Result<String> {
     let server_url = config.server_url.clone().context(
         "the config file has no `server_url`, the URL that agents use to reach the server",
     )?;
     let ca_certificate = ca_cert_pem(config)?
+        .replace("\r\n", "\n")
         .parse()
         .context("read the CA certificate")?;
     let agent = AgentConfig {

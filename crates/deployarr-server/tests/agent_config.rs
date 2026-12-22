@@ -64,7 +64,11 @@ fn agent_config_writes_the_server_url_and_the_ca_certificate() {
     );
     let text = std::fs::read_to_string(&file).unwrap();
     let written: AgentConfig = toml::from_str(&text).unwrap();
-    let ca = std::fs::read_to_string(dir.path().join("data/pki/ca/cert.pem")).unwrap();
+    // The file holds the PEM with LF line ends, also on Windows, where the
+    // CA's `cert.pem` has CRLF line ends.
+    let ca = std::fs::read_to_string(dir.path().join("data/pki/ca/cert.pem"))
+        .unwrap()
+        .replace("\r\n", "\n");
     assert_eq!(
         written,
         AgentConfig {

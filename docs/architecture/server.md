@@ -138,7 +138,7 @@ ca_certificate = """
 ```
 
 - `server_url` is the config's `server_url`. The agent API's routes are under it. `ServerUrl` checks that it is `https://` and a host with an optional port, with no path, query, or user info, the same form that the server config takes.
-- `ca_certificate` is the private CA's certificate in PEM form, as `ca-cert` prints it. The agent trusts it and nothing else. `CaCertificate` checks that it is one PEM `CERTIFICATE` block, and the agent's TLS library checks the certificate when it loads it.
+- `ca_certificate` is the private CA's certificate in PEM form, as `ca-cert` prints it, with LF line ends on every OS so that each PEM line stays one line of the file. The agent trusts it and nothing else. `CaCertificate` checks that it is one PEM `CERTIFICATE` block, and the agent's TLS library checks the certificate when it loads it.
 - The file holds no secret. The deployment's credential comes from registration, not from this file.
 - The command writes the file under a `.new` name beside the output file, flushes it, and renames it over the output file. A crash leaves the old file or the whole new one.
 
