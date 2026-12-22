@@ -105,8 +105,9 @@ fn unescape(text: &str) -> String {
 }
 
 /// The Application log's entries under the server's source since `started`,
-/// newest first. The query takes a minute more, so it misses no entry.
-fn event_log_entries(started: Instant) -> Vec<Entry> {
+/// newest first, and the XML that `wevtutil` printed. The query takes a
+/// minute more, so it misses no entry.
+fn event_log_entries(started: Instant) -> (Vec<Entry>, String) {
     let since = started.elapsed() + Duration::from_secs(60);
     let query = format!(
         "/q:\"*[System[Provider[@Name='{SOURCE}'] and TimeCreated[timediff(@SystemTime) <= {}]]]\"",
@@ -123,15 +124,20 @@ fn event_log_entries(started: Instant) -> Vec<Entry> {
         "wevtutil failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout)
+    let xml = String::from_utf8_lossy(&output.stdout).into_owned();
+    let entries = xml
         .split("</Event>")
         .filter_map(|event| {
+            // The element may carry attributes, so the text starts after the
+            // first `>`.
+            let data = between(event, "<Data", "</Data>")?;
             Some(Entry {
                 level: between(event, "<Level>", "</Level>")?.parse().ok()?,
-                text: unescape(between(event, "<Data>", "</Data>")?),
+                text: unescape(&data[data.find('>')? + 1..]),
             })
         })
-        .collect()
+        .collect();
+    (entries, xml)
 }
 
 /// Waits until the server's entries since `started` pass `check`, and
@@ -139,13 +145,13 @@ fn event_log_entries(started: Instant) -> Vec<Entry> {
 fn wait_for_entries(started: Instant, check: impl Fn(&[Entry]) -> bool) {
     let waiting = Instant::now();
     loop {
-        let entries = event_log_entries(started);
+        let (entries, xml) = event_log_entries(started);
         if check(&entries) {
             return;
         }
         assert!(
             waiting.elapsed() < WAIT,
-            "the Event Log lacks an entry: {entries:#?}"
+            "the Event Log lacks an entry: {entries:#?}\n{xml}"
         );
         thread::sleep(Duration::from_secs(1));
     }
