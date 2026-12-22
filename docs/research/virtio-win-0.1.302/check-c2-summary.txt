@@ -1,0 +1,7 @@
+PASS host CPU: has PAE, NX, SSE4.1, CMPXCHG16B, LAHF/SAHF, PrefetchW, SSE4.2, and POPCNT
+PASS packages: all 16 packages of step 1 are installed
+PASS uefi: PXE DISCOVER from 52:54:00:43:00:11 carries option 93 = 7 and option 97 = 4c414200-0000-4000-8000-000000020011
+PASS uefi: dnsmasq gave an address (10.43.0.186)
+PASS uefi: the PXE prototype answered on port 4011
+PASS uefi: Secure Boot refused the unsigned boot program
+RESULT PASS

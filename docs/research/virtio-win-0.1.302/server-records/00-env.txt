@@ -1,0 +1,32 @@
+### D631 BEGIN 00-env 2026-12-22T20:43:14Z
+tools=F: virtio=E:
+
+
+Caption            : Microsoft Windows Server 2025 Standard Evaluation
+Version            : 10.0.26100
+BuildNumber        : 26100
+OperatingSystemSKU : 79
+
+
+
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+    EditionID    REG_SZ    ServerStandardEval
+
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+    UBR    REG_DWORD    0x6ce
+
+
+DriveLetter FileSystemLabel       FileSystem DriveType        Size
+----------- ---------------       ---------- ---------        ----
+          D SSS_X64FREE_EN-US_DV9 UDF        CD-ROM     6014152704
+          E virtio-win-0.1.302    CDFS       CD-ROM      877373440
+          F D631SRV               CDFS       CD-ROM         397312
+            SYSTEM                FAT32      Fixed       268435456
+          C Windows               NTFS       Fixed     67712839680
+                                  NTFS       Fixed       714076160
+
+
+### D631 END 00-env 2026-12-22T20:43:20Z
+

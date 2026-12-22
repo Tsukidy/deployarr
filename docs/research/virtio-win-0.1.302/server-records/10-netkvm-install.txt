@@ -1,0 +1,14 @@
+### D631 BEGIN 10-netkvm-install 2026-12-22T20:43:26Z
+pnputil /add-driver E:\NetKVM\2k25\amd64\netkvm.inf /install
+Microsoft PnP Utility
+
+Adding driver package:  netkvm.inf
+Driver package added successfully.
+Published Name:         oem1.inf
+Driver package installed on device: PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18
+
+Total driver packages:  1
+Added driver packages:  1
+PNPUTIL_EXIT=0
+### D631 END 10-netkvm-install 2026-12-22T20:43:27Z
+

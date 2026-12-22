@@ -1,0 +1,11 @@
+1797971216.700	2026-12-22T20:26:56Z	recv	{"timestamp": {"seconds": 1797971216, "microseconds": 699246}, "event": "RTC_CHANGE", "data": {"offset": 0, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797971524.515	2026-12-22T20:32:04Z	recv	{"timestamp": {"seconds": 1797971524, "microseconds": 514804}, "event": "RESET", "data": {"guest": true, "reason": "guest-reset"}}
+1797971525.076	2026-12-22T20:32:05Z	recv	{"timestamp": {"seconds": 1797971525, "microseconds": 75451}, "event": "RTC_CHANGE", "data": {"offset": -1, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797971866.444	2026-12-22T20:37:46Z	recv	{"timestamp": {"seconds": 1797971866, "microseconds": 443404}, "event": "RTC_CHANGE", "data": {"offset": -2, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797971867.444	2026-12-22T20:37:47Z	recv	{"timestamp": {"seconds": 1797971866, "microseconds": 445058}, "event": "RTC_CHANGE", "data": {"offset": -2, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797971874.521	2026-12-22T20:37:54Z	recv	{"timestamp": {"seconds": 1797971874, "microseconds": 520274}, "event": "RESET", "data": {"guest": true, "reason": "guest-reset"}}
+1797971875.101	2026-12-22T20:37:55Z	recv	{"timestamp": {"seconds": 1797971875, "microseconds": 100583}, "event": "RTC_CHANGE", "data": {"offset": -3, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797972144.584	2026-12-22T20:42:24Z	recv	{"timestamp": {"seconds": 1797972144, "microseconds": 583592}, "event": "RTC_CHANGE", "data": {"offset": -3, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797972145.584	2026-12-22T20:42:25Z	recv	{"timestamp": {"seconds": 1797972144, "microseconds": 584010}, "event": "RTC_CHANGE", "data": {"offset": -3, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797972210.659	2026-12-22T20:43:30Z	recv	{"timestamp": {"seconds": 1797972210, "microseconds": 658806}, "event": "NIC_RX_FILTER_CHANGED", "data": {"path": "/machine/peripheral-anon/device[2]/virtio-backend"}}
+1797972253.756	2026-12-22T20:44:13Z	recv	{"timestamp": {"seconds": 1797972253, "microseconds": 755273}, "event": "SHUTDOWN", "data": {"guest": true, "reason": "guest-shutdown"}}

@@ -1,0 +1,263 @@
+### D631 BEGIN 03-pnputil-before 2026-12-22T20:43:23Z
+Microsoft PnP Utility
+
+Instance ID:                PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4&REV_00\3&11583659&0&10
+Device Description:         Red Hat VirtIO SCSI controller
+Class Name:                 SCSIAdapter
+Class GUID:                 {4d36e97b-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Red Hat, Inc.
+Status:                     Started
+Driver Name:                oem0.inf
+Hardware IDs:               PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4&REV_00
+                            PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4
+                            PCI\VEN_1AF4&DEV_1001&CC_010000
+                            PCI\VEN_1AF4&DEV_1001&CC_0100
+Compatible IDs:             PCI\VEN_1AF4&DEV_1001&REV_00
+                            PCI\VEN_1AF4&DEV_1001
+                            PCI\VEN_1AF4&CC_010000
+                            PCI\VEN_1AF4&CC_0100
+                            PCI\VEN_1AF4
+                            PCI\CC_010000
+                            PCI\CC_0100
+Matching Drivers:
+    Driver Name:            oem0.inf
+    Original Name:          viostor.inf
+    Provider Name:          Red Hat, Inc.
+    Class Name:             SCSIAdapter
+    Class GUID:             {4d36e97b-e325-11ce-bfc1-08002be10318}
+    Driver Version:         07/22/2026 100.103.104.30200
+    Signer Name:            Microsoft Windows Hardware Compatibility Publisher
+    Matching Device ID:     PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4&REV_00
+    Driver Rank:            00FF0000
+    Driver Status:          Best Ranked / Installed
+                            
+    Driver Name:            oem0.inf
+    Original Name:          viostor.inf
+    Provider Name:          Red Hat, Inc.
+    Class Name:             SCSIAdapter
+    Class GUID:             {4d36e97b-e325-11ce-bfc1-08002be10318}
+    Driver Version:         07/22/2026 100.103.104.30200
+    Signer Name:            Microsoft Windows Hardware Compatibility Publisher
+    Matching Device ID:     PCI\VEN_1AF4&DEV_1001
+    Driver Rank:            00FF3001
+    Driver Status:          Outranked
+
+Instance ID:                PCI\VEN_8086&DEV_2922&SUBSYS_11001AF4&REV_02\3&11583659&0&FA
+Device Description:         Standard SATA AHCI Controller
+Class Name:                 HDC
+Class GUID:                 {4d36e96a-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Standard SATA AHCI Controller
+Status:                     Started
+Driver Name:                mshdc.inf
+Hardware IDs:               PCI\VEN_8086&DEV_2922&SUBSYS_11001AF4&REV_02
+                            PCI\VEN_8086&DEV_2922&SUBSYS_11001AF4
+                            PCI\VEN_8086&DEV_2922&CC_010601
+                            PCI\VEN_8086&DEV_2922&CC_0106
+Compatible IDs:             PCI\VEN_8086&DEV_2922&REV_02
+                            PCI\VEN_8086&DEV_2922
+                            PCI\VEN_8086&CC_010601
+                            PCI\VEN_8086&CC_0106
+                            PCI\VEN_8086
+                            PCI\CC_010601
+                            PCI\CC_0106
+Matching Drivers:
+    Driver Name:            mshdc.inf
+    Provider Name:          Microsoft
+    Class Name:             HDC
+    Class GUID:             {4d36e96a-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1150
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\CC_010601
+    Driver Rank:            00FF2005
+    Driver Status:          Best Ranked / Installed
+
+Instance ID:                PCI\VEN_8086&DEV_29C0&SUBSYS_11001AF4&REV_00\3&11583659&0&00
+Device Description:         CPU to IO Controller
+Class Name:                 System
+Class GUID:                 {4d36e97d-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Intel
+Status:                     Started
+Driver Name:                machine.inf
+Hardware IDs:               PCI\VEN_8086&DEV_29C0&SUBSYS_11001AF4&REV_00
+                            PCI\VEN_8086&DEV_29C0&SUBSYS_11001AF4
+                            PCI\VEN_8086&DEV_29C0&CC_060000
+                            PCI\VEN_8086&DEV_29C0&CC_0600
+Compatible IDs:             PCI\VEN_8086&DEV_29C0&REV_00
+                            PCI\VEN_8086&DEV_29C0
+                            PCI\VEN_8086&CC_060000
+                            PCI\VEN_8086&CC_0600
+                            PCI\VEN_8086
+                            PCI\CC_060000
+                            PCI\CC_0600
+Matching Drivers:
+    Driver Name:            machine.inf
+    Provider Name:          Microsoft
+    Class Name:             System
+    Class GUID:             {4d36e97d-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1150
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\VEN_8086&DEV_29C0
+    Driver Rank:            00FF2001
+    Driver Status:          Best Ranked / Installed
+                            
+    Driver Name:            machine.inf
+    Provider Name:          Microsoft
+    Class Name:             System
+    Class GUID:             {4d36e97d-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1150
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\CC_0600
+    Driver Rank:            00FF2006
+    Driver Status:          Outranked
+
+Instance ID:                PCI\VEN_8086&DEV_2930&SUBSYS_11001AF4&REV_02\3&11583659&0&FB
+Device Description:         SM Bus Controller
+Class Name:                 System
+Class GUID:                 {4d36e97d-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Intel
+Status:                     Stopped
+Driver Name:                machine.inf
+Hardware IDs:               PCI\VEN_8086&DEV_2930&SUBSYS_11001AF4&REV_02
+                            PCI\VEN_8086&DEV_2930&SUBSYS_11001AF4
+                            PCI\VEN_8086&DEV_2930&CC_0C0500
+                            PCI\VEN_8086&DEV_2930&CC_0C05
+Compatible IDs:             PCI\VEN_8086&DEV_2930&REV_02
+                            PCI\VEN_8086&DEV_2930
+                            PCI\VEN_8086&CC_0C0500
+                            PCI\VEN_8086&CC_0C05
+                            PCI\VEN_8086
+                            PCI\CC_0C0500
+                            PCI\CC_0C05
+Matching Drivers:
+    Driver Name:            machine.inf
+    Provider Name:          Microsoft
+    Class Name:             System
+    Class GUID:             {4d36e97d-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1150
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\VEN_8086&DEV_2930
+    Driver Rank:            00FF2001
+    Driver Status:          Best Ranked / Installed
+
+Instance ID:                PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02\3&11583659&0&08
+Device Description:         Microsoft Basic Display Adapter
+Class Name:                 Display
+Class GUID:                 {4d36e968-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          (Standard display types)
+Status:                     Started
+Driver Name:                display.inf
+Hardware IDs:               PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02
+                            PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4
+                            PCI\VEN_1234&DEV_1111&CC_030000
+                            PCI\VEN_1234&DEV_1111&CC_0300
+Compatible IDs:             PCI\VEN_1234&DEV_1111&REV_02
+                            PCI\VEN_1234&DEV_1111
+                            PCI\VEN_1234&CC_030000
+                            PCI\VEN_1234&CC_0300
+                            PCI\VEN_1234
+                            PCI\CC_030000
+                            PCI\CC_0300
+Matching Drivers:
+    Driver Name:            display.inf
+    Provider Name:          Microsoft
+    Class Name:             Display
+    Class GUID:             {4d36e968-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\CC_0300
+    Driver Rank:            00FB2006
+    Driver Status:          Best Ranked / Installed
+
+Instance ID:                PCI\VEN_8086&DEV_2918&SUBSYS_11001AF4&REV_02\3&11583659&0&F8
+Device Description:         LPC Controller
+Class Name:                 System
+Class GUID:                 {4d36e97d-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Intel
+Status:                     Started
+Driver Name:                machine.inf
+Hardware IDs:               PCI\VEN_8086&DEV_2918&SUBSYS_11001AF4&REV_02
+                            PCI\VEN_8086&DEV_2918&SUBSYS_11001AF4
+                            PCI\VEN_8086&DEV_2918&CC_060100
+                            PCI\VEN_8086&DEV_2918&CC_0601
+Compatible IDs:             PCI\VEN_8086&DEV_2918&REV_02
+                            PCI\VEN_8086&DEV_2918
+                            PCI\VEN_8086&CC_060100
+                            PCI\VEN_8086&CC_0601
+                            PCI\VEN_8086
+                            PCI\CC_060100
+                            PCI\CC_0601
+Matching Drivers:
+    Driver Name:            machine.inf
+    Provider Name:          Microsoft
+    Class Name:             System
+    Class GUID:             {4d36e97d-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1150
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\VEN_8086&DEV_2918
+    Driver Rank:            00FF2001
+    Driver Status:          Best Ranked / Installed
+                            
+    Driver Name:            machine.inf
+    Provider Name:          Microsoft
+    Class Name:             System
+    Class GUID:             {4d36e97d-e325-11ce-bfc1-08002be10318}
+    Driver Version:         06/21/2006 10.0.26100.1150
+    Signer Name:            Microsoft Windows
+    Matching Device ID:     PCI\CC_0601
+    Driver Rank:            00FF2006
+    Driver Status:          Outranked
+
+Instance ID:                PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18
+Device Description:         Ethernet Controller
+Class Name:                 Unknown
+Class GUID:                 Unknown
+Manufacturer Name:          Unknown
+Status:                     Problem
+Problem Code:               28 (0x1C) [CM_PROB_FAILED_INSTALL]
+Problem Status:             0xC0000490
+Hardware IDs:               PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00
+                            PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4
+                            PCI\VEN_1AF4&DEV_1000&CC_020000
+                            PCI\VEN_1AF4&DEV_1000&CC_0200
+Compatible IDs:             PCI\VEN_1AF4&DEV_1000&REV_00
+                            PCI\VEN_1AF4&DEV_1000
+                            PCI\VEN_1AF4&CC_020000
+                            PCI\VEN_1AF4&CC_0200
+                            PCI\VEN_1AF4
+                            PCI\CC_020000
+                            PCI\CC_0200
+
+### problem devices
+Microsoft PnP Utility
+
+Instance ID:                ACPI\QEMU0002\3&11583659&0
+Device Description:         Unknown
+Class Name:                 Unknown
+Class GUID:                 Unknown
+Manufacturer Name:          Unknown
+Status:                     Problem
+Problem Code:               28 (0x1C) [CM_PROB_FAILED_INSTALL]
+Problem Status:             0xC0000490
+
+Instance ID:                PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18
+Device Description:         Ethernet Controller
+Class Name:                 Unknown
+Class GUID:                 Unknown
+Manufacturer Name:          Unknown
+Status:                     Problem
+Problem Code:               28 (0x1C) [CM_PROB_FAILED_INSTALL]
+Problem Status:             0xC0000490
+
+### drivers
+Microsoft PnP Utility
+
+Published Name:     oem0.inf
+Original Name:      viostor.inf
+Provider Name:      Red Hat, Inc.
+Class Name:         SCSIAdapter
+Class GUID:         {4d36e97b-e325-11ce-bfc1-08002be10318}
+Driver Version:     07/22/2026 100.103.104.30200
+Signer Name:        Microsoft Windows Hardware Compatibility Publisher
+
+### D631 END 03-pnputil-before 2026-12-22T20:43:23Z
+
