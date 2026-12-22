@@ -91,13 +91,9 @@ fn service_main(_arguments: Vec<OsString>) {
     };
     if let Err(error) = report(status, ServiceState::Stopped, exit, Duration::ZERO) {
         // The service control manager did not read the stopped state, so the
-        // dispatcher has not returned and `run` reads the outcome after this.
-        // A clean stop whose report failed becomes a failure.
+        // dispatcher keeps waiting for it and `run` does not return. The
+        // process does not exit, and the error is only logged.
         log(&error);
-        let mut outcome = OUTCOME.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*outcome, Some(Ok(()))) {
-            *outcome = Some(Err(error));
-        }
     }
 }
 

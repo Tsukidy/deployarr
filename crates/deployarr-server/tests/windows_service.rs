@@ -430,7 +430,8 @@ fn a_config_file_that_does_not_load_reports_a_failed_start() {
     assert_eq!(exit, ServiceExitCode::ServiceSpecific(FAILED));
     assert_ne!(process.exit_code(), 0, "the service process's exit code");
 
-    // The folder is this run's, so the error's text marks the run.
+    // The pipe's name holds the test's process id and the time, so the
+    // error's text marks the run.
     let load_error = format!("check the config file {path}");
     wait_for_entries(started, |entries| {
         entries
