@@ -48,8 +48,9 @@ jobs:
         if: matrix.agent
         run: cargo test -p deployarr-agent --test service -- --ignored
       # The test installs the DeployarrServer service, starts it, reads the
-      # health route over HTTPS, stops it, checks its exit code, and deletes
-      # it, so `cargo test` skips it everywhere else.
+      # health route over HTTPS, stops it, checks its exit code and its
+      # entries in the Event Log, and deletes it, so `cargo test` skips it
+      # everywhere else.
       - name: Run the server as a Windows service
         if: matrix.windows_service
         run: cargo test -p deployarr-server --test windows_service -- --ignored
