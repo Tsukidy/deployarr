@@ -67,7 +67,7 @@
 - Ending the WinPE shell reboots the PC, so the agent never exits on a fatal error. It shows the error and waits.
 - A setting in the boot image makes F8 open a command prompt, for debugging. The agent does not reboot WinPE while a prompt it opened is still running. MDT's `BDDRun.exe` works the same way.
 - The agent keeps the PC awake for the whole run with `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`, as MDT does.
-- HTTPS uses `rustls`. The agent trusts only the server CA certificate that is built into the boot image.
+- HTTPS uses `rustls`. The agent trusts only the server CA certificate in its agent config file. The boot image carries that file in WinPE, and `deployarr-agent install` copies it onto the PC in a running Windows.
 - One agent config file holds the server URL and the CA certificate ([Owner input on #7, Q2](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The server writes it with `deployarr-server --config <file> agent-config <output file>`. `deployarr-agent install` takes its path and copies it into `<system drive>\Deployarr`, and M3's boot image carries the same file. It is TOML with two keys, `server_url` and `ca_certificate`, the CA certificate in PEM form. `deployarr_core::agent_api::AgentConfig` reads it. [Agent config file](server.md#agent-config-file) gives the format.
 - Logs use the CMTrace line format, so admins can read them with CMTrace. The final copy goes to `C:\Windows\Temp\Deployarr` and to the server.
 - In M1 the agent runs a task sequence from a local file in a running Windows, with no server ([M1](../roadmap.md#m1-engine-and-agent-in-a-running-windows)):

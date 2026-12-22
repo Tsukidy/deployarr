@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use axum::http::Uri;
+use deployarr_core::agent_api::ServerUrl;
 use rustls::pki_types::ServerName;
 use serde::Deserialize;
 
@@ -33,7 +33,7 @@ pub struct Config {
     /// `https://deploy.example.lan:8443`, written without a path. The agent
     /// config file holds it. Its host is a name that the server certificate
     /// covers.
-    pub server_url: Option<String>,
+    pub server_url: Option<ServerUrl>,
 }
 
 /// The file as TOML gives it, before the checks.
@@ -93,33 +93,16 @@ impl Config {
     }
 }
 
-/// Checks that `url` is `https://` and a host with an optional port, and
-/// that the server certificate covers the host. Returns it without a
-/// trailing `/`.
+/// Reads `url` as a [`ServerUrl`], `https://` and a host with an optional
+/// port, and checks that the server certificate covers the host.
 fn check_server_url(
     url: &str,
     certificate_names: &[ServerName<'static>],
-) -> anyhow::Result<String> {
-    let form = "`server_url` is `https://` and a host with an optional port, such as `https://deploy.example.lan:8443`";
-    let uri: Uri = url
+) -> anyhow::Result<ServerUrl> {
+    let parsed: ServerUrl = url
         .parse()
-        .map_err(|_| anyhow::anyhow!("`server_url` holds {url:?}. {form}"))?;
-    let authority = match (uri.scheme_str(), uri.authority()) {
-        (Some("https"), Some(authority))
-            if !authority.as_str().contains('@')
-                && matches!(uri.path(), "" | "/")
-                && uri.query().is_none()
-                && !url.ends_with('?') =>
-        {
-            authority
-        }
-        _ => bail!("`server_url` holds {url:?}. {form}"),
-    };
-    let host = authority.host();
-    let host = host
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
+        .map_err(|error| anyhow::anyhow!("`server_url` holds {url:?}. {error}"))?;
+    let host = parsed.host();
     let covered = ServerName::try_from(host).is_ok_and(|name| {
         certificate_names
             .iter()
@@ -131,7 +114,7 @@ fn check_server_url(
             "the host {host:?} of `server_url` is not in `certificate_names`, so an agent would refuse the server certificate"
         );
     }
-    Ok(format!("https://{authority}"))
+    Ok(parsed)
 }
 
 /// Whether two names are the same, ignoring the case of a DNS name.
@@ -248,7 +231,11 @@ mod tests {
         ] {
             let config =
                 Config::parse(&format!("{base}server_url = {url:?}\n"), Path::new("")).unwrap();
-            assert_eq!(config.server_url.as_deref(), Some(stored), "{url}");
+            assert_eq!(
+                config.server_url.as_ref().map(ServerUrl::as_str),
+                Some(stored),
+                "{url}"
+            );
         }
         for url in [
             "http://deploy.example.lan:8443",

@@ -121,9 +121,12 @@ pub fn agent_config(config: &Config) -> anyhow::Result<String> {
     let server_url = config.server_url.clone().context(
         "the config file has no `server_url`, the URL that agents use to reach the server",
     )?;
+    let ca_certificate = ca_cert_pem(config)?
+        .parse()
+        .context("read the CA certificate")?;
     let agent = AgentConfig {
         server_url,
-        ca_certificate: ca_cert_pem(config)?,
+        ca_certificate,
     };
     toml::to_string(&agent).context("write the agent config file")
 }

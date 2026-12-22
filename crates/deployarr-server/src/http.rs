@@ -273,8 +273,10 @@ async fn upload_content(
 /// `POST /registrations` on the agent API: registers the PC whose identity
 /// facts the body holds, as [`deployments::register`] says. Answers 201
 /// with a new deployment, 200 with the PC's running deployment and a new
-/// credential, 404 with no match, 409 when records match more than one MAC
-/// address, or 422 when the body does not parse.
+/// credential while its agent has made no call, 409 with the running
+/// deployment's ID and no credential after that call, 404 with no match,
+/// 409 when records match more than one MAC address, or 422 when the body
+/// does not parse.
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -318,6 +320,10 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         Ok(Outcome::Resumed(registered)) => {
             (StatusCode::OK, RegisterAnswer::Registered(registered))
         }
+        Ok(Outcome::Running(deployment_id)) => (
+            StatusCode::CONFLICT,
+            RegisterAnswer::Running { deployment_id },
+        ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
         Ok(Outcome::NoMatch) => (StatusCode::NOT_FOUND, RegisterAnswer::NoMatch),
         Ok(Outcome::Ambiguous(macs)) => (
@@ -1168,13 +1174,25 @@ mod tests {
 
         /// Sends a request from a remote address, because the agent API
         /// answers every address, and returns the status and the body.
-        async fn agent(&self, mut request: Request) -> (StatusCode, Vec<u8>) {
-            let client: SocketAddr = REMOTE_V4.parse().unwrap();
+        async fn agent(&self, request: Request) -> (StatusCode, Vec<u8>) {
+            let (status, _, body) = self.agent_from(request, REMOTE_V4).await;
+            (status, body)
+        }
+
+        /// Sends a request from `from` and returns the status, the headers,
+        /// and the body.
+        async fn agent_from(
+            &self,
+            mut request: Request,
+            from: &str,
+        ) -> (StatusCode, HeaderMap, Vec<u8>) {
+            let client: SocketAddr = from.parse().unwrap();
             request.extensions_mut().insert(ConnectInfo(client));
             let response = self.router.clone().oneshot(request).await.unwrap();
             let status = response.status();
+            let headers = response.headers().clone();
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            (status, body.to_vec())
+            (status, headers, body.to_vec())
         }
 
         async fn register_body(&self, body: &str, content_type: &str) -> (StatusCode, Value) {
@@ -1208,13 +1226,28 @@ mod tests {
             sha256: &str,
             authorization: Option<&str>,
         ) -> (StatusCode, Vec<u8>) {
+            self.blob_from(deployment, sha256, authorization, REMOTE_V4)
+                .await
+        }
+
+        /// Asks for a deployment's blob from the client address `from`.
+        async fn blob_from(
+            &self,
+            deployment: &Value,
+            sha256: &str,
+            authorization: Option<&str>,
+            from: &str,
+        ) -> (StatusCode, Vec<u8>) {
             let id = deployment.as_str().unwrap();
             let mut request =
                 Request::builder().uri(format!("{AGENT_API}/deployments/{id}/blobs/{sha256}"));
             if let Some(authorization) = authorization {
                 request = request.header(header::AUTHORIZATION, authorization);
             }
-            self.agent(request.body(Body::empty()).unwrap()).await
+            let (status, _, body) = self
+                .agent_from(request.body(Body::empty()).unwrap(), from)
+                .await;
+            (status, body)
         }
 
         /// Each stored deployment as `(id, mac, state)`.
@@ -1484,6 +1517,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_registration_after_the_agents_first_call_gets_no_credential() {
+        let api = Api::with_record("http-register-after-call", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let sha256 = content::sha256_of(APPEND).to_string();
+        let bearer = bearer_of(&registered);
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(answer, json!({ "running": { "deployment_id": id } }));
+        // The agent's credential keeps working.
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer)).await;
+        assert_eq!(status, StatusCode::OK);
+        let id = id.as_str().unwrap();
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "running".to_owned())]
+        );
+    }
+
+    #[tokio::test]
     async fn records_for_two_of_the_pcs_mac_addresses_create_no_deployment() {
         let api = Api::with_record("http-register-ambiguous", "[]", json!([])).await;
         let record = json!({ "mac": OTHER_MAC, "task_sequence": "W11" });
@@ -1550,18 +1607,24 @@ mod tests {
         let (status, _) = api.blob_of(&unknown, &sha256, Some(&mine_bearer)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        assert_eq!(
-            api.blob_of(id, &sha256, Some(&lower_case)).await,
-            (StatusCode::OK, APPEND.to_vec())
-        );
+        // The agent API answers every address.
+        for from in [LOOPBACK_V4, REMOTE_V4, REMOTE_V6] {
+            assert_eq!(
+                api.blob_from(id, &sha256, Some(&lower_case), from).await,
+                (StatusCode::OK, APPEND.to_vec()),
+                "{from}"
+            );
+        }
         for missing in [
             content::sha256_of(b"abd").to_string(),
             sha256.to_uppercase(),
             sha256[1..].to_owned(),
             "..".to_owned(),
+            "%2e%2e%2fcontent%2fblobs".to_owned(),
         ] {
-            let (status, _) = api.blob_of(id, &missing, Some(&mine_bearer)).await;
+            let (status, body) = api.blob_of(id, &missing, Some(&mine_bearer)).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+            assert!(body.is_empty(), "{missing}");
         }
         // A download resumes with a `Range` header.
         let request = Request::builder()
@@ -1573,8 +1636,9 @@ mod tests {
             .header(header::RANGE, "bytes=4-")
             .body(Body::empty())
             .unwrap();
-        let (status, body) = api.agent(request).await;
+        let (status, headers, body) = api.agent_from(request, REMOTE_V4).await;
         assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");
         assert_eq!(body, APPEND[4..]);
         let (status, _) = api
             .call(Method::GET, &format!("{AGENT_API}/nothing"), b"", REMOTE_V4)

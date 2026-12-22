@@ -3,8 +3,9 @@
 
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{
-    AgentConfig, Credential, CredentialError, FailedDeployment, ManifestEntry, RegisterAnswer,
-    Registered, Registration, Sha256, Sha256Error,
+    AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, FailedDeployment,
+    ManifestEntry, RegisterAnswer, Registered, Registration, ServerUrl, ServerUrlError, Sha256,
+    Sha256Error,
 };
 use deployarr_core::image::Images;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, Resolver};
@@ -161,6 +162,10 @@ fn the_other_answers_have_their_own_forms() {
             } }),
         ),
         (
+            RegisterAnswer::Running { deployment_id: id },
+            json!({ "running": { "deployment_id": "00000000-0000-0000-0000-000000000001" } }),
+        ),
+        (
             RegisterAnswer::Unreadable {
                 path: "identity[0].kind".into(),
                 message: "unknown variant".into(),
@@ -176,20 +181,122 @@ fn the_other_answers_have_their_own_forms() {
     }
 }
 
+/// A PEM block in the form that the server's CA writes.
+const CA_PEM: &str =
+    "-----BEGIN CERTIFICATE-----\nMIIBkTCB+6ADAgECAhQ=\nAbCd/+==\n-----END CERTIFICATE-----\n";
+
 #[test]
 fn the_agent_config_holds_the_server_url_and_the_ca_certificate() {
     let config: AgentConfig = serde_json::from_value(json!({
         "server_url": "https://deploy.example.lan:8443",
-        "ca_certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
+        "ca_certificate": CA_PEM,
     }))
     .unwrap();
-    assert_eq!(config.server_url, "https://deploy.example.lan:8443");
-    assert!(
-        serde_json::from_value::<AgentConfig>(json!({
-            "server_url": "https://deploy.example.lan:8443",
-            "ca_certificate": "",
-            "extra": 1,
-        }))
-        .is_err()
+    assert_eq!(
+        config.server_url.as_str(),
+        "https://deploy.example.lan:8443"
     );
+    assert_eq!(config.ca_certificate.pem(), CA_PEM);
+    assert_eq!(
+        serde_json::to_value(&config).unwrap(),
+        json!({ "server_url": "https://deploy.example.lan:8443", "ca_certificate": CA_PEM })
+    );
+    for refused in [
+        json!({ "server_url": "https://deploy.example.lan:8443", "ca_certificate": CA_PEM, "extra": 1 }),
+        json!({ "server_url": "http://deploy.example.lan:8443", "ca_certificate": CA_PEM }),
+        json!({ "server_url": "https://deploy.example.lan:8443", "ca_certificate": "" }),
+    ] {
+        assert!(
+            serde_json::from_value::<AgentConfig>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_server_url_is_https_and_a_host_with_an_optional_port() {
+    for (url, written, host) in [
+        (
+            "https://deploy.example.lan:8443",
+            "https://deploy.example.lan:8443",
+            "deploy.example.lan",
+        ),
+        (
+            "https://DEPLOY.example.lan/",
+            "https://DEPLOY.example.lan",
+            "DEPLOY.example.lan",
+        ),
+        (
+            "https://192.0.2.10:8443/",
+            "https://192.0.2.10:8443",
+            "192.0.2.10",
+        ),
+        (
+            "https://[2001:db8::10]:8443",
+            "https://[2001:db8::10]:8443",
+            "2001:db8::10",
+        ),
+        ("https://[::1]", "https://[::1]", "::1"),
+        (
+            "https://localhost:65535",
+            "https://localhost:65535",
+            "localhost",
+        ),
+    ] {
+        let parsed: ServerUrl = url.parse().unwrap();
+        assert_eq!((parsed.as_str(), parsed.host()), (written, host), "{url}");
+        assert_eq!(parsed.to_string(), written);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), json!(written));
+    }
+    for bad in [
+        "http://deploy.example.lan:8443",
+        "https://deploy.example.lan:8443/api",
+        "https://deploy.example.lan:8443?x=1",
+        "https://deploy.example.lan:8443#top",
+        "https://user@deploy.example.lan:8443",
+        "https://deploy.example.lan:",
+        "https://deploy.example.lan:+8443",
+        "https://deploy.example.lan:65536",
+        "https://deploy..example.lan",
+        "https://-deploy.example.lan",
+        "https://[2001:db8::zz]:8443",
+        "https://2001:db8::10",
+        "https://",
+        "deploy.example.lan:8443",
+        "not a url",
+        "",
+    ] {
+        assert_eq!(bad.parse::<ServerUrl>(), Err(ServerUrlError), "{bad}");
+        assert!(
+            serde_json::from_value::<ServerUrl>(json!(bad)).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_ca_certificate_is_one_pem_certificate_block() {
+    let certificate: CaCertificate = CA_PEM.parse().unwrap();
+    assert_eq!(certificate.pem(), CA_PEM);
+    let crlf = CA_PEM.replace('\n', "\r\n");
+    assert_eq!(crlf.parse::<CaCertificate>().unwrap().pem(), crlf);
+    for bad in [
+        String::new(),
+        "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n".to_owned(),
+        CA_PEM.replace("CERTIFICATE", "PRIVATE KEY"),
+        CA_PEM.replace("AbCd", "Ab.d"),
+        format!("{CA_PEM}{CA_PEM}"),
+        CA_PEM.replace("-----END CERTIFICATE-----\n", ""),
+        "/etc/deployarr/ca.pem".to_owned(),
+    ] {
+        assert_eq!(
+            bad.parse::<CaCertificate>(),
+            Err(CaCertificateError),
+            "{bad}"
+        );
+        assert!(
+            serde_json::from_value::<CaCertificate>(json!(bad)).is_err(),
+            "{bad}"
+        );
+    }
 }

@@ -7,10 +7,15 @@
 //! [`Registered`] answer holds the deployment's ID, its program, its
 //! variables, its content [`ManifestEntry`]s, and its [`Credential`], which
 //! the agent sends with each later call on the agent API.
+//!
+//! The agent reads its [`AgentConfig`] file, which holds the [`ServerUrl`]
+//! and the [`CaCertificate`] that it trusts.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::net::{Ipv4Addr, Ipv6Addr};
 use core::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -179,8 +184,8 @@ pub struct Registration {
 ///
 /// It is written in serde's externally tagged form, such as
 /// `{"registered": {...}}`, `{"failed": {...}}`, `"no_match"`,
-/// `{"ambiguous": {"macs": [...]}}`, or `{"unreadable": {"path",
-/// "message"}}`.
+/// `{"ambiguous": {"macs": [...]}}`, `{"running": {"deployment_id"}}`, or
+/// `{"unreadable": {"path", "message"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegisterAnswer {
@@ -197,6 +202,13 @@ pub enum RegisterAnswer {
     Ambiguous {
         /// Each MAC address that a record matches, as the server writes it.
         macs: Vec<String>,
+    },
+    /// The PC has a running deployment whose agent has already made a call
+    /// with its credential. The server sends no new credential, so the
+    /// agent keeps the one it stored.
+    Running {
+        #[serde(deserialize_with = "crate::guid::deserialize")]
+        deployment_id: Uuid,
     },
     /// The registration's JSON does not parse. `path` names the field.
     Unreadable { path: String, message: String },
@@ -235,7 +247,9 @@ pub struct FailedDeployment {
 /// certificate that it trusts.
 ///
 /// The server writes it as TOML, `deployarr-agent install` copies it onto the
-/// PC, and M3's boot image carries the same file.
+/// PC, and M3's boot image carries the same file. Reading the file checks
+/// both values, so a file that someone edited by hand or another tool wrote
+/// is refused when it breaks a rule.
 ///
 /// ```toml
 /// server_url = "https://deploy.example.lan:8443"
@@ -248,12 +262,193 @@ pub struct FailedDeployment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
-    /// The server's URL, such as `https://deploy.example.lan:8443`. The agent
-    /// API's routes are under it.
-    pub server_url: String,
-    /// The server's private CA certificate in PEM form. The agent trusts it
-    /// and nothing else.
-    pub ca_certificate: String,
+    /// The server's URL. The agent API's routes are under it.
+    pub server_url: ServerUrl,
+    /// The server's private CA certificate. The agent trusts it and nothing
+    /// else.
+    pub ca_certificate: CaCertificate,
+}
+
+/// The URL that agents use to reach the server: `https://` and a host with
+/// an optional port, such as `https://deploy.example.lan:8443`.
+///
+/// The host is a DNS name, an IPv4 address, or an IPv6 address in brackets.
+/// The URL has no path, query, fragment, or user info. A trailing `/` is
+/// allowed and dropped, so the text is always `https://` and the host and
+/// port. The server also checks that its certificate covers the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerUrl(String);
+
+impl ServerUrl {
+    /// The URL, `https://` and the host with its optional port.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The host, without the brackets of an IPv6 address.
+    pub fn host(&self) -> &str {
+        let authority = &self.0[HTTPS.len()..];
+        match authority.strip_prefix('[') {
+            Some(bracketed) => bracketed
+                .split_once(']')
+                .map_or(bracketed, |(host, _)| host),
+            None => authority
+                .split_once(':')
+                .map_or(authority, |(host, _)| host),
+        }
+    }
+}
+
+const HTTPS: &str = "https://";
+
+impl fmt::Display for ServerUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Text that is not `https://` and a host with an optional port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerUrlError;
+
+impl fmt::Display for ServerUrlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "a server URL is `https://` and a host with an optional port, with no path, \
+             such as `https://deploy.example.lan:8443`",
+        )
+    }
+}
+
+impl core::error::Error for ServerUrlError {}
+
+impl FromStr for ServerUrl {
+    type Err = ServerUrlError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let rest = text.strip_prefix(HTTPS).ok_or(ServerUrlError)?;
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        let (host_ok, port) = match authority.strip_prefix('[') {
+            Some(bracketed) => {
+                let (host, port) = bracketed.split_once(']').ok_or(ServerUrlError)?;
+                (host.parse::<Ipv6Addr>().is_ok(), port)
+            }
+            None => {
+                let (host, port) =
+                    authority.split_at(authority.find(':').unwrap_or(authority.len()));
+                (host.parse::<Ipv4Addr>().is_ok() || is_dns_name(host), port)
+            }
+        };
+        let port_ok = port.is_empty()
+            || port.strip_prefix(':').is_some_and(|digits| {
+                !digits.is_empty()
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && digits.parse::<u16>().is_ok()
+            });
+        if host_ok && port_ok {
+            Ok(Self(format!("{HTTPS}{authority}")))
+        } else {
+            Err(ServerUrlError)
+        }
+    }
+}
+
+/// Whether `host` is a DNS name: dot-separated labels of ASCII letters,
+/// digits, and hyphens, none empty or longer than 63, and none that starts
+/// or ends with a hyphen.
+fn is_dns_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+impl Serialize for ServerUrl {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ServerUrl {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// A CA certificate in PEM form: one `CERTIFICATE` block, with only base64
+/// text between its `BEGIN` and `END` lines.
+///
+/// The crate does no X.509 parsing, so the agent's TLS library checks the
+/// certificate itself when it loads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaCertificate(String);
+
+impl CaCertificate {
+    /// The PEM text, as the file holds it.
+    pub fn pem(&self) -> &str {
+        &self.0
+    }
+}
+
+const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const PEM_END: &str = "-----END CERTIFICATE-----";
+
+/// Text that is not one PEM `CERTIFICATE` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaCertificateError;
+
+impl fmt::Display for CaCertificateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "a CA certificate is one PEM block from `-----BEGIN CERTIFICATE-----` \
+             to `-----END CERTIFICATE-----`",
+        )
+    }
+}
+
+impl core::error::Error for CaCertificateError {}
+
+impl FromStr for CaCertificate {
+    type Err = CaCertificateError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let body = text
+            .trim()
+            .strip_prefix(PEM_BEGIN)
+            .and_then(|rest| rest.strip_suffix(PEM_END))
+            .ok_or(CaCertificateError)?;
+        let base64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
+        let is_block = body.bytes().any(base64)
+            && body
+                .bytes()
+                .all(|b| base64(b) || matches!(b, b'\r' | b'\n'));
+        if is_block {
+            Ok(Self(text.into()))
+        } else {
+            Err(CaCertificateError)
+        }
+    }
+}
+
+impl Serialize for CaCertificate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for CaCertificate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
 }
 
 fn write_hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {

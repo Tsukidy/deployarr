@@ -12,10 +12,14 @@
 //!
 //! A PC has at most one running deployment. A registration that finds one,
 //! such as one that the agent sent again after a crash, answers that
-//! deployment with a new credential, and the old credential stops working.
+//! deployment with a new credential while the agent has made no call with
+//! the old one, and the old credential stops working. After the agent's
+//! first call it answers that the deployment is running, with no
+//! credential.
 //!
 //! Each deployment has a random [`Credential`]. The server stores only its
-//! SHA-256, and [`authorize`] checks a credential against it.
+//! SHA-256, and [`authorize`] checks a credential against it and records
+//! the agent's first call.
 
 use std::collections::BTreeSet;
 
@@ -47,9 +51,13 @@ const REGISTER_ATTEMPTS: usize = 8;
 pub enum Outcome {
     /// It created a running deployment.
     Created(Registered),
-    /// The PC already had a running deployment. The answer holds it with a
-    /// new credential.
+    /// The PC already had a running deployment whose agent had made no call
+    /// with its credential. The answer holds it with a new credential.
     Resumed(Registered),
+    /// The PC already had a running deployment whose agent had made a call
+    /// with its credential. It holds the deployment's ID, and no
+    /// credential.
+    Running(Uuid),
     /// It created a deployment and stored it as Failed.
     Failed(FailedDeployment),
     /// No pre-staged record matches a usable MAC address, and it created no
@@ -95,7 +103,7 @@ pub async fn register(
 
     for _ in 0..REGISTER_ATTEMPTS {
         if let Some(running) = resume(pool, record.mac).await? {
-            return Ok(Outcome::Resumed(running));
+            return Ok(running);
         }
         let planned = plan_deployment(pool, &record).await?;
         if let Some(outcome) = insert(pool, &record, &authority, planned, now).await? {
@@ -251,22 +259,31 @@ async fn insert(
     }))
 }
 
-/// The running deployment of the PC whose record has `mac`, with a new
-/// credential that replaces the stored one. `None` when the PC has none.
-async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Registered>> {
-    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT id, program, variables FROM deployments WHERE mac = ? AND state = 'running'",
+/// The running deployment of the PC whose record has `mac`. While its agent
+/// has made no call with its credential, it is [`Outcome::Resumed`] with a
+/// new credential that replaces the stored one. After that call it is
+/// [`Outcome::Running`]. `None` when the PC has none.
+async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Outcome>> {
+    let row: Option<(String, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT id, program, variables, credential_used FROM deployments \
+         WHERE mac = ? AND state = 'running'",
     )
     .bind(mac.to_string())
     .fetch_optional(pool)
     .await
     .context("read the PC's running deployment")?;
-    let Some((id, program, variables)) = row else {
+    let Some((id, program, variables, used)) = row else {
         return Ok(None);
     };
+    let deployment_id =
+        Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?;
+    if used {
+        return Ok(Some(Outcome::Running(deployment_id)));
+    }
     let credential = new_credential()?;
     let rotated = sqlx::query(
-        "UPDATE deployments SET credential_sha256 = ? WHERE id = ? AND state = 'running'",
+        "UPDATE deployments SET credential_sha256 = ? \
+         WHERE id = ? AND state = 'running' AND credential_used = 0",
     )
     .bind(credential_hash(&credential).to_string())
     .bind(&id)
@@ -274,20 +291,20 @@ async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Reg
     .await
     .context("replace a deployment's credential")?;
     if rotated.rows_affected() == 0 {
-        // The deployment ended between the read and the update.
+        // The deployment ended, or its agent made its first call, between
+        // the read and the update. The caller looks again.
         return Ok(None);
     }
     let program = program.with_context(|| format!("the running deployment {id} has no program"))?;
-    Ok(Some(Registered {
-        deployment_id: Uuid::try_parse(&id)
-            .with_context(|| format!("the stored deployment ID {id:?}"))?,
+    Ok(Some(Outcome::Resumed(Registered {
+        deployment_id,
         program: serde_json::from_str(&program)
             .with_context(|| format!("the stored program of {id}"))?,
         variables: serde_json::from_str(&variables)
             .with_context(|| format!("the stored variables of {id}"))?,
         manifest: manifest(pool, &id).await?,
         credential,
-    }))
+    })))
 }
 
 /// The manifest that the server froze for the deployment `id`.
@@ -318,18 +335,21 @@ async fn manifest(pool: &SqlitePool, id: &str) -> anyhow::Result<Vec<ManifestEnt
 
 /// Whether `credential` is the credential of the deployment `id`. A
 /// deployment that the server does not hold has no credential.
+///
+/// The first call that the credential authorizes marks it used, so a later
+/// registration of the PC cannot replace it.
 pub async fn authorize(
     pool: &SqlitePool,
     id: Uuid,
     credential: &Credential,
 ) -> anyhow::Result<bool> {
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT credential_sha256 FROM deployments WHERE id = ?")
+    let stored: Option<(String, bool)> =
+        sqlx::query_as("SELECT credential_sha256, credential_used FROM deployments WHERE id = ?")
             .bind(id.to_string())
             .fetch_optional(pool)
             .await
             .context("read a deployment's credential hash")?;
-    let Some(stored) = stored else {
+    let Some((stored, used)) = stored else {
         return Ok(false);
     };
     let stored: Sha256 = stored
@@ -342,7 +362,26 @@ pub async fn authorize(
         .iter()
         .zip(given.as_bytes())
         .fold(0, |differ, (a, b)| differ | (a ^ b));
-    Ok(differ == 0)
+    if differ != 0 {
+        return Ok(false);
+    }
+    if !used {
+        // The update matches the hash too, so a registration that replaced
+        // the credential since the read leaves this call refused.
+        let marked = sqlx::query(
+            "UPDATE deployments SET credential_used = 1 \
+             WHERE id = ? AND credential_sha256 = ?",
+        )
+        .bind(id.to_string())
+        .bind(given.to_string())
+        .execute(pool)
+        .await
+        .context("record a deployment's first call")?;
+        if marked.rows_affected() == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the manifest of the deployment `id` holds a blob with `sha256`.
@@ -493,6 +532,16 @@ mod tests {
                 .await
                 .unwrap()
         );
+        // The agent has made a call, so a repeated registration gets no new
+        // credential, and the agent's credential keeps working.
+        let again = register(&pool, &[mac("00:15:5D:01:02:03")], now)
+            .await
+            .unwrap();
+        assert!(
+            matches!(again, Outcome::Running(running) if running == id),
+            "{again:?}"
+        );
+        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
         pool.close().await;
     }
 }

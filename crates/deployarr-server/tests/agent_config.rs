@@ -68,8 +68,8 @@ fn agent_config_writes_the_server_url_and_the_ca_certificate() {
     assert_eq!(
         written,
         AgentConfig {
-            server_url: "https://deploy.example.lan:8443".to_owned(),
-            ca_certificate: ca.clone(),
+            server_url: "https://deploy.example.lan:8443".parse().unwrap(),
+            ca_certificate: ca.parse().unwrap(),
         }
     );
     assert!(ca.starts_with("-----BEGIN CERTIFICATE-----"), "{ca}");

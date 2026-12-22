@@ -94,11 +94,11 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 - The agent tells the server which PC it is by its adapters' MAC addresses, and the server matches them against the [pre-staged records](#pre-staged-records). In M2 the server runs only the `PreStaged` resolver, and answers no match otherwise ([Owner input on #7, Q1](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)).
 - Each deployment gets a random credential, 32 bytes written as 64 lowercase hex digits. Registration returns it, and the server keeps only its SHA-256. A call on a route under a deployment sends it as `Authorization: Bearer <credential>`, and the server refuses the call without it ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The credential is random, so a plain SHA-256 is enough to keep it, and the server needs no slow password hash (design decision).
-- `deployarr_core::agent_api` holds the types of the registration, its answer, the manifest, and the credential, so the agent reads the answer the server writes.
+- `deployarr_core::agent_api` holds the types of the registration, its answer, the manifest, the credential, and the agent config file, so the agent reads the answer and the file that the server writes.
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/v1/agent/registrations` | Registers the PC whose identity facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}]}`, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
+| `POST /api/v1/agent/registrations` | Registers the PC whose identity facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}]}`, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
 | `GET /api/v1/agent/deployments/{id}/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 401 without the credential of deployment `{id}`, whether or not the server holds that deployment. 404 when the deployment's manifest holds no blob with that SHA-256, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
 
 ### Registration
@@ -110,7 +110,8 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 - A default that fails stores the deployment as Failed, with the error that names the `default_vars` entry, and the answer holds the error. A plan that fails, or a `ContentRef` that the content library does not hold, does the same (design decision). The PC's disk has not changed at that point.
 - The server stores the deployment and its manifest in one transaction, so a crash leaves the whole deployment or none.
 - A PC has at most one running deployment. A unique index on the record's MAC address for running deployments enforces it, also for two registrations at the same time.
-- A registration repeated after a crash answers the PC's running deployment: its ID, the program, the variables, and the manifest that the server stored, with status 200 and a new credential. The server keeps only the credential's hash and cannot send the old one again, so the new credential replaces it, and the old one stops working (design decision). The pinned version and the frozen manifest stay, so a later save or upload does not change them. A Failed deployment is not running, so the next registration of that PC creates a new deployment.
+- A registration repeated after a crash, before the agent has made a call with its credential, answers the PC's running deployment: its ID, the program, the variables, and the manifest that the server stored, with status 200 and a new credential. The server keeps only the credential's hash and cannot send the old one again, so the new credential replaces it, and the old one stops working. The agent keeps the credential beside its state file before its first call ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)), so a crash before that call is the only case that needs a new one.
+- The first call that a credential authorizes marks it used. After that, a repeated registration answers 409 with `{"running": {"deployment_id"}}` and no credential, and the agent's credential keeps working. So a host that sends a pre-staged MAC address cannot take a credential from a deployment whose agent has started (design decision). MAC addresses are not secret, because ARP and DHCP broadcasts show them. The pinned version and the frozen manifest stay, so a later save or upload does not change them. A Failed deployment is not running, so the next registration of that PC creates a new deployment.
 
 ## Content store
 
@@ -125,7 +126,7 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 One agent config file holds the server URL and the CA certificate ([Owner input on #7, Q2](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). `deployarr-server --config <file> agent-config <output file>` writes it. `deployarr-agent install` copies it onto the PC, and M3's boot image builder writes the same file into the boot image. See [Agent](agent.md#agent) and [Boot image](boot-image.md#boot-image).
 
-The file is TOML, as the server's config file is (design decision). It holds two keys, and `deployarr_core::agent_api::AgentConfig` reads it:
+The file is TOML, as the server's config file is (design decision). It holds two keys, and `deployarr_core::agent_api::AgentConfig` reads it and checks both:
 
 ```toml
 server_url = "https://deploy.example.lan:8443"
@@ -136,8 +137,8 @@ ca_certificate = """
 """
 ```
 
-- `server_url` is the config's `server_url`. The agent API's routes are under it.
-- `ca_certificate` is the private CA's certificate in PEM form, as `ca-cert` prints it. The agent trusts it and nothing else.
+- `server_url` is the config's `server_url`. The agent API's routes are under it. `ServerUrl` checks that it is `https://` and a host with an optional port, with no path, query, or user info, the same form that the server config takes.
+- `ca_certificate` is the private CA's certificate in PEM form, as `ca-cert` prints it. The agent trusts it and nothing else. `CaCertificate` checks that it is one PEM `CERTIFICATE` block, and the agent's TLS library checks the certificate when it loads it.
 - The file holds no secret. The deployment's credential comes from registration, not from this file.
 - The command writes the file under a `.new` name beside the output file, flushes it, and renames it over the output file. A crash leaves the old file or the whole new one.
 
