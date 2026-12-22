@@ -445,7 +445,7 @@ The lab tried 2048, 1536, 1024, and 768 MiB, from large to small, and booted the
 | `uefi2023` | WinPE shell | WinPE shell | WinPE shell | The same as `uefi` |
 | `bios` | WinPE shell | WinPE shell | WinPE shell | `boot.wim` loads, then WinPE stops with the stop code `WIN32K_CRITICAL_FAILURE (0x164)`. The VM restarts and boots from the network again, in a loop. |
 
-The smallest size that reached the WinPE shell is 1024 MiB for each type, so `lab.conf` sets `WINPE_MEM_MIB=1024`. No size below 768 MiB was tried. The lab host ran the measurement on 2026-12-22, with 6 CPUs, 15428 MiB of `MemTotal`, and QEMU 10.2.1. The UEFI error names the RAM disk that holds `boot.wim`, so measure again after a change to `boot.wim`.
+The smallest size that reached the WinPE shell is 1024 MiB for each type, so `lab.conf` sets `WINPE_MEM_MIB=1024`. No size below 768 MiB was tried. Then the four VMs PXE-booted at once, each with 1024 MiB and 1 core, and all four showed the WinPE shell at the same time. The lab host ran the measurement on 2026-12-22, with 6 CPUs, 15428 MiB of `MemTotal`, and QEMU 10.2.1. The UEFI error names the RAM disk that holds `boot.wim`, so measure again after a change to `boot.wim`.
 
 ## Turn on the uplink
 
