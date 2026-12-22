@@ -880,7 +880,7 @@ Run both steps again after you change the sequence or download a new agent. In t
 
 ### Attach the media and copy the files
 
-1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install, as [Where the install lives](#where-the-install-lives) says:
+1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install. The command uses `$HOME/deployarr-lab-m1`, the example folder of [Where the install lives](#where-the-install-lives). Leave `LAB_DIR` out when the install used the default folder, `~/deployarr-lab/uefi`:
 
 	```bash
 	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
