@@ -18,9 +18,14 @@ pub struct Config {
     /// The DNS names and IP addresses that the server certificate covers,
     /// besides the loopback names that it always covers.
     pub certificate_names: Vec<ServerName<'static>>,
-    /// Whether the admin API answers a client at any address. Off by
-    /// default, so the admin API answers only `127.0.0.1` and `::1`.
+    /// Whether the admin API and the web UI answer a client at any address.
+    /// Off by default, so they answer only `127.0.0.1` and `::1`.
     pub admin_allow_remote: bool,
+    /// The folder of the web UI's files, which `cargo xtask ui` writes. A
+    /// relative path in the file is relative to the folder of the file.
+    /// When the file leaves it out, it is the folder `ui` beside the
+    /// server's executable.
+    pub ui_dir: PathBuf,
 }
 
 /// The file as TOML gives it, before the checks.
@@ -32,6 +37,7 @@ struct File {
     certificate_names: Vec<String>,
     #[serde(default)]
     admin_allow_remote: bool,
+    ui_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -44,7 +50,8 @@ impl Config {
             .with_context(|| format!("check the config file {}", path.display()))
     }
 
-    /// Parses config text. A relative `data_dir` is joined to `base`.
+    /// Parses config text. A relative `data_dir` or `ui_dir` is joined to
+    /// `base`.
     pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
         let file: File = toml::from_str(text)?;
         if file.listen.is_empty() {
@@ -64,8 +71,19 @@ impl Config {
             listen: file.listen,
             certificate_names,
             admin_allow_remote: file.admin_allow_remote,
+            ui_dir: match file.ui_dir {
+                Some(dir) => base.join(dir),
+                None => default_ui_dir()?,
+            },
         })
     }
+}
+
+/// The folder `ui` beside the server's executable.
+fn default_ui_dir() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe().context("find the server's executable")?;
+    let folder = exe.parent().context("find the executable's folder")?;
+    Ok(folder.join("ui"))
 }
 
 #[cfg(test)]
@@ -111,6 +129,16 @@ mod tests {
         let open =
             Config::parse(&format!("{base}admin_allow_remote = true\n"), Path::new("")).unwrap();
         assert!(open.admin_allow_remote);
+    }
+
+    #[test]
+    fn the_ui_folder_is_beside_the_executable_unless_the_file_names_one() {
+        let base = "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n";
+        let default = Config::parse(base, Path::new("etc")).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(default.ui_dir, exe.parent().unwrap().join("ui"));
+        let named = Config::parse(&format!("{base}ui_dir = \"web\"\n"), Path::new("etc")).unwrap();
+        assert_eq!(named.ui_dir, Path::new("etc").join("web"));
     }
 
     #[test]

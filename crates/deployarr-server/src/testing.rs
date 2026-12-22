@@ -40,11 +40,12 @@ impl TestDir {
         &self.0
     }
 
-    /// A config whose data folder is `data` in this folder, and whose one
-    /// listener takes a free loopback port.
+    /// A config whose data folder is `data` in this folder, whose web UI
+    /// folder is `ui` in this folder, and whose one listener takes a free
+    /// loopback port.
     pub fn config(&self) -> Config {
         Config::parse(
-            "data_dir = \"data\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\n",
+            "data_dir = \"data\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\nui_dir = \"ui\"\n",
             self.path(),
         )
         .expect("a valid config")

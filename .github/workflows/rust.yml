@@ -100,6 +100,15 @@ jobs:
       - name: Build deployarr-core for wasm32
         if: matrix.wasm
         run: cargo build -p deployarr-core --target wasm32-unknown-unknown
+      # The host lint above skips the code that only the wasm32 build has,
+      # such as the function that mounts the app.
+      - name: Lint deployarr-ui for wasm32
+        if: matrix.wasm
+        run: cargo clippy -p deployarr-ui --target wasm32-unknown-unknown -- -D warnings
+      # See docs/architecture/web-ui.md for the build.
+      - name: Build the web UI
+        if: matrix.wasm
+        run: cargo xtask ui
       # x86_64-unknown-none ships no std, so this build fails when deployarr-core
       # or one of its dependencies needs std, or when the crate root loses no_std.
       - name: Add the x86_64-unknown-none target

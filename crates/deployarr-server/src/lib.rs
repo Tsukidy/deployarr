@@ -62,12 +62,19 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
     let pool = db::open(&config.data_dir).await?;
     if config.admin_allow_remote {
         warn!(
-            "`admin_allow_remote` is on, so the admin API answers a client at any address, and it has no sign-in yet"
+            "`admin_allow_remote` is on, so the admin API and the web UI answer a client at any address, and they have no sign-in yet"
+        );
+    }
+    if !config.ui_dir.join("index.html").is_file() {
+        warn!(
+            folder = %config.ui_dir.display(),
+            "the web UI folder holds no index.html. Build it with `cargo xtask ui`, or set `ui_dir`"
         );
     }
     let state = http::AppState {
         pool: pool.clone(),
         admin_allow_remote: config.admin_allow_remote,
+        ui_dir: config.ui_dir.clone(),
     };
     let tls = http::tls_config(&pki)?;
     let handle = Handle::new();
@@ -177,7 +184,8 @@ mod tests {
     }
 
     /// Starts a server with `admin_allow_remote` set as given, and returns
-    /// the warnings that the start logged.
+    /// the warnings that the start logged. The web UI folder holds an
+    /// `index.html`, so the start does not warn about it.
     async fn start_warnings(dir: &TestDir, admin_allow_remote: bool) -> (Server, String) {
         let log = Log::default();
         let writer = log.clone();
@@ -191,6 +199,8 @@ mod tests {
         let guard = tracing::subscriber::set_default(subscriber);
         let mut config = dir.config();
         config.admin_allow_remote = admin_allow_remote;
+        std::fs::create_dir(&config.ui_dir).unwrap();
+        std::fs::write(config.ui_dir.join("index.html"), "").unwrap();
         let server = start(&config).await.unwrap();
         drop(guard);
         (server, log.text())
@@ -223,6 +233,28 @@ mod tests {
         .unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n[]"), "{response}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_reads_the_ui_index_page_over_https() {
+        let dir = TestDir::create("server-ui-index");
+        let config = dir.config();
+        std::fs::create_dir(&config.ui_dir).unwrap();
+        let page = "<!DOCTYPE html><title>deployarr</title>";
+        std::fs::write(config.ui_dir.join("index.html"), page).unwrap();
+        let server = start(&config).await.unwrap();
+        for path in ["/", "/task-sequences"] {
+            let response = get(server.local_addrs()[0], ca_client(&dir), path)
+                .await
+                .unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+            assert!(
+                response.contains("\r\ncontent-type: text/html\r\n"),
+                "{response}"
+            );
+            assert!(response.ends_with(&format!("\r\n\r\n{page}")), "{response}");
+        }
         server.shutdown().await;
     }
 

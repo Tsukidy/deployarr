@@ -4,3 +4,19 @@ version = "0.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+# `cargo xtask ui` builds the `cdylib` for wasm32 and runs wasm-bindgen on
+# it. The `rlib` lets the tests render the shell on the host.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+# `cargo xtask ui` runs wasm-bindgen's library, which must be the exact
+# version of this crate. Change both together, with xtask's
+# `wasm-bindgen-cli-support`.
+wasm-bindgen = "=0.2.130"
+
+# The tests render the shell to HTML on the host, which takes `ssr`.
+[dev-dependencies]
+leptos = { version = "0.8", features = ["ssr"] }
