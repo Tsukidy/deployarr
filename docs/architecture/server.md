@@ -47,6 +47,9 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/task-sequences` | Each sequence as `{"id", "name", "latest_version"}`, by ID. `name` comes from the latest version. |
 | `POST /api/v1/admin/task-sequences` | Saves the task sequence JSON in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"saved": {"id", "version", "findings"}}`, where `findings` holds the warnings. 422 with `{"refused": {"findings"}}` when a finding is an error, or with `{"unreadable": {"path", "message"}}` when the JSON does not parse. |
 | `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
+| `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
+| `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
+| `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
 
 `deployarr_core::save` holds the types of the save answer and its findings, so the web UI reads the answer the server writes. Each finding is `{"node", "path", "severity", "message"}`, with the path written like a parse error's, such as `root.children[1]`.
 
@@ -57,6 +60,29 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 - The versions of each sequence ID count from 1, and each save takes the sequence's latest version plus 1 (design decision). The server ignores the `version` that the saved JSON holds, and writes its own number into the stored JSON. So the stored JSON of version 3 says `"version": 3`, and every version from 1 to the latest is stored.
 - Two saves at the same time take different numbers. A save that finds its number taken reads the latest version again.
 - The server stores the JSON as `TaskSequence`'s serializer writes it, so each default is written out.
+
+### Pre-staged records
+
+A pre-staged record names one PC by one MAC address, and gives the task sequence it deploys and optional variables. The `PreStaged` resolver matches a PC to its record, as [Lookup chain](order-lookup.md#lookup-chain) says.
+
+```json
+{
+  "mac": "00:15:5D:01:02:03",
+  "task_sequence": "W11-PRO-STD",
+  "variables": [
+    { "name": "ComputerName", "value": { "scalar": "PC-042" } },
+    { "name": "Applications", "value": { "list": ["7zip", "Firefox"] } }
+  ]
+}
+```
+
+- `mac` is six pairs of hex digits split by `:` or by `-`, in either case. The server stores and writes it in upper case split by `:` (design decision). It refuses a blank MAC address or a known placeholder, such as `00:00:00:00:00:00`, as `IdentityFact::is_placeholder` decides, because two PCs could share it.
+- The server holds at most one record for each MAC address (design decision), so a match names one record.
+- The server refuses a record whose `task_sequence` it does not store. A record names the sequence and not a version.
+- `variables` may be left out. Each entry's `name` is a variable that a task sequence can set, so it does not start with `_`. Each `value` is written as the variable store writes a value. Two entries that name one variable, in any case, are refused.
+- A record's variables reach the deployment with `{"lookup": "pre_staged"}` as their source, as [Variables](task-sequence-engine.md#variables) describes. Each one is plain, not secret (design decision), so a record holds no secret.
+- A refusal names the field, such as `mac`, `task_sequence`, or `variables[1].name`, and the server stores nothing.
+- A record is not edited in place. An admin deletes it and creates it again.
 
 ## Private CA
 
