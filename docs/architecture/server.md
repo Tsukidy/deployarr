@@ -12,7 +12,7 @@
 
 ## Config file
 
-`deployarr-server --config <file> serve` starts the server. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none.
+`deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none.
 
 The config file is TOML. The first three keys are required, and `admin_allow_remote` is optional:
 
@@ -66,3 +66,11 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 - The server writes each folder whole under a `.new` name, flushes it, and renames it into place. A crash leaves either no folder or a whole one, and the next start removes a leftover `.new` folder.
 - The keys stay unencrypted until M9 adds secrets encryption. On Linux the folders are mode 0700 and the key files mode 0600. On Windows they inherit the data folder's permissions.
 - TLS uses `rustls` with its default `aws-lc-rs` provider, which has post-quantum key exchange. `aws-lc-sys` builds with prebuilt NASM objects on Windows, so the build needs no CMake or NASM.
+
+## Stop
+
+A stop request closes the listeners, gives open connections up to 10 seconds to finish, closes the database, logs `stopped`, and exits with code 0.
+
+- On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`.
+- On Windows, `deployarr-server --config <file> service` runs the server under the service control manager through `windows-service`. The service is named `DeployarrServer`, and its command line gives the config file's full path. A stop request or a system shutdown stops it, and it reports exit code 0. A config file that does not load, a failed start, or a failed listener reports the service-specific exit code 1. In a console, `serve` stops on Ctrl+C.
+- Installers come in M9. Until then, an admin installs the unit or the service by hand. CI installs, starts, stops, and removes both.
