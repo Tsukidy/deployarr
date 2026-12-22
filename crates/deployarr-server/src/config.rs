@@ -18,6 +18,9 @@ pub struct Config {
     /// The DNS names and IP addresses that the server certificate covers,
     /// besides the loopback names that it always covers.
     pub certificate_names: Vec<ServerName<'static>>,
+    /// Whether the admin API answers a client at any address. Off by
+    /// default, so the admin API answers only `127.0.0.1` and `::1`.
+    pub admin_allow_remote: bool,
 }
 
 /// The file as TOML gives it, before the checks.
@@ -27,6 +30,8 @@ struct File {
     data_dir: PathBuf,
     listen: Vec<SocketAddr>,
     certificate_names: Vec<String>,
+    #[serde(default)]
+    admin_allow_remote: bool,
 }
 
 impl Config {
@@ -58,6 +63,7 @@ impl Config {
             data_dir: base.join(file.data_dir),
             listen: file.listen,
             certificate_names,
+            admin_allow_remote: file.admin_allow_remote,
         })
     }
 }
@@ -95,6 +101,16 @@ mod tests {
                 ServerName::try_from("2001:db8::10").unwrap().to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn the_admin_api_answers_only_loopback_unless_the_file_opens_it() {
+        let base = "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n";
+        let closed = Config::parse(base, Path::new("")).unwrap();
+        assert!(!closed.admin_allow_remote);
+        let open =
+            Config::parse(&format!("{base}admin_allow_remote = true\n"), Path::new("")).unwrap();
+        assert!(open.admin_allow_remote);
     }
 
     #[test]

@@ -14,20 +14,46 @@
 
 `deployarr-server --config <file> serve` starts the server. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none.
 
-The config file is TOML with three keys, and each one is required:
+The config file is TOML. The first three keys are required, and `admin_allow_remote` is optional:
 
 ```toml
 data_dir = "data"
 listen = ["0.0.0.0:8443"]
 certificate_names = ["deploy.example.lan", "192.0.2.10"]
+admin_allow_remote = false
 ```
 
 - `data_dir` is the data folder. A relative path is relative to the config file's folder, because a Windows service starts in `System32`.
 - `listen` lists each address and port that the HTTPS listener binds. It names at least one.
 - `certificate_names` lists the DNS names and IP addresses that agents and browsers use to reach the server. It may be empty.
+- `admin_allow_remote` lets the admin API answer a client at any address. It is `false` when the file leaves it out. See [Admin API](#admin-api).
 - An unknown key, or a name that is neither a DNS name nor an IP address, stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, and `pki/`, the certificates. Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
+
+## Admin API
+
+The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a route changes in a way that breaks a client (design decision).
+
+- Until M9 adds staff sign-in, the admin API answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403 ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` it answers every address, and each start logs a warning. The agent API listens on every address in `listen`.
+- The owner's decision covers the web UI too, so it follows the same rule.
+- A save needs `Content-Type: application/json` (design decision). A web page on another origin cannot send that type without a CORS preflight, and the server allows none. So a page that a browser on the server opens cannot save through the loopback address.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/v1/admin/task-sequences` | Each sequence as `{"id", "name", "latest_version"}`, by ID. `name` comes from the latest version. |
+| `POST /api/v1/admin/task-sequences` | Saves the task sequence JSON in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"saved": {"id", "version", "findings"}}`, where `findings` holds the warnings. 422 with `{"refused": {"findings"}}` when a finding is an error, or with `{"unreadable": {"path", "message"}}` when the JSON does not parse. |
+| `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
+
+`deployarr_core::save` holds the types of the save answer and its findings, so the web UI reads the answer the server writes. Each finding is `{"node", "path", "severity", "message"}`, with the path written like a parse error's, such as `root.children[1]`.
+
+### Task sequence versions
+
+- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with an empty `Catalog`, no images, and `ReadinessDefaults::default()`. A finding of error severity refuses the save, and the server stores nothing. With no images, a sequence with an enabled `apply_os_image` step fails `UnknownImage` until a later ticket stores images.
+- Each save that passes stores a new version, and no version ever changes. A trigger in the database refuses an update.
+- The versions of each sequence ID count from 1, and each save takes the sequence's latest version plus 1 (design decision). The server ignores the `version` that the saved JSON holds, and writes its own number into the stored JSON. So the stored JSON of version 3 says `"version": 3`, and every version from 1 to the latest is stored.
+- Two saves at the same time take different numbers. A save that finds its number taken reads the latest version again.
+- The server stores the JSON as `TaskSequence`'s serializer writes it, so each default is written out.
 
 ## Private CA
 

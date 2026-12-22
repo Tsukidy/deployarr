@@ -83,13 +83,21 @@ pub fn trusting_system_roots() -> ClientConfig {
 /// Reads `/health` over HTTPS from `addr` as `localhost`, and returns the
 /// whole response.
 pub async fn get_health(addr: SocketAddr, client: ClientConfig) -> io::Result<String> {
+    get(addr, client, "/health").await
+}
+
+/// Reads `path` over HTTPS from `addr` as `localhost`, and returns the whole
+/// response.
+pub async fn get(addr: SocketAddr, client: ClientConfig, path: &str) -> io::Result<String> {
     let tcp = TcpStream::connect(addr).await?;
     let name = ServerName::try_from("localhost").expect("a DNS name");
     let mut tls = TlsConnector::from(Arc::new(client))
         .connect(name, tcp)
         .await?;
-    tls.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await?;
+    tls.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await?;
     let mut response = Vec::new();
     // The server may close the connection without a TLS close_notify after
     // the response, which reads as an unexpected end.
@@ -99,4 +107,28 @@ pub async fn get_health(addr: SocketAddr, client: ClientConfig) -> io::Result<St
         Err(error) => return Err(error),
     }
     String::from_utf8(response).map_err(io::Error::other)
+}
+
+/// A task sequence's JSON with one `partition_disk` step, which passes the
+/// save check with an empty catalog and no images.
+pub fn sequence_json(id: &str, name: &str, version: u32) -> String {
+    format!(
+        r#"{{
+  "schema_version": 1,
+  "id": "{id}",
+  "version": {version},
+  "name": "{name}",
+  "default_vars": [],
+  "root": {{
+    "meta": {{ "id": "00000000-0000-4000-8000-000000000001", "name": "{name}", "enabled": true, "continue_on_error": false }},
+    "children": [
+      {{ "step": {{
+        "meta": {{ "id": "00000000-0000-4000-8000-000000000002", "name": "Partition", "enabled": true, "continue_on_error": false }},
+        "run_in": "win_pe",
+        "action": {{ "partition_disk": {{ "layout": "uefi-gpt" }} }}
+      }} }}
+    ]
+  }}
+}}"#
+    )
 }

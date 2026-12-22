@@ -15,12 +15,13 @@ use axum_server::Handle;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tokio::task::JoinSet;
-use tracing::info;
+use tracing::{info, warn};
 
 pub mod config;
 pub mod db;
 pub mod http;
 pub mod pki;
+pub mod sequences;
 #[cfg(test)]
 mod testing;
 
@@ -51,6 +52,15 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         checkpoint,
     )?;
     let pool = db::open(&config.data_dir).await?;
+    if config.admin_allow_remote {
+        warn!(
+            "`admin_allow_remote` is on, so the admin API answers a client at any address, and it has no sign-in yet"
+        );
+    }
+    let state = http::AppState {
+        pool: pool.clone(),
+        admin_allow_remote: config.admin_allow_remote,
+    };
     let tls = http::tls_config(&pki)?;
     let handle = Handle::new();
     let mut listeners = JoinSet::new();
@@ -60,7 +70,9 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
             std::net::TcpListener::bind(addr).with_context(|| format!("listen on {addr}"))?;
         let local = listener.local_addr()?;
         let server = axum_server::from_tcp_rustls(listener, tls.clone())?.handle(handle.clone());
-        listeners.spawn(server.serve(http::router().into_make_service()));
+        listeners.spawn(server.serve(
+            http::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+        ));
         info!(address = %local, "listening for HTTPS");
         local_addrs.push(local);
     }
@@ -113,14 +125,88 @@ impl Server {
 mod tests {
     use super::*;
     use crate::pki::tests::{checkpoints, crash_at, none_or_whole};
-    use crate::testing::{TestDir, get_health, trusting_only, trusting_system_roots};
+    use crate::testing::{TestDir, get, get_health, trusting_only, trusting_system_roots};
+
+    fn ca_client(dir: &TestDir) -> rustls::ClientConfig {
+        let ca = std::fs::read(dir.path().join("data/pki/ca/cert.pem")).unwrap();
+        trusting_only(rustls::pki_types::pem::PemObject::from_pem_slice(&ca).unwrap())
+    }
 
     async fn health_from(server: &Server, dir: &TestDir) -> String {
-        let ca = std::fs::read(dir.path().join("data/pki/ca/cert.pem")).unwrap();
-        let ca = rustls::pki_types::pem::PemObject::from_pem_slice(&ca).unwrap();
-        get_health(server.local_addrs()[0], trusting_only(ca))
+        get_health(server.local_addrs()[0], ca_client(dir))
             .await
             .unwrap()
+    }
+
+    /// A log that the tests read back.
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Log {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// Starts a server with `admin_allow_remote` set as given, and returns
+    /// the warnings that the start logged.
+    async fn start_warnings(dir: &TestDir, admin_allow_remote: bool) -> (Server, String) {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // The test runs on one thread, so the subscriber sees the whole
+        // start.
+        let guard = tracing::subscriber::set_default(subscriber);
+        let mut config = dir.config();
+        config.admin_allow_remote = admin_allow_remote;
+        let server = start(&config).await.unwrap();
+        drop(guard);
+        (server, log.text())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_start_warns_when_the_admin_api_answers_any_address() {
+        let dir = TestDir::create("server-admin-closed");
+        let (server, warnings) = start_warnings(&dir, false).await;
+        assert_eq!(warnings, "");
+        server.shutdown().await;
+
+        let dir = TestDir::create("server-admin-open");
+        let (server, warnings) = start_warnings(&dir, true).await;
+        assert!(warnings.contains("WARN"), "{warnings}");
+        assert!(warnings.contains("admin_allow_remote"), "{warnings}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_reads_the_admin_api_over_https() {
+        let dir = TestDir::create("server-admin-https");
+        let server = start(&dir.config()).await.unwrap();
+        let response = get(
+            server.local_addrs()[0],
+            ca_client(&dir),
+            "/api/v1/admin/task-sequences",
+        )
+        .await
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n[]"), "{response}");
+        server.shutdown().await;
     }
 
     #[tokio::test]
