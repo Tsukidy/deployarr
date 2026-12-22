@@ -25,7 +25,7 @@ jobs:
         run: sudo python3 -m unittest -v test_lab
       - name: Check the lab scripts
         run: shellcheck -x tools/lab/*.sh
-      - name: Test the lab check summary
+      - name: Test the lab check summary and the run harness
         working-directory: tools/lab
         run: python3 -m unittest
 

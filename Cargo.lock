@@ -748,6 +748,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sqlx",
  "time",
  "tokio",
@@ -758,6 +759,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-service",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
