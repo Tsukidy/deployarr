@@ -141,6 +141,17 @@ mod tests {
         assert_eq!(named.ui_dir, Path::new("etc").join("web"));
     }
 
+    /// The config that the systemd unit's header describes.
+    #[cfg(unix)]
+    #[test]
+    fn the_systemd_config_keeps_its_absolute_folders() {
+        let text = "data_dir = \"/var/lib/deployarr\"\nlisten = [\"127.0.0.1:8443\"]\n\
+                    certificate_names = []\nui_dir = \"/usr/local/share/deployarr/ui\"\n";
+        let config = Config::parse(text, Path::new("/etc/deployarr")).unwrap();
+        assert_eq!(config.data_dir, Path::new("/var/lib/deployarr"));
+        assert_eq!(config.ui_dir, Path::new("/usr/local/share/deployarr/ui"));
+    }
+
     #[test]
     fn an_absolute_data_dir_stays_as_written() {
         let absolute = std::env::temp_dir().join("deployarr-data");
