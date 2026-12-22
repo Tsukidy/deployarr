@@ -5,6 +5,9 @@
 //! Linux, and the service then reports exit code 0. A config file that does
 //! not load, a failed start, or a failed listener reports the
 //! service-specific exit code 1.
+//!
+//! The service has no standard error, so its log goes to the Windows Event
+//! Log. See [`event_log`].
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -23,6 +26,8 @@ use windows_service::service_control_handler::{
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::{Config, STOP_GRACE};
+
+pub mod event_log;
 
 /// The service's name.
 pub const NAME: &str = "DeployarrServer";

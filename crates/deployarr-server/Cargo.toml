@@ -35,8 +35,11 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 
 # The `service` command runs the server under the Windows service control
 # manager. The service test also uses it to install and remove the service.
+# The service writes its log to the Windows Event Log through `windows-sys`,
+# the version that `windows-service` already builds.
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_EventLog"] }
 
 [dev-dependencies]
 # The health test reads the route with the platform's own verifier, which

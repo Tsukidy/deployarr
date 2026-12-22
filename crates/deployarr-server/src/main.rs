@@ -37,14 +37,25 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    // The log goes to standard error, so `ca-cert` prints only the PEM.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    match cli.command {
+        // A service has no standard error, so its log goes to the Event Log,
+        // which records the time itself. The log starts before the service
+        // loads the config file, so a file that does not load shows there.
+        #[cfg(windows)]
+        Command::Service => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(deployarr_server::service::event_log::EventLog::open())
+            .with_ansi(false)
+            .without_time()
+            .init(),
+        // The log goes to standard error, so `ca-cert` prints only the PEM.
+        Command::Serve | Command::CaCert => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_ansi(std::io::stderr().is_terminal())
+            .init(),
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
