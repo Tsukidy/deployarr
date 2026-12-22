@@ -10,8 +10,10 @@
 # qemu-system-x86_64 and holds "-name deployarr-lab<suffix>-<vm>". So the
 # swtpm, sudo, timeout, and bash processes around a VM do not count.
 # <mem_mib> and <cores> are the values of the VM's -m and -smp options, the
-# largest when an option repeats, so that extra QEMU arguments can only raise
-# them. A value that it cannot read counts as VM_MEM_MIB or VM_CORES.
+# largest that it can read when an option repeats, so that extra QEMU
+# arguments it can read only raise them. It skips a value that it cannot read,
+# such as "12.5G". Only an option with no value it can read counts as
+# VM_MEM_MIB or VM_CORES.
 lab_vms() {
     local pid rest net vm word prev mem cores n
     local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2|uefi2023|bios)( |$)'

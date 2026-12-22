@@ -553,7 +553,7 @@ The lab check starts its VMs with `WINPE_MEM_MIB` and `WINPE_CORES` from `lab.co
 
 The lab measured the smallest memory with which each VM type boots WinPE over the network. Each VM ran with 1 core and PXE-booted the lab's `boot.wim` from `~/deployarr-lab/tftp/2023`, 572,691,590 bytes, through the single-stage chain, to the WinPE shell. `uefi2` has the same firmware and keys as `uefi`, so it counts as the `uefi` type.
 
-The lab tried 2048, 1536, 1024, and 768 MiB, from large to small, and booted the three types at once at each size. Each run lasted 420 seconds.
+The lab tried 2048, 1536, 1024, and 768 MiB, from large to small, and booted the three types at once at each size. Each run was set to end after 420 seconds. At 768 MiB the UEFI VMs powered themselves off after about 70 seconds, as the table says.
 
 | VM type | 2048 MiB | 1536 MiB | 1024 MiB | 768 MiB |
 | --- | --- | --- | --- | --- |
@@ -719,7 +719,7 @@ A capture on a bridge records every frame of its lab network and none of another
 
 ### The limit on lab VMs
 
-The scripts refuse a start that would overcommit the host's memory or cores. They count the lab VMs of every lab network. A lab VM is a QEMU process that `vm.sh` started, which QEMU names `deployarr-lab<n>-<vm>`. Each one takes the memory and cores on its QEMU command line, the values of `-m` and `-smp` that `vm.sh` gave it. When an option repeats, the largest value counts. When the scripts cannot read a value, it counts as `VM_MEM_MIB=4096` or `VM_CORES=2` from `lab.conf`. The memory for lab VMs is `MemTotal` in `/proc/meminfo` minus `HOST_RESERVE_MIB=2048` MiB, and the cores are what `nproc` prints. A start fits when both of these hold:
+The scripts refuse a start that would overcommit the host's memory or cores. They count the lab VMs of every lab network. A lab VM is a QEMU process that `vm.sh` started, which QEMU names `deployarr-lab<n>-<vm>`. Each one takes the memory and cores on its QEMU command line, the values of `-m` and `-smp` that `vm.sh` gave it. When an option repeats, the largest value that the scripts can read counts. They skip a value they cannot read, such as `-m 12.5G`. Only an option with no value they can read counts as `VM_MEM_MIB=4096` or `VM_CORES=2` from `lab.conf`. The memory for lab VMs is `MemTotal` in `/proc/meminfo` minus `HOST_RESERVE_MIB=2048` MiB, and the cores are what `nproc` prints. A start fits when both of these hold:
 
 - The memory of the running lab VMs plus the memory that the start needs is at most `MemTotal - 2048` MiB.
 - The cores of the running lab VMs plus the cores that the start needs are at most the number of cores.
@@ -742,7 +742,10 @@ Not starting bios in lab network 2: this host gives lab VMs 13380 MiB of memory 
 
 The lock file `/run/lock/deployarr-lab.lock` makes each count and the start that follows it one step. So two starts at the same moment cannot both pass the count. A script waits up to 60 seconds for the lock. Then it stops with `Another lab script held the lab lock /run/lock/deployarr-lab.lock for 60 seconds.`
 
-The count misses a QEMU process that `vm.sh` did not start.
+The count misses a QEMU process that `vm.sh` did not start. It also misses memory and cores that extra QEMU arguments give a VM in two cases:
+
+- A start of `vm.sh` checks room for `LAB_MEM_MIB` and `LAB_CORES` only. It does not read the `-m` or `-smp` among its own extra arguments, such as `tools/lab/vm.sh uefi2 -m 12288`, which come after its own `-m` and `-smp` on the QEMU command line. The next start counts that VM's larger size.
+- For a VM that runs, the count skips an `-m` or `-smp` value that it cannot read, such as `-m 12.5G`.
 
 ### Take the host for a timing run
 
