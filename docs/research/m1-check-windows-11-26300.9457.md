@@ -13,7 +13,7 @@ Paths in code font that start with `runs/` are relative to `~/deployarr-lab` on 
 - The record names the VM, the CI run, and the log. The VM is `uefi` with `LAB_DIR=/home/user/deployarr-lab-m1` ([Setup](#setup)). The agent comes from Rust run `51179947507`, commit `09bc8b79d370e1b767ec7aef53923abaa6b07dbe` ([Inputs](#inputs)). The log is `C:\Windows\Temp\Deployarr\deployarr-agent.log` in the VM. Its byte-exact copy is [m1-check-windows-11-26300.9457-deployarr-agent-log.txt](captures/m1-check-windows-11-26300.9457-deployarr-agent-log.txt), and the check file's is [m1-check-windows-11-26300.9457-m1-check.txt](captures/m1-check-windows-11-26300.9457-m1-check.txt).
 - No step, agent, or engine failure happened, so the run filed no issue.
 - The how-to's steps worked. The attach command needs `LAB_DIR`, which the step's text asks for and its command lacks. The run also used its own folders and took the sequence from the build's commit ([The steps](#the-steps)).
-- Windows had turned on BitLocker on `C:` and on the run's own transfer disk, with a clear key and protection off. The host could not read the transfer disk until a second boot of the VM turned BitLocker off on it ([BitLocker on the transfer disk](#bitlocker-on-the-transfer-disk)).
+- Windows had turned on BitLocker on `C:` and on the run's own transfer disk, with XTS-AES 128 and protection off. The host read a clear key on the transfer disk. A clear key on `C:` is inferred, because `manage-bde` lists no key protector there. The host could not read the transfer disk until a second boot of the VM turned BitLocker off on it ([BitLocker on the transfer disk](#bitlocker-on-the-transfer-disk)).
 - No run ended early, and the host did not restart ([The early-end rule](#the-early-end-rule)).
 
 ## Setup
@@ -99,9 +99,18 @@ QMP and dnsmasq times are the host's UTC clock. Times from the agent's log and f
 | 22:30:35 | The desktop shows again, with no fourth `RESET` | `runs/658/run1/steps/09-a9-desktop-after-third.png`, `runs/658/run1/qmp-commands.log` |
 | 22:33:03.056 | QMP `SHUTDOWN`, `"guest": true, "reason": "guest-shutdown"`, after the run typed `shutdown /s /t 0` at 22:32:58 | QMP, `runs/658/run1/shutdown-typed-utc.txt` |
 
-From the start to the first event 6005 took 4 min 25 s. From each `RESET` to the next event 6005 took 4 min 21 s each time. The four boots took 17 min 28 s in all. From the install to the finish took 14 min 8 s, and 13 min 3 s of it was the three boots. At each boot, the agent's first line came about 2 seconds after event 6005. Each `RESET` came about 6 to 11 seconds after the step that asked for it.
+From the start to the first event 6005 took 4 min 25 s. From each `RESET` to the next event 6005 took 4 min 21 s each time. The four boots took 17 min 28 s in all. From the install to the finish took 14 min 8 s, and 13 min 3 s of it was the three boots. At each boot after a restart, the agent's first line came about 2 seconds after event 6005. At boot 1, it came with the install, about 90 seconds after event 6005. Each `RESET` came about 6 to 11 seconds after the step that asked for it.
 
 `runs/658/run1/serial.log` shows the same order four times. OVMF fails `Boot0004 "UEFI PXEv4 (MAC:525400410011)"`, `Boot0005` PXEv6, `Boot0006` HTTPv4, and `Boot0007` HTTPv6, each with `Not Found`, and then logs `BdsDxe: loading Boot0008 "Windows Boot Manager"` and `BdsDxe: starting Boot0008 "Windows Boot Manager"`. This is the order that [#633 found](windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install). The dnsmasq log of the run, `runs/658/run1/dnsmasq-window.log`, has 948 lines. It holds 16 lines with the vendor class `PXEClient:Arch:00007:UNDI:003000` and 16 with `HTTPClient:Arch:00016:UNDI:003000`, from those entries, and four `DHCPACK` of `10.41.0.176` to `DESKTOP-OVQELIE`, one for each Windows boot. Every `DHCPDISCOVER`, `DHCPOFFER`, `DHCPREQUEST`, and `DHCPACK` line in it names the VM's MAC address, `52:54:00:41:00:11`.
+
+The dnsmasq times split each boot as the table below shows. They are whole seconds. The first `PXEClient` line comes within 2 seconds of the start or the `RESET`, and the last `HTTPClient` line about 2 min 32 s after it. The time from the last `HTTPClient` line to event 6005 covers the HTTPv6 entry, which leaves no line in this log, and Windows' own start. The log does not split it.
+
+| Boot | Start or `RESET` | First `PXEClient` line | Last `PXEClient` line | First `HTTPClient` line | Last `HTTPClient` line | Event 6005 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 22:08:14 | 22:08:15 | 22:08:43 | 22:10:19 | 22:10:47 | 22:12:39.248 |
+| 2 | 22:14:20.495 | 22:14:22 | 22:14:50 | 22:16:26 | 22:16:54 | 22:18:41.779 |
+| 3 | 22:19:08.533 | 22:19:09 | 22:19:37 | 22:21:13 | 22:21:41 | 22:23:29.312 |
+| 4 | 22:23:38.743 | 22:23:40 | 22:24:07 | 22:25:43 | 22:26:11 | 22:27:59.372 |
 
 ### The log's step lines
 
@@ -120,7 +129,7 @@ The log has 32 CMTrace lines, all `type="1"`, with CRLF line ends ([the committe
 
 Each `RunCommand` and `RunPowerShell` step also has a line `Node <ID>: the step's process exited with code <n>`, with 0 for every step but step 6, which has 3010. Each `Restart` step has `Node <ID>: the step restarts Windows, and the run goes on with the next step after the restart`. After each step that asks for a reboot, the log has `Deployment 9655dd7a-bd48-404b-a180-37589fec8164 restarts Windows, and goes on after the restart`. The `RunPowerShell` steps took 17.6 and 16.1 seconds. The `RunCommand` steps took 0.1 to 1.5 seconds.
 
-The same lines were on the VM's screen before any copy, in `runs/658/run1/steps/11-a10-check-file.png` and `12-a11-steps-p1.png` to `14-a11-steps-p3.png`.
+The check file, the 8 lines with `Deployment`, and the 16 lines with `Step ` were on the VM's screen before any copy, in `runs/658/run1/steps/11-a10-check-file.png` and `12-a11-steps-p1.png` to `14-a11-steps-p3.png`. The commands there were `findstr /c:"Deployment"` and `findstr /c:"Step "`. The 7 `Node` lines and the last line, `Deleted the DeployarrAgent service, if it was installed, and the state folder C:\Deployarr\state`, hold neither string. The run read them only from the host's copy, whose SHA-256 matches `certutil` on `C:` ([How the files left the VM](#how-the-files-left-the-vm)).
 
 ### The check file
 
@@ -169,7 +178,7 @@ The nearest working action was a second boot of the VM, `run1-collect`, with a c
 
 `manage-bde -off D:` printed `Decryption is now in progress.`, and `manage-bde -status D:` then showed `Fully Decrypted` and `0.0%` (`runs/658/run1-collect/steps/04-c4-bde-off.png`). After the VM shut down, `xfer.sh read` worked on the copy (`runs/658/run1-collect/xfer-out/files.sha256`, `runs/658/run1/xfer-out/ORIGIN.txt`). The first image, `runs/658/run1/xfer.img`, stays as it was, SHA-256 `353bb94c6dc8aed30acfdcda73589c14d178315c944f50847675c2ac864699ee`.
 
-[Device encryption](../architecture/bitlocker.md#device-encryption) quotes Microsoft that device encryption starts after OOBE "on the OS drive and fixed data drives on the computer with a clear key". The state above fits that. That this is Windows' device encryption, and not another feature, is inferred. The transfer disk was first attached in this run, so Windows began to encrypt it within the first boot of the run. `cryptsetup` reads its creation time as 22:12:56 by the host's clock, about when the desktop showed. `C:` stayed at 77.3% from 22:39:50 to 22:40:24, the two reads in the second boot (`runs/658/run1/xfer-out/files/manage-bde-status.txt`). The run did not change BitLocker on `C:`.
+[Device encryption](../architecture/bitlocker.md#device-encryption) quotes Microsoft that device encryption starts after OOBE "on the OS drive and fixed data drives on the computer with a clear key". The state above fits that. `cryptsetup` read the clear key on the transfer disk only. On `C:`, `manage-bde` shows `Protection Off` and `Key Protectors: None Found`, and a clear key there is inferred from that. That this is Windows' device encryption, and not another feature, is inferred. The transfer disk was first attached in this run, so Windows began to encrypt it within the first boot of the run. `cryptsetup` reads its creation time as 22:12:56 by the host's clock, about when the desktop showed. `C:` stayed at 77.3% from 22:39:50 to 22:40:24, the two reads in the second boot (`runs/658/run1/xfer-out/files/manage-bde-status.txt`). The run did not change BitLocker on `C:`.
 
 ## The early-end rule
 
@@ -262,6 +271,7 @@ shutdown /s /t 0
 ## What is inferred
 
 - That the BitLocker state is Windows' device encryption rests on its fit with Microsoft's description ([BitLocker on the transfer disk](#bitlocker-on-the-transfer-disk)).
+- That `C:` has a clear key rests on `Protection Off` and `Key Protectors: None Found` in `manage-bde -status`. The run read the clear key with `cryptsetup` on the transfer disk only.
 - That QEMU starts the VM's clock at the host's UTC rests on QEMU's default, as `vm.sh` passes no `-rtc` option. The match of the log's times with the host's clock supports it ([The VM's clock](#the-vms-clock)).
 - That the CD takes `D:` when no transfer disk is attached was not run.
 - That Secure Boot was on in this run rests on #633's read in the same VM folder. This run did not read it.
@@ -278,9 +288,9 @@ shutdown /s /t 0
 ## What changes in deployarr
 
 1. The M1 check "In a Windows 11 VM, a sequence with three reboots finishes, and its log shows each step exactly once" passed on 2026-12-22, for the agent built from `09bc8b7`. The roadmap's M1 check can cite this page for that item. The other M1 checks are CI tests, and this run does not cover them.
-2. Windows 11 Pro 26300.9457 on the `uefi` VM, with a local account and no network, encrypts `C:` with XTS-AES 128, a clear key, and protection off, as [Device encryption](../architecture/bitlocker.md#device-encryption) expects from Microsoft's text. That section says the `EnableBitLocker` step "can therefore find the volume encrypting or encrypted". This run measured that state in the lab's own Windows 11, so the section can cite this page. When the M7 check runs the step in this VM with a `method` other than XTS-AES 128, call 4 fails, as that section says (inferred, not run).
+2. Windows 11 Pro 26300.9457 on the `uefi` VM, with a local account and the lab network with no uplink, so no internet access, encrypts `C:` with XTS-AES 128 and protection off, as [Device encryption](../architecture/bitlocker.md#device-encryption) expects from Microsoft's text. `manage-bde` lists no key protector on `C:`, so a clear key there is inferred. The run read the clear key on the transfer disk only. That section says the `EnableBitLocker` step "can therefore find the volume encrypting or encrypted". This run measured that state in the lab's own Windows 11, so the section can cite this page. When the M7 check runs the step in this VM with a `method` other than `OsDefault` or `XtsAes128`, call 4 fails, as that section says (inferred, not run).
 3. Windows also encrypts a data disk that is attached later, so a lab run that carries files out on a disk image meets BitLocker. The host's `cryptsetup` cannot open a volume in the middle of its encryption. A later lab change can say how to read files out of the M1 VM, for example by running `manage-bde -off <letter>:` on the transfer disk before the VM shuts down. This run did that in a second boot.
-4. The four boots of the check took 17 min 28 s from each start or reset to Windows' Event Log start, 4 min 21 s to 4 min 25 s each. Item 3 of [#633's design changes](windows-11-26300.9457-virtio-win-0.1.302-install.md#what-changes-in-deployarr) predicted about 16 minutes of network waits. Most of each boot is OVMF's four network entries before Windows Boot Manager, so putting the disk first in `vm.sh`, as that item suggests, would shorten every M1 and M2 run (inferred, not run).
+4. The four boots of the check took 17 min 28 s from each start or reset to Windows' Event Log start, 4 min 21 s to 4 min 25 s each. Item 3 of [#633's design changes](windows-11-26300.9457-virtio-win-0.1.302-install.md#what-changes-in-deployarr) predicted about 16 minutes of network waits. In `runs/658/run1/dnsmasq-window.log`, the PXEv4 to HTTPv4 entries alone ran from within 2 seconds of each start or `RESET` to about 2 min 32 s later ([Timeline](#timeline)). So most of each boot is OVMF's network entries before Windows Boot Manager. The log does not split the rest between the HTTPv6 entry and Windows' own start. Putting the disk first in `vm.sh`, as that item suggests, would shorten every M1 and M2 run (inferred, not run).
 5. After a finished run, `C:\Deployarr` and an empty `C:\Deployarr\scripts` stay. [Agent](../architecture/agent.md#agent) names only the service and the `state` folder as deleted at the finish, so the run matches it. Whether the finish should also remove the `scripts` folder and `C:\Deployarr` is a question for the architecture, with [Deployment tattoo](../../.out-of-scope/deployment-tattoo.md) in mind.
 
 A separate pull request applies these changes to `docs/architecture.md` and the roadmap, as [Rules for changes](../../AGENTS.md#rules-for-changes) asks.
