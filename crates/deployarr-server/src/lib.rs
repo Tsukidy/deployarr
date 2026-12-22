@@ -7,8 +7,10 @@
 //! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
 //! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use anyhow::Context;
 use axum_server::Handle;
@@ -21,6 +23,9 @@ pub mod config;
 pub mod db;
 pub mod http;
 pub mod pki;
+pub mod sequences;
+#[cfg(windows)]
+pub mod service;
 #[cfg(test)]
 mod testing;
 
@@ -28,6 +33,10 @@ pub use config::Config;
 
 /// The folder under the data folder that holds the certificates.
 pub const PKI_DIR: &str = "pki";
+
+/// How long a stop waits for open connections to finish before it closes
+/// them.
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// A started server.
 pub struct Server {
@@ -63,6 +72,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         );
     }
     let state = http::AppState {
+        pool: pool.clone(),
         admin_allow_remote: config.admin_allow_remote,
         ui_dir: config.ui_dir.clone(),
     };
@@ -106,23 +116,32 @@ impl Server {
         &self.pool
     }
 
-    /// Serves until a listener fails.
-    pub async fn run(mut self) -> anyhow::Result<()> {
-        let result = match self.listeners.join_next().await {
-            Some(ended) => ended
-                .context("a listener panicked")?
-                .context("a listener failed"),
-            None => Ok(()),
+    /// Serves until a listener fails or `stop` finishes, then shuts down.
+    /// A stop returns `Ok`.
+    pub async fn run_until(mut self, stop: impl Future<Output = ()>) -> anyhow::Result<()> {
+        let result = tokio::select! {
+            ended = self.listeners.join_next() => match ended {
+                Some(ended) => ended
+                    .context("a listener panicked")
+                    .and_then(|served| served.context("a listener failed")),
+                None => Ok(()),
+            },
+            () = stop => {
+                info!("stopping");
+                Ok(())
+            }
         };
         self.shutdown().await;
         result
     }
 
-    /// Stops every listener and closes the database.
+    /// Stops every listener, gives open connections up to [`STOP_GRACE`] to
+    /// finish, and closes the database.
     pub async fn shutdown(mut self) {
-        self.handle.shutdown();
+        self.handle.graceful_shutdown(Some(STOP_GRACE));
         while self.listeners.join_next().await.is_some() {}
         self.pool.close().await;
+        info!("stopped");
     }
 }
 
@@ -141,6 +160,80 @@ mod tests {
         get_health(server.local_addrs()[0], ca_client(dir))
             .await
             .unwrap()
+    }
+
+    /// A log that the tests read back.
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Log {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// Starts a server with `admin_allow_remote` set as given, and returns
+    /// the warnings that the start logged. The web UI folder holds an
+    /// `index.html`, so the start does not warn about it.
+    async fn start_warnings(dir: &TestDir, admin_allow_remote: bool) -> (Server, String) {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // The test runs on one thread, so the subscriber sees the whole
+        // start.
+        let guard = tracing::subscriber::set_default(subscriber);
+        let mut config = dir.config();
+        config.admin_allow_remote = admin_allow_remote;
+        std::fs::create_dir(&config.ui_dir).unwrap();
+        std::fs::write(config.ui_dir.join("index.html"), "").unwrap();
+        let server = start(&config).await.unwrap();
+        drop(guard);
+        (server, log.text())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_start_warns_when_the_admin_api_answers_any_address() {
+        let dir = TestDir::create("server-admin-closed");
+        let (server, warnings) = start_warnings(&dir, false).await;
+        assert_eq!(warnings, "");
+        server.shutdown().await;
+
+        let dir = TestDir::create("server-admin-open");
+        let (server, warnings) = start_warnings(&dir, true).await;
+        assert!(warnings.contains("WARN"), "{warnings}");
+        assert!(warnings.contains("admin_allow_remote"), "{warnings}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_reads_the_admin_api_over_https() {
+        let dir = TestDir::create("server-admin-https");
+        let server = start(&dir.config()).await.unwrap();
+        let response = get(
+            server.local_addrs()[0],
+            ca_client(&dir),
+            "/api/v1/admin/task-sequences",
+        )
+        .await
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n[]"), "{response}");
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -188,6 +281,24 @@ mod tests {
             .unwrap_or_else(|| panic!("not a TLS error: {error}"));
         assert!(matches!(tls, rustls::Error::InvalidCertificate(_)), "{tls}");
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_run_and_closes_the_listeners_and_the_database() {
+        let dir = TestDir::create("server-stop");
+        let server = start(&dir.config()).await.unwrap();
+        let addr = server.local_addrs()[0];
+        assert!(health_from(&server, &dir).await.ends_with("ok"));
+        let pool = server.pool().clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(server.run_until(async {
+            let _ = stopped.await;
+        }));
+        stop.send(()).unwrap();
+        run.await.unwrap().unwrap();
+        assert!(pool.is_closed());
+        let refused = tokio::net::TcpStream::connect(addr).await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
     }
 
     #[tokio::test]

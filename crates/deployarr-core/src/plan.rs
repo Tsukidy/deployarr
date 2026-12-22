@@ -28,6 +28,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
+use serde::{Deserialize, Serialize, Serializer};
+
 use crate::action::{
     Action, BuiltinAction, OsImageRef, ReadinessCheck, ReadinessDefaults, SecretSource, source_name,
 };
@@ -38,6 +40,7 @@ use crate::form::{UNREADABLE_CONFIG, ValueError, config_error, no_config_schema}
 use crate::image::{ImageKind, Images, InstallationType};
 use crate::join::{JoinStage, stage_name};
 use crate::program::Program;
+use crate::save::SaveFinding;
 use crate::sequence::{AuthoredSequence, Group, Node, NodeId, NodeMeta, RunIn, Step};
 
 /// A step that the server must expand before it plans: an add-on step or a
@@ -510,8 +513,10 @@ impl fmt::Display for Rule {
     }
 }
 
-/// Whether a save issue stops the sequence from saving.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Whether a save issue stops the sequence from saving. It is written as
+/// `"warning"` or `"error"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// The sequence saves, and the editor shows the issue.
     Warning,
@@ -530,6 +535,13 @@ pub struct SaveIssue {
 impl SaveIssue {
     pub fn severity(&self) -> Severity {
         self.check.severity()
+    }
+}
+
+/// Writes the issue in the form of [`SaveFinding`].
+impl Serialize for SaveIssue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SaveFinding::from(self).serialize(serializer)
     }
 }
 
