@@ -29,9 +29,10 @@ ui_dir = "ui"
 - `certificate_names` lists the DNS names and IP addresses that agents and browsers use to reach the server. It may be empty.
 - `admin_allow_remote` lets the admin API and the web UI answer a client at any address. It is `false` when the file leaves it out, so they answer only `127.0.0.1` and `::1`, and each start with it on logs a warning ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). See [Admin API](#admin-api).
 - `ui_dir` is the folder of the web UI's files, which `cargo xtask ui` writes. A relative path is relative to the config file's folder. When the file leaves it out, it is the folder `ui` beside the server's executable (design decision). A start whose folder holds no `index.html` logs a warning and still serves. See [Build and serve](web-ui.md#build-and-serve).
+- On an installed server, the UI goes in `/usr/local/share/deployarr/ui` on Linux, and the config names that folder as `ui_dir`. On Windows, it goes in the folder `ui` beside `deployarr-server.exe`, the default, so the config leaves `ui_dir` out ([Owner input on #787](https://github.com/Tsukidy/deployarr/issues/787#issuecomment-7962646007)). [Stop](#stop) describes the systemd unit and the Windows service.
 - An unknown key, or a name that is neither a DNS name nor an IP address, stops the start.
 
-The data folder holds `deployarr.db`, the SQLite database, and `pki/`, the certificates. Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
+The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
 
 ## Admin API
 
@@ -40,12 +41,17 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 - Until M9 adds staff sign-in, the admin API answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403 ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` it answers every address, and each start logs a warning. The agent API listens on every address in `listen`.
 - The owner's decision covers the web UI too, so it follows the same rule.
 - A save needs `Content-Type: application/json` (design decision). A web page on another origin cannot send that type without a CORS preflight, and the server allows none. So a page that a browser on the server opens cannot save through the loopback address.
+- An upload uses `PUT` for the same reason (design decision). A web page on another origin cannot send a `PUT` without a CORS preflight.
 
 | Route | Answer |
 | --- | --- |
 | `GET /api/v1/admin/task-sequences` | Each sequence as `{"id", "name", "latest_version"}`, by ID. `name` comes from the latest version. |
 | `POST /api/v1/admin/task-sequences` | Saves the task sequence JSON in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"saved": {"id", "version", "findings"}}`, where `findings` holds the warnings. 422 with `{"refused": {"findings"}}` when a finding is an error, or with `{"unreadable": {"path", "message"}}` when the JSON does not parse. |
 | `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
+| `PUT /api/v1/admin/content/{name}` | Stores the body in the [content store](#content-store) and names it `{name}` in the content library. The name may hold `/`, such as `scripts/append.ps1`. 201 with `{"name", "sha256", "size"}`, where `sha256` is 64 lowercase hex digits and `size` counts bytes. |
+| `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
+| `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
+| `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
 
 `deployarr_core::save` holds the types of the save answer and its findings, so the web UI reads the answer the server writes. Each finding is `{"node", "path", "severity", "message"}`, with the path written like a parse error's, such as `root.children[1]`.
 
@@ -56,6 +62,48 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 - The versions of each sequence ID count from 1, and each save takes the sequence's latest version plus 1 (design decision). The server ignores the `version` that the saved JSON holds, and writes its own number into the stored JSON. So the stored JSON of version 3 says `"version": 3`, and every version from 1 to the latest is stored.
 - Two saves at the same time take different numbers. A save that finds its number taken reads the latest version again.
 - The server stores the JSON as `TaskSequence`'s serializer writes it, so each default is written out.
+
+### Pre-staged records
+
+A pre-staged record names one PC by one MAC address, and gives the task sequence it deploys and optional variables. The `PreStaged` resolver matches a PC to its record, as [Lookup chain](order-lookup.md#lookup-chain) says.
+
+```json
+{
+  "mac": "00:15:5D:01:02:03",
+  "task_sequence": "W11-PRO-STD",
+  "variables": [
+    { "name": "ComputerName", "value": { "scalar": "PC-042" } },
+    { "name": "Applications", "value": { "list": ["7zip", "Firefox"] } }
+  ]
+}
+```
+
+- `mac` is six pairs of hex digits split by `:` or by `-`, in either case. The server stores and writes it in upper case split by `:` (design decision). It refuses a blank MAC address or a known placeholder, such as `00:00:00:00:00:00`, as `IdentityFact::is_placeholder` decides, because two PCs could share it.
+- The server holds at most one record for each MAC address (design decision), so a match names one record.
+- The server refuses a record whose `task_sequence` it does not store. A record names the sequence and not a version.
+- `variables` may be left out. Each entry's `name` is a variable that a task sequence can set, so it does not start with `_`. Each `value` is written as the variable store writes a value. Two entries that name one variable, in any case, are refused.
+- A record's variables reach the deployment with `{"lookup": "pre_staged"}` as their source, as [Variables](task-sequence-engine.md#variables) describes. Each one is plain, not secret (design decision), so a record holds no secret.
+- A refusal names the field, such as `mac`, `task_sequence`, or `variables[1].name`, and the server stores nothing.
+- A record is not edited in place. An admin deletes it and creates it again.
+
+## Agent API
+
+The agent API answers under `/api/v1/agent`, versioned as the admin API is (design decision). It answers a client at any address in `listen`. A path under `/api/v1/agent` that names no route gets 404.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/v1/agent/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 404 when the store does not hold it, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
+
+The registration ticket makes the blob route check the deployment's credential ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). Until then it answers any client.
+
+## Content store
+
+- The content store keeps each file once, in `content/blobs/` under the lowercase hex of its SHA-256.
+- An upload writes the body to a new file in `content/tmp/` as it arrives, hashes it on the way, and flushes it to disk. Then it renames the file to its hash. A crash leaves no blob under the hash, only the temporary file, and each start deletes `content/tmp/` and its files.
+- When the store already holds the hash, the upload deletes its temporary file and keeps the one blob. Two uploads of the same bytes at the same time keep one blob too.
+- A `ContentRef` names a file in the content library, and planning a deployment resolves it ([Owner input on #7, Q3](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The library is the `content_library` table. It maps each name to the SHA-256 and size of a blob. An upload under a name that the library holds points the name at the new blob, and the old blob stays (design decision).
+- `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. The registration ticket keeps the manifest with the deployment, so a later upload under the same name does not change it.
+- The server never deletes a blob yet.
 
 ## Private CA
 
@@ -73,6 +121,18 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 
 A stop request closes the listeners, gives open connections up to 10 seconds to finish, closes the database, logs `stopped`, and exits with code 0.
 
-- On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`.
+- On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`. The unit's header comment also names `ui_dir = "/usr/local/share/deployarr/ui"`, the folder that the output of `cargo xtask ui` goes in. Without it, the server looks in `/usr/local/bin/ui`.
 - On Windows, `deployarr-server --config <file> service` runs the server under the service control manager through `windows-service`. The service is named `DeployarrServer`, and its command line gives the config file's full path. A stop request or a system shutdown stops it, and it reports exit code 0. A config file that does not load, a failed start, or a failed listener reports the service-specific exit code 1. In a console, `serve` stops on Ctrl+C.
-- Installers come in M9. Until then, an admin installs the unit or the service by hand. CI installs, starts, stops, and removes both.
+- Installers come in M9. Until then, an admin installs the unit or the service by hand. CI installs, starts, stops, and removes both. On Linux, CI also copies the output of `cargo xtask ui` to `/usr/local/share/deployarr/ui` and reads `index.html` from the running unit.
+
+## Log
+
+The server logs through `tracing`. The `RUST_LOG` environment variable sets the level, and the default is `info`. Where the log goes depends on how the server runs.
+
+- In a console, `serve` and `ca-cert` write the log to standard error, so `ca-cert` prints only the PEM on standard output.
+- Under systemd, `serve` writes to standard error as in a console, and systemd sends it to the journal.
+- As the `DeployarrServer` Windows service, the server writes the log to the Windows Event Log, because a process that the service control manager starts has no standard error ([Owner input on #785](https://github.com/Tsukidy/deployarr/issues/785#issuecomment-7962645620)). The log starts before the service reads the config file, so a config file that does not load shows its error there too.
+
+Each Event Log entry is one log line in the Application log. Its source is `DeployarrServer`, the service's name, and its event ID is 1 (design decision). An `ERROR` line becomes an error entry, a `WARN` line a warning entry, and the lower levels an information entry. The entry holds the line without a time, because the Event Log records the time itself.
+
+No install step registers the source with a message file yet. That comes with the M9 installers. Until then Event Viewer shows a "description cannot be found" note on each entry, and the entry still holds the log line's text. The service runs without the registration, and a failure to open or write the Event Log drops the line and never stops the server. The Event Log gets the same lines as standard error, so the rule that a secret never goes into a log covers it.

@@ -1,6 +1,8 @@
 # A minimal systemd unit for the deployarr server. It expects the binary at
 # /usr/local/bin/deployarr-server and the config file at
-# /etc/deployarr/server.toml, with data_dir = "/var/lib/deployarr".
+# /etc/deployarr/server.toml, with data_dir = "/var/lib/deployarr" and
+# ui_dir = "/usr/local/share/deployarr/ui". The output of `cargo xtask ui`
+# goes in /usr/local/share/deployarr/ui.
 # `systemctl stop` sends SIGTERM, and the server then stops cleanly and exits
 # with code 0.
 

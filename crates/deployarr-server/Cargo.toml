@@ -16,18 +16,26 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls"] }
 clap = { version = "4", features = ["derive"] }
 deployarr-core = { path = "../deployarr-core" }
+# Reads an upload's body in chunks, so the content store writes it to disk
+# as it arrives.
+http-body-util = "0.1"
 # The private CA and the server certificate. `x509-parser` lets the server
 # sign with the CA that an earlier start stored.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Names the field of a pre-staged record that does not parse.
+serde_path_to_error = "0.1"
+# The content store keeps each file under its SHA-256.
+sha2 = "0.11"
 # The queries are checked at run time and the migrations are embedded, so
 # the build needs no database.
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 time = "0.3"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
-# Serves the web UI's files from the folder that `cargo xtask ui` writes.
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+# Serves the web UI's files from the folder that `cargo xtask ui` writes,
+# and the content store's blobs.
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1"
@@ -35,8 +43,11 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 
 # The `service` command runs the server under the Windows service control
 # manager. The service test also uses it to install and remove the service.
+# The service writes its log to the Windows Event Log through `windows-sys`,
+# the version that `windows-service` already builds.
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_EventLog"] }
 
 [dev-dependencies]
 # The health test reads the route with the platform's own verifier, which

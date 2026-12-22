@@ -20,6 +20,7 @@ pub enum Resolver {
 
 The chain's rules belong to the base program. An add-on resolver only answers when the chain calls it.
 
+- In M2, the server runs only the `PreStaged` resolver, and answers no match when it finds no record. A pre-staged record is matched on the MAC address. The agent sends its adapters' MAC addresses, which it reads with `GetAdaptersAddresses` ([Owner input on #7, Q1](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). [Pre-staged records](server.md#pre-staged-records) gives the record's form.
 - The default chain is `PreStaged`, then `ManualList`. A server with no add-on runs that chain and opens no database connection besides its own SQLite file. The base binary holds the SQL drivers and uses none until an add-on asks for a connection.
 - Installing an add-on does not change the chain. An admin adds its resolvers on the Order lookup screen. With the SQL order lookup add-on, the usual chain is `PreStaged`, then "by identity" on the baseboard serial, then "by order number", then `ManualList`.
 - An admin can reorder the chain or remove any resolver. When the chain is saved, the server rejects an empty chain and a resolver that no installed add-on declares.
