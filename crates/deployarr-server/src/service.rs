@@ -5,6 +5,9 @@
 //! Linux, and the service then reports exit code 0. A config file that does
 //! not load, a failed start, or a failed listener reports the
 //! service-specific exit code 1.
+//!
+//! The service has no standard error, so its log goes to the Windows Event
+//! Log. See [`event_log`].
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -23,6 +26,8 @@ use windows_service::service_control_handler::{
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::{Config, STOP_GRACE};
+
+pub mod event_log;
 
 /// The service's name.
 pub const NAME: &str = "DeployarrServer";
@@ -62,18 +67,19 @@ define_windows_service!(ffi_service_main, service_main);
 /// The service's thread, which the service control manager starts.
 fn service_main(_arguments: Vec<OsString>) {
     let outcome = serve();
-    if let Err(error) = &outcome {
-        error!("{error:#}");
-    }
     *OUTCOME.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
 }
 
+/// Runs the service, and logs each error before it reports the stopped
+/// state. The process can end as soon as the service control manager reads
+/// that state, so a line logged after it can be lost.
 fn serve() -> anyhow::Result<()> {
     let path = CONFIG
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .context("the service started twice")?;
+        .context("the service started twice")
+        .inspect_err(log)?;
     let stop = Arc::new(Notify::new());
     let requested = Arc::clone(&stop);
     let status = service_control_handler::register(NAME, move |control| match control {
@@ -85,9 +91,10 @@ fn serve() -> anyhow::Result<()> {
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,
     })
-    .context("register the service control handler")?;
+    .context("register the service control handler")
+    .inspect_err(log)?;
 
-    report(status, ServiceState::StartPending, 0, START_WAIT)?;
+    report(status, ServiceState::StartPending, 0, START_WAIT).inspect_err(log)?;
     let outcome = Config::load(&path).and_then(|config| {
         let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
         runtime.block_on(async {
@@ -107,9 +114,17 @@ fn serve() -> anyhow::Result<()> {
                 .await
         })
     });
+    if let Err(error) = &outcome {
+        log(error);
+    }
     let exit = if outcome.is_ok() { 0 } else { FAILED };
-    report(status, ServiceState::Stopped, exit, Duration::ZERO)?;
+    report(status, ServiceState::Stopped, exit, Duration::ZERO).inspect_err(log)?;
     outcome
+}
+
+/// Logs `error` with its causes.
+fn log(error: &anyhow::Error) {
+    error!("{error:#}");
 }
 
 /// Tells the service control manager the service's state. A running service

@@ -361,6 +361,7 @@ Scope:
 - Admin login with local accounts, per-PC local admin passwords, secrets encryption, and the audit log.
 - Backup and restore. They include add-on packages, add-on stores, grants, and the trust bundle version.
 - A Windows installer, a Linux package, a container image, and how-to guides.
+- The Windows installer registers the server's Event Log source with a message file, so Event Viewer shows each entry's text without a note. See [Log](architecture/server.md#log).
 - The add-on API freezes at level 1. `wit/levels.toml` moves level 0 to level 1, `wit/PENDING_CHANGES.md` is cleared, and release builds refuse level 0.
 - The root key ceremony, the first `addon-trust.json`, and official add-ons signed in the release pipeline. See [Package and signing](architecture/add-ons.md#package-and-signing).
 - Password confirmation on add-on changes, which needs the admin login above.

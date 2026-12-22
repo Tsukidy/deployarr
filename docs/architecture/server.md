@@ -103,3 +103,15 @@ A stop request closes the listeners, gives open connections up to 10 seconds to 
 - On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`. The unit's header comment also names `ui_dir = "/usr/local/share/deployarr/ui"`, the folder that the output of `cargo xtask ui` goes in. Without it, the server looks in `/usr/local/bin/ui`.
 - On Windows, `deployarr-server --config <file> service` runs the server under the service control manager through `windows-service`. The service is named `DeployarrServer`, and its command line gives the config file's full path. A stop request or a system shutdown stops it, and it reports exit code 0. A config file that does not load, a failed start, or a failed listener reports the service-specific exit code 1. In a console, `serve` stops on Ctrl+C.
 - Installers come in M9. Until then, an admin installs the unit or the service by hand. CI installs, starts, stops, and removes both. On Linux, CI also copies the output of `cargo xtask ui` to `/usr/local/share/deployarr/ui` and reads `index.html` from the running unit.
+
+## Log
+
+The server logs through `tracing`. The `RUST_LOG` environment variable sets the level, and the default is `info`. Where the log goes depends on how the server runs.
+
+- In a console, `serve` and `ca-cert` write the log to standard error, so `ca-cert` prints only the PEM on standard output.
+- Under systemd, `serve` writes to standard error as in a console, and systemd sends it to the journal.
+- As the `DeployarrServer` Windows service, the server writes the log to the Windows Event Log, because a process that the service control manager starts has no standard error ([Owner input on #785](https://github.com/Tsukidy/deployarr/issues/785#issuecomment-7962645620)). The log starts before the service reads the config file, so a config file that does not load shows its error there too.
+
+Each Event Log entry is one log line in the Application log. Its source is `DeployarrServer`, the service's name, and its event ID is 1 (design decision). An `ERROR` line becomes an error entry, a `WARN` line a warning entry, and the lower levels an information entry. The entry holds the line without a time, because the Event Log records the time itself.
+
+No install step registers the source with a message file yet. That comes with the M9 installers. Until then Event Viewer shows a "description cannot be found" note on each entry, and the entry still holds the log line's text. The service runs without the registration, and a failure to open or write the Event Log drops the line and never stops the server. The Event Log gets the same lines as standard error, so the rule that a secret never goes into a log covers it.
