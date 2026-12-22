@@ -6,6 +6,8 @@
 //! - `deployarr.db`, the SQLite database
 //! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
 //! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
+//! - `content/blobs/`, the content store, and `content/tmp/`, its
+//!   uploads in progress
 
 use std::future::Future;
 use std::io;
@@ -20,6 +22,7 @@ use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 pub mod config;
+pub mod content;
 pub mod db;
 pub mod http;
 pub mod pki;
@@ -61,6 +64,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         checkpoint,
     )?;
     let pool = db::open(&config.data_dir).await?;
+    let content = content::Store::open(&config.data_dir).context("open the content store")?;
     if config.admin_allow_remote {
         warn!(
             "`admin_allow_remote` is on, so the admin API and the web UI answer a client at any address, and they have no sign-in yet"
@@ -76,6 +80,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         pool: pool.clone(),
         admin_allow_remote: config.admin_allow_remote,
         ui_dir: config.ui_dir.clone(),
+        content,
     };
     let tls = http::tls_config(&pki)?;
     let handle = Handle::new();

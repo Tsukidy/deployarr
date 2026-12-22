@@ -32,7 +32,7 @@ ui_dir = "ui"
 - On an installed server, the UI goes in `/usr/local/share/deployarr/ui` on Linux, and the config names that folder as `ui_dir`. On Windows, it goes in the folder `ui` beside `deployarr-server.exe`, the default, so the config leaves `ui_dir` out ([Owner input on #787](https://github.com/Tsukidy/deployarr/issues/787#issuecomment-7962646007)). [Stop](#stop) describes the systemd unit and the Windows service.
 - An unknown key, or a name that is neither a DNS name nor an IP address, stops the start.
 
-The data folder holds `deployarr.db`, the SQLite database, and `pki/`, the certificates. Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
+The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
 
 ## Admin API
 
@@ -41,12 +41,14 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 - Until M9 adds staff sign-in, the admin API answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403 ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` it answers every address, and each start logs a warning. The agent API listens on every address in `listen`.
 - The owner's decision covers the web UI too, so it follows the same rule.
 - A save needs `Content-Type: application/json` (design decision). A web page on another origin cannot send that type without a CORS preflight, and the server allows none. So a page that a browser on the server opens cannot save through the loopback address.
+- An upload uses `PUT` for the same reason (design decision). A web page on another origin cannot send a `PUT` without a CORS preflight.
 
 | Route | Answer |
 | --- | --- |
 | `GET /api/v1/admin/task-sequences` | Each sequence as `{"id", "name", "latest_version"}`, by ID. `name` comes from the latest version. |
 | `POST /api/v1/admin/task-sequences` | Saves the task sequence JSON in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"saved": {"id", "version", "findings"}}`, where `findings` holds the warnings. 422 with `{"refused": {"findings"}}` when a finding is an error, or with `{"unreadable": {"path", "message"}}` when the JSON does not parse. |
 | `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
+| `PUT /api/v1/admin/content/{name}` | Stores the body in the [content store](#content-store) and names it `{name}` in the content library. The name may hold `/`, such as `scripts/append.ps1`. 201 with `{"name", "sha256", "size"}`, where `sha256` is 64 lowercase hex digits and `size` counts bytes. |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
@@ -83,6 +85,25 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
 - A record's variables reach the deployment with `{"lookup": "pre_staged"}` as their source, as [Variables](task-sequence-engine.md#variables) describes. Each one is plain, not secret (design decision), so a record holds no secret.
 - A refusal names the field, such as `mac`, `task_sequence`, or `variables[1].name`, and the server stores nothing.
 - A record is not edited in place. An admin deletes it and creates it again.
+
+## Agent API
+
+The agent API answers under `/api/v1/agent`, versioned as the admin API is (design decision). It answers a client at any address in `listen`. A path under `/api/v1/agent` that names no route gets 404.
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/v1/agent/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 404 when the store does not hold it, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
+
+The registration ticket makes the blob route check the deployment's credential ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). Until then it answers any client.
+
+## Content store
+
+- The content store keeps each file once, in `content/blobs/` under the lowercase hex of its SHA-256.
+- An upload writes the body to a new file in `content/tmp/` as it arrives, hashes it on the way, and flushes it to disk. Then it renames the file to its hash. A crash leaves no blob under the hash, only the temporary file, and each start deletes `content/tmp/` and its files.
+- When the store already holds the hash, the upload deletes its temporary file and keeps the one blob. Two uploads of the same bytes at the same time keep one blob too.
+- A `ContentRef` names a file in the content library, and planning a deployment resolves it ([Owner input on #7, Q3](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The library is the `content_library` table. It maps each name to the SHA-256 and size of a blob. An upload under a name that the library holds points the name at the new blob, and the old blob stays (design decision).
+- `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. The registration ticket keeps the manifest with the deployment, so a later upload under the same name does not change it.
+- The server never deletes a blob yet.
 
 ## Private CA
 
