@@ -820,7 +820,7 @@ LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
 
 ## Put the agent and its task sequence on the M1 VM
 
-The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) runs `deployarr-agent` in the `uefi` VM with a task sequence from a local file. These steps put the agent's exe and the sequence file on the VM's disk. They work with the uplink off, and they do not use the VM's network, so they do not need `NetKVM`. Nobody has run them in the lab yet, so each step is inferred, not run, until a lab run of the M1 check uses them.
+The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) runs `deployarr-agent` in the `uefi` VM with a task sequence from a local file. These steps put the agent's exe and the sequence file on the VM's disk. They work with the uplink off, and they do not use the VM's network, so they do not need `NetKVM`. A lab run for #658 followed these steps on 2026-12-22, with `LAB_DIR` set as [Where the install lives](#where-the-install-lives) says. [Its record](research/m1-check-windows-11-26300.9457.md#the-steps) says what each step did. A step marked "inferred, not run" is one that the run did not run as written.
 
 You need:
 
@@ -834,7 +834,7 @@ You need:
 
 The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.github/workflows/rust.yml`) builds `deployarr-agent.exe` in release mode, checks its imports with `cargo xtask agent-imports`, and uploads it as the `deployarr-agent` artifact. So the exe in the lab is the one whose imports CI checked, and the lab host needs no Windows toolchain. The BCD stores of [step 6](#6-get-the-windows-files) also come from a CI artifact.
 
-1. Find the successful Rust run of the commit under test. Put the full commit hash in place of `<commit>` (inferred, not run):
+1. Find the successful Rust run of the commit under test. Put the full commit hash in place of `<commit>`:
 
 	```bash
 	run_id=$(gh run list --repo Tsukidy/deployarr --workflow rust.yml --commit <commit> --status success --limit 1 --json databaseId --jq '.[0].databaseId')
@@ -843,13 +843,13 @@ The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.g
 
 	The command prints the run's ID. An empty line means the commit has no successful run yet. A run from a pull request carries the hash of the pull request's last commit.
 
-2. Download the artifact into a folder outside the repository (inferred, not run):
+2. Download the artifact into a folder outside the repository:
 
 	```bash
 	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-agent --dir ~/deployarr-m1-media
 	```
 
-	`~/deployarr-m1-media/deployarr-agent.exe` then holds the agent. `gh run download` extracts the artifact's zip file into the folder (inferred, not run).
+	`~/deployarr-m1-media/deployarr-agent.exe` then holds the agent. `gh run download` extracts the artifact's zip file into the folder.
 
 	`gh` 2.89.0 does not overwrite a file that is already in the folder. In a cloud session for #634, a second `gh run download` of the same artifact into the same folder stopped with `file exists` and exit code 1. So before you download a new agent, delete the old one:
 
@@ -868,29 +868,29 @@ The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.g
 
 	The sample restarts Windows three times. Each step that writes appends a line with its step number to `C:\Windows\Temp\Deployarr\m1-check.txt`, beside the agent's log. [Agent](architecture/agent.md#agent) describes it.
 
-2. Make an ISO from the folder, with Joliet names so that Windows reads the long file names (inferred, not run in the lab):
+2. Make an ISO from the folder, with Joliet names so that Windows reads the long file names:
 
 	```bash
 	xorriso -as mkisofs -o ~/deployarr-m1-media.iso -V DEPLOYARR_M1 -J -joliet-long -r ~/deployarr-m1-media
 	```
 
-	`xorriso` is the tool that [Boot image](architecture/boot-image.md#boot-image) names for deployarr's ISO. In a cloud session for #634, `xorriso` 1.5.6 made an ISO from a folder with a stand-in `deployarr-agent.exe` and `sequence.json`, and its Joliet tree held both names. That the lab's `xorriso` from Ubuntu 26.04 does the same is inferred, not run. The ISO has no boot image, so the VM cannot boot from it.
+	`xorriso` is the tool that [Boot image](architecture/boot-image.md#boot-image) names for deployarr's ISO. In a cloud session for #634, `xorriso` 1.5.6 made an ISO from a folder with a stand-in `deployarr-agent.exe` and `sequence.json`, and its Joliet tree held both names. In the lab run for #658, the lab's `xorriso` 1.5.6 from Ubuntu 26.04 made the ISO, and Windows read its long names. The ISO has no boot image, so the VM cannot boot from it.
 
 Run both steps again after you change the sequence or download a new agent. In the same cloud session, a second run of the `xorriso` command replaced the existing ISO file, and the new ISO held the changed sequence.
 
 ### Attach the media and copy the files
 
-1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install when the install used one (inferred, not run):
+1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install, as [Where the install lives](#where-the-install-lives) says:
 
 	```bash
-	tools/lab/vm.sh uefi \
+	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
 	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
 	    -device ide-cd,drive=cd0,bus=ide.0
 	```
 
-	The CD has no `bootindex`, so the boot order stays as [Start the VM after the install](#start-the-vm-after-the-install) leaves it. The VM tries the network device, then starts Windows from the disk (inferred, not run).
+	The CD has no `bootindex`, so the boot order stays as [Start the VM after the install](#start-the-vm-after-the-install) leaves it. The VM tries the network device, then starts Windows from the disk.
 
-2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of `D:` (inferred, not run):
+2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of the `D:` in the command:
 
 	```bat
 	xcopy D:\ C:\deployarr-m1\ /s /e /i /y
@@ -900,7 +900,7 @@ Run both steps again after you change the sequence or download a new agent. In t
 
 	The run and its three reboots then read the files from the disk, not from the CD. Microsoft's [xcopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/xcopy) page says "By default, xcopy removes the read-only attribute" (checked on 2026-12-12). So the copies can change, even though the files on the CD are read-only.
 
-`C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says (inferred, not run in the lab).
+`C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says. In the lab run for #658, the sample sequence then finished, and its log shows each step once ([Result](research/m1-check-windows-11-26300.9457.md#result)).
 
 ## Troubleshooting
 
