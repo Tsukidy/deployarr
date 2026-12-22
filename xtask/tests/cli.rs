@@ -27,3 +27,22 @@ fn agent_imports_without_an_argument_exits_with_code_2() {
         "{stderr}"
     );
 }
+
+#[test]
+fn help_lists_agent_manifest() {
+    let out = xtask(&["help"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("  agent-manifest <exe> "), "{stdout}");
+}
+
+#[test]
+fn agent_manifest_without_an_argument_exits_with_code_2() {
+    let out = xtask(&["agent-manifest"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.starts_with("agent-manifest takes one argument, the executable"),
+        "{stderr}"
+    );
+}

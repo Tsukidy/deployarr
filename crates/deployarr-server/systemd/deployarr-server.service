@@ -1,0 +1,20 @@
+# A minimal systemd unit for the deployarr server. It expects the binary at
+# /usr/local/bin/deployarr-server and the config file at
+# /etc/deployarr/server.toml, with data_dir = "/var/lib/deployarr".
+# `systemctl stop` sends SIGTERM, and the server then stops cleanly and exits
+# with code 0.
+
+[Unit]
+Description=deployarr deployment server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve
+DynamicUser=yes
+StateDirectory=deployarr
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

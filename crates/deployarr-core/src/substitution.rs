@@ -6,7 +6,8 @@ use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{Value, Vars};
+use crate::program::Author;
+use crate::store::{Value, Var, Vars};
 use crate::template::Template;
 use crate::variable::VarName;
 
@@ -27,6 +28,11 @@ impl Template {
     /// An empty variable is defined, so it substitutes as empty text and does
     /// not fall back to `env`.
     ///
+    /// `author` wrote the step that the template belongs to. For
+    /// [`Author::AddOn`], a name that `vars` holds as a secret that the host
+    /// holds fails, and does not fall back to `env`. See
+    /// [`Vars::read`].
+    ///
     /// # Errors
     ///
     /// - [`SubstituteError::Unterminated`] when a `%` has no closing `%`.
@@ -34,7 +40,14 @@ impl Template {
     ///   a name.
     /// - [`SubstituteError::List`] when a name holds a list, which has no one
     ///   text form.
-    pub fn substitute<F>(&self, vars: &Vars, mut env: F) -> Result<String, SubstituteError>
+    /// - [`SubstituteError::HostSecret`] when an add-on wrote the step and a
+    ///   name holds a secret that the host holds.
+    pub fn substitute<F>(
+        &self,
+        vars: &Vars,
+        author: Author,
+        mut env: F,
+    ) -> Result<String, SubstituteError>
     where
         F: FnMut(&str) -> Option<String>,
     {
@@ -52,7 +65,7 @@ impl Template {
             let name = &after_open[..close];
             if name.is_empty() {
                 substituted.push('%');
-            } else if let Some(var) = name.parse::<VarName>().ok().and_then(|n| vars.get(&n)) {
+            } else if let Some(var) = read(vars, name, author)? {
                 match var.value() {
                     Value::Scalar(value) => substituted.push_str(value),
                     Value::List(_) => {
@@ -75,6 +88,22 @@ impl Template {
     }
 }
 
+/// The variable that `name` names, as a step that `author` wrote reads it.
+/// `None` when `name` is not a valid [`VarName`] or `vars` does not hold it.
+fn read<'v>(
+    vars: &'v Vars,
+    name: &str,
+    author: Author,
+) -> Result<Option<&'v Var>, SubstituteError> {
+    let Ok(name) = name.parse::<VarName>() else {
+        return Ok(None);
+    };
+    vars.read(&name, author)
+        .map_err(|error| SubstituteError::HostSecret {
+            name: error.name().clone(),
+        })
+}
+
 /// Why a [`Template`] could not be substituted.
 ///
 /// No variant holds a value, so an error message cannot leak a secret.
@@ -91,6 +120,9 @@ pub enum SubstituteError {
     Undefined { name: String },
     /// This variable holds a list.
     List { name: VarName },
+    /// This variable is a secret that the host holds, and an add-on wrote
+    /// the step.
+    HostSecret { name: VarName },
 }
 
 impl fmt::Display for SubstituteError {
@@ -107,6 +139,10 @@ impl fmt::Display for SubstituteError {
             Self::List { name } => write!(
                 f,
                 "`%{name}%` names a list, and a list cannot be substituted into text"
+            ),
+            Self::HostSecret { name } => write!(
+                f,
+                "`%{name}%` names a secret that the host holds, and a step from an add-on's expansion cannot read it"
             ),
         }
     }

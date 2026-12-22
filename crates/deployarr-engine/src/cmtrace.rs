@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io;
 
@@ -18,6 +19,10 @@ use crate::event::{Event, EventSink, Severity, StepEnd};
 /// minutes that turns it into UTC, as Windows gives a time zone's bias: `+480`
 /// for UTC-08:00 and `-120` for UTC+02:00. `type` is 1 for information, 2 for
 /// a warning, and 3 for an error.
+///
+/// CMTrace ends a line's message at the first `]LOG]!>`, and the format has
+/// no escape. So the writer puts a space inside each `]LOG]!>` in the text,
+/// as `]LOG] !>`, and the message ends only where the writer ends it.
 ///
 /// The events reach the writer already redacted. It writes each line with one
 /// `write_all` call. After a write fails, it writes nothing more and keeps the
@@ -84,6 +89,7 @@ where
             Severity::Warning => 2,
             Severity::Error => 3,
         };
+        let text = neutralize(text);
         let mut line = String::new();
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -115,6 +121,22 @@ where
         }
         let (severity, text) = describe(event);
         self.write_line(severity, &text);
+    }
+}
+
+/// The end of a line's message in the CMTrace format.
+const END: &str = "]LOG]!>";
+
+/// `text` with a space inside each [`END`], so that no `END` remains.
+///
+/// No proper prefix of `END` is also its suffix, so two `END`s never overlap,
+/// and `replace` finds every one. The space splits each, and the text between
+/// two spaces holds no `END`, so the result holds none.
+fn neutralize(text: &str) -> Cow<'_, str> {
+    if text.contains(END) {
+        Cow::Owned(text.replace(END, "]LOG] !>"))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

@@ -41,8 +41,8 @@ pub use run::{Failure, FailureCause, Stop, advance, run};
 pub use save::{
     JournalEntry, LoadError, SaveError, SaveWrite, StoredFile, append, load, read_journal, save,
 };
-pub use server::{Server, ServerError, ServerRequest};
+pub use server::{Assignment, Server, ServerError, ServerRequest};
 pub use state::{
-    DeploymentId, InFlight, RunState, StepFailure, StepOutcome, StepProgress, StepResult,
+    DeploymentId, InFlight, RunState, Started, StepFailure, StepOutcome, StepProgress, StepResult,
 };
 pub use storage::{FileStorage, Storage};

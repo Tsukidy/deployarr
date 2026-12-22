@@ -13,6 +13,7 @@ use core::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::lookup::Resolver;
+use crate::program::Author;
 use crate::sequence::NodeId;
 use crate::variable::VarName;
 
@@ -194,6 +195,24 @@ impl Var {
         self.sensitivity == Sensitivity::Secret
     }
 
+    /// Whether the variable is a secret that the host holds: a secret whose
+    /// latest write did not come from a step.
+    ///
+    /// A secret from a fact, a rule, a lookup match, a prompt, a sequence
+    /// default, or the agent is host-held, whatever resolver or add-on gave
+    /// it. A secret that a step set, as a `ServerCall` answer or with
+    /// `deployarr-agent var set --secret`, is not, because add-on code or the
+    /// step's process made the value and already holds it. A step that sets a
+    /// host-held secret again leaves a secret that holds the step's own
+    /// value, so it is no longer host-held.
+    ///
+    /// The answer reads only the sensitivity and the source, which a saved
+    /// store keeps, so a loaded store gives the same answer. See
+    /// [`Vars::read`].
+    pub fn is_host_held(&self) -> bool {
+        self.is_secret() && !matches!(self.source, Source::Step(_))
+    }
+
     /// Where the latest write came from.
     pub fn source(&self) -> &Source {
         &self.source
@@ -301,8 +320,26 @@ impl Vars {
         Self::default()
     }
 
+    /// The variable `name`, whatever it holds. A step reads through
+    /// [`Vars::read`] instead.
     pub fn get(&self, name: &VarName) -> Option<&Var> {
         self.vars.get(&Key::of(name))
+    }
+
+    /// The variable `name`, as a step that `author` wrote reads it.
+    ///
+    /// # Errors
+    ///
+    /// A [`HostSecretError`] when an add-on wrote the step and the variable
+    /// is a secret that the host holds. See [`Var::is_host_held`]. A step
+    /// that the admin wrote reads every variable.
+    pub fn read(&self, name: &VarName, author: Author) -> Result<Option<&Var>, HostSecretError> {
+        match self.get(name) {
+            Some(var) if author == Author::AddOn && var.is_host_held() => Err(HostSecretError {
+                name: var.name.clone(),
+            }),
+            var => Ok(var),
+        }
     }
 
     /// Every variable, in name order without regard to case.
@@ -449,6 +486,32 @@ fn refuse_agent_name(name: &VarName) -> Result<(), ReadOnlyError> {
         Ok(())
     }
 }
+
+/// A step that an add-on wrote tried to read a secret that the host holds.
+///
+/// It names the variable and holds no part of its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSecretError {
+    name: VarName,
+}
+
+impl HostSecretError {
+    pub fn name(&self) -> &VarName {
+        &self.name
+    }
+}
+
+impl fmt::Display for HostSecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "`{}` is a secret that the host holds, and a step from an add-on's expansion cannot read it",
+            self.name
+        )
+    }
+}
+
+impl core::error::Error for HostSecretError {}
 
 /// A write to a name that starts with `_` from anything but the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -61,10 +61,12 @@ pub(super) fn is_folder(attributes: u32) -> bool {
 ///
 /// The agent loads the file as data with `LoadLibraryExW` and reads its
 /// `RT_VERSION` resource itself. It does not call `GetFileVersionInfoW`. In
-/// the Windows CI job, that call gave the test executable a major and minor
-/// version of 6.2 for `kernel32.dll` on a Windows that is 10.0, while the
-/// resource read here gives 10.0. Why `GetFileVersionInfoW` differs is not
-/// confirmed.
+/// the Windows CI job, that call gives a test executable with no manifest a
+/// major and minor version of 6.2 for `kernel32.dll` on a Windows that is
+/// 10.0, while the resource read here gives 10.0. The cause is the missing
+/// `supportedOS` entry for Windows 10. The test `tests/os_version.rs` shows
+/// it, and the agent's manifest declares that entry. See
+/// `docs/architecture/agent.md#agent`.
 ///
 /// A file with no version resource answers `None`. That covers a file that
 /// is not a Windows image, such as a text file or an empty file.

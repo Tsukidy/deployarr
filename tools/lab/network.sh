@@ -514,9 +514,9 @@ status_extra() {
 }
 
 status_default() {
-    ip -br addr show "$BRIDGE"
+    ip -br addr show "$BRIDGE" 2>/dev/null || echo "$BRIDGE is missing"
     for tap in "${TAPS[@]}"; do
-        ip -br link show "$tap"
+        ip -br link show "$tap" 2>/dev/null || echo "$tap is missing"
     done
     ip -br link show "$DHCP_VETH" 2>/dev/null || echo "$DHCP_VETH is missing"
     if dnsmasq_running; then

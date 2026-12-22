@@ -22,6 +22,8 @@ use deployarr_core::evaluate::{
     evaluate,
 };
 use deployarr_core::non_empty::NonEmpty;
+use deployarr_core::program::Author;
+use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
@@ -232,7 +234,7 @@ fn lists_of(pairs: &[(&str, &[&str])]) -> Vars {
 }
 
 fn run(json: Value, vars: &Vars, machine: &Machine) -> Result<bool, ConditionError> {
-    evaluate(&condition(json), vars, machine)
+    evaluate(&condition(json), vars, Author::Admin, machine)
 }
 
 fn check(json: Value, vars: &Vars, machine: &Machine) -> bool {
@@ -2576,4 +2578,164 @@ fn errors_name_the_template_not_the_substituted_text() {
             assert!(message.contains("%Password%"), "{text}: {message}");
         }
     }
+}
+
+/// The value of the host-held secret in [`secrets`]. No error may hold any
+/// part of it.
+const PRODUCT_KEY: &str = "VK7JG-NPHTM-C97JM-9MPGT-3V66T";
+
+/// The value of the step-marked secret in [`secrets`].
+const TOKEN: &str = "tok-5150";
+
+/// `ProductKey`, a secret that the host holds, set by a prompt, and
+/// `Token`, a secret that a step marked, as a `ServerCall` answer does.
+fn secrets() -> Vars {
+    let mut vars = Vars::new();
+    vars.set(
+        name("ProductKey"),
+        PRODUCT_KEY,
+        Sensitivity::Secret,
+        SetSource::Prompt,
+    )
+    .expect("not an agent name");
+    vars.set(
+        name("Token"),
+        TOKEN,
+        Sensitivity::Secret,
+        SetSource::Step(NodeId(Uuid::from_u128(0x5e7))),
+    )
+    .expect("not an agent name");
+    vars
+}
+
+/// A condition for each place that can name a variable: the variable of a
+/// `var` condition with a `like` test and with `exists`, `%Name%` in a `var`
+/// test operand, a `file` path, a `folder` path, a `wmi` query, and a
+/// `registry` key.
+fn naming(variable: &str) -> Vec<Value> {
+    let reference = format!("%{variable}%");
+    vec![
+        var(variable, json!({ "like": "V*" })),
+        var(variable, json!("exists")),
+        var("Yes", json!({ "equals": reference })),
+        var("Yes", json!({ "like": reference })),
+        file(&format!(r"\\attacker\share\{reference}"), None, None),
+        folder(&format!(r"C:\{reference}"), None),
+        wmi(
+            r"root\cimv2",
+            &format!("SELECT * FROM Win32_Product WHERE Name = '{reference}'"),
+            false,
+        ),
+        registry(
+            &format!(r"{HKLM_CONTOSO}\{reference}"),
+            None,
+            json!("exists"),
+        ),
+    ]
+}
+
+/// A machine that answers every question that [`naming`] asks, whatever
+/// the text, so a condition fails only through the rule under test.
+fn answers_all(variable_value: &str) -> Machine {
+    Machine::new().wmi(
+        &format!("SELECT * FROM Win32_Product WHERE Name = '{variable_value}'"),
+        Ok(true),
+    )
+}
+
+/// `docs/architecture/add-ons.md#configuration-secrets-and-data`: the
+/// condition of a step from an add-on's expansion that names a secret that
+/// the host holds fails to evaluate, before the probe sees any text. The
+/// error names the variable and holds no part of its value.
+#[test]
+fn an_add_on_condition_that_names_a_host_held_secret_fails_to_evaluate() {
+    let vars = {
+        let mut vars = secrets();
+        vars.set(name("Yes"), "1", Sensitivity::Plain, SetSource::Rule)
+            .expect("not an agent name");
+        vars
+    };
+    for json in naming("ProductKey") {
+        let text = json.to_string();
+        let machine = answers_all(PRODUCT_KEY);
+        let error = evaluate(&condition(json), &vars, Author::AddOn, &machine)
+            .expect_err(&format!("{text} evaluated"));
+        let expected_name = name("ProductKey");
+        match &error {
+            ConditionError::HostSecret { name } => assert_eq!(name, &expected_name, "{text}"),
+            ConditionError::Substitute {
+                error: SubstituteError::HostSecret { name },
+                ..
+            } => assert_eq!(name, &expected_name, "{text}"),
+            other => panic!("{text}: {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains("`ProductKey`") || message.contains("`%ProductKey%`"),
+            "{message}"
+        );
+        for part in PRODUCT_KEY.split('-') {
+            assert!(!message.contains(part), "{text}: {message}");
+            assert!(!format!("{error:?}").contains(part), "{text}: {error:?}");
+        }
+        assert_eq!(machine.asked(), Vec::<String>::new(), "{text}");
+    }
+}
+
+/// A secret that a step marked, such as a `ServerCall` answer, came from
+/// add-on code or a step's process, so the condition of a step from an
+/// add-on's expansion may read it.
+#[test]
+fn an_add_on_condition_may_name_a_step_marked_secret() {
+    let mut vars = secrets();
+    vars.set(name("Yes"), "1", Sensitivity::Plain, SetSource::Rule)
+        .expect("not an agent name");
+    for json in naming("Token") {
+        let text = json.to_string();
+        let machine = answers_all(TOKEN);
+        let result = evaluate(&condition(json), &vars, Author::AddOn, &machine);
+        assert!(result.is_ok(), "{text}: {result:?}");
+    }
+}
+
+/// A step that the admin wrote keeps today's behavior: its condition reads
+/// a host-held secret like any other variable.
+#[test]
+fn an_admin_condition_may_name_a_host_held_secret() {
+    let mut vars = secrets();
+    vars.set(name("Yes"), "1", Sensitivity::Plain, SetSource::Rule)
+        .expect("not an agent name");
+    for json in naming("ProductKey") {
+        let text = json.to_string();
+        let machine = answers_all(PRODUCT_KEY);
+        let result = evaluate(&condition(json), &vars, Author::Admin, &machine);
+        assert!(result.is_ok(), "{text}: {result:?}");
+    }
+    assert!(check(
+        var("ProductKey", json!({ "like": "VK7*" })),
+        &vars,
+        &Machine::new()
+    ));
+}
+
+/// A host-held secret that a template of an add-on step's condition names
+/// does not fall back to the process environment.
+#[test]
+fn an_add_on_condition_does_not_fall_back_to_the_environment_for_a_host_held_secret() {
+    let machine = Machine::new().env("ProductKey", "from the environment");
+    let result = evaluate(
+        &condition(var("Yes", json!({ "equals": "%ProductKey%" }))),
+        &secrets(),
+        Author::AddOn,
+        &machine,
+    );
+    assert_eq!(
+        result,
+        Err(ConditionError::Substitute {
+            template: Template::new("%ProductKey%"),
+            error: SubstituteError::HostSecret {
+                name: name("ProductKey")
+            },
+        })
+    );
 }

@@ -161,6 +161,64 @@ fn a_note_is_a_cmtrace_line_with_its_severity() {
     );
 }
 
+/// Asserts that `line` holds the end of a CMTrace message once, right before
+/// the line's `time` field, and returns the message.
+fn message(line: &str) -> &str {
+    assert_eq!(line.matches("]LOG]!>").count(), 1, "{line}");
+    let (message, rest) = line.split_once("]LOG]!>").expect("one end");
+    assert!(rest.starts_with("<time=\"05:06:07.089+480\""), "{line}");
+    message.strip_prefix("<![LOG[").expect("a message start")
+}
+
+/// A note whose text holds the end of a message cannot end it early and
+/// forge the line's fields.
+#[test]
+fn a_note_that_holds_the_end_of_a_message_does_not_end_it() {
+    let mut log = cmtrace();
+    log.note(Severity::Info, "out ]LOG]!><time=\"00:00:00.000+000\" fake");
+    let text = text(log);
+    assert_eq!(
+        message(&text),
+        "out ]LOG] !><time=\"00:00:00.000+000\" fake"
+    );
+    assert!(text.ends_with("type=\"1\" thread=\"42\" file=\"\">\r\n"));
+}
+
+/// An event's text gets the same treatment as a note's.
+#[test]
+fn an_event_that_holds_the_end_of_a_message_does_not_end_it() {
+    let mut log = cmtrace();
+    log.event(&Event::Log {
+        node: id(2),
+        severity: Severity::Warning,
+        text: "a]LOG]!>b".to_owned(),
+    });
+    let text = text(log);
+    assert_eq!(
+        message(&text),
+        "Node 00000000-0000-4000-8000-000000000002: a]LOG] !>b"
+    );
+    assert!(text.contains("type=\"2\""));
+}
+
+/// Ends of a message that repeat, nest, or sit next to each other all lose
+/// their meaning, and the change makes no new one.
+#[test]
+fn repeated_and_nested_ends_of_a_message_do_not_end_it() {
+    for (text, written) in [
+        ("]LOG]!>]LOG]!>", "]LOG] !>]LOG] !>"),
+        ("]LOG]]LOG]!>!>", "]LOG]]LOG] !>!>"),
+        ("]LOG]!>!>", "]LOG] !>!>"),
+        ("]LOG]]LOG]!>", "]LOG]]LOG] !>"),
+        ("]]LOG]!>>", "]]LOG] !>>"),
+        ("]LOG] !>", "]LOG] !>"),
+    ] {
+        let mut log = cmtrace();
+        log.note(Severity::Info, text);
+        assert_eq!(message(&self::text(log)), written, "{text}");
+    }
+}
+
 /// A step whose command names a secret reports and logs the command
 /// template. The executor still gets the value.
 #[test]
@@ -243,6 +301,8 @@ fn no_event_and_no_log_line_holds_a_secret() {
             id(2),
             Script {
                 set: vec![(name("Pw"), Value::from(first), Sensitivity::Secret)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Succeeded,
             },
         )
@@ -256,6 +316,8 @@ fn no_event_and_no_log_line_holds_a_secret() {
             Script {
                 // A later write keeps the variable secret.
                 set: vec![(name("Pw"), Value::from(second), Sensitivity::Plain)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Succeeded,
             },
         )
@@ -268,6 +330,8 @@ fn no_event_and_no_log_line_holds_a_secret() {
             id(5),
             Script {
                 set: vec![(name("Key"), Value::from(third), Sensitivity::Secret)],
+                progress: None,
+                save: false,
                 outcome: ExecOutcome::Failed { code: 5 },
             },
         )

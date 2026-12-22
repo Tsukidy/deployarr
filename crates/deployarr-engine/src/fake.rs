@@ -9,15 +9,16 @@ use deployarr_core::condition::{FileVersion, MsiProduct};
 use deployarr_core::evaluate::{Probe, ProbeError, RegKey, RegValue, WmiError};
 use deployarr_core::sequence::NodeId;
 use deployarr_core::store::{Sensitivity, Value};
-use deployarr_core::variable::{SettableVarName, VarName};
+use deployarr_core::variable::VarName;
 use time::OffsetDateTime;
 
 use crate::content::ContentSource;
 use crate::event::Severity;
 use crate::executor::{ExecAction, ExecOutcome, Executor, StepVars};
 use crate::folder::Secrets;
-use crate::server::{Server, ServerError, ServerRequest};
-use crate::state::DeploymentId;
+use crate::save::SaveError;
+use crate::server::{Assignment, Server, ServerError, ServerRequest};
+use crate::state::{DeploymentId, StepProgress};
 use crate::storage::Storage;
 
 /// The HRESULT of a missing file, which [`FakeProbe::modified`] returns.
@@ -28,6 +29,12 @@ const FILE_NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
 pub struct Script {
     /// The variables that the step sets before it returns, in order.
     pub set: Vec<(VarName, Value, Sensitivity)>,
+    /// The progress that the step sets after its variables. `None` leaves
+    /// the progress as it is.
+    pub progress: Option<StepProgress>,
+    /// Whether the step saves the run state through its handle after it sets
+    /// its variables and its progress.
+    pub save: bool,
     pub outcome: ExecOutcome,
 }
 
@@ -36,7 +43,20 @@ impl Script {
     pub fn outcome(outcome: ExecOutcome) -> Self {
         Self {
             set: Vec::new(),
+            progress: None,
+            save: false,
             outcome,
+        }
+    }
+
+    /// The same run, which also sets `progress` and then saves the run state
+    /// through its handle.
+    #[must_use]
+    pub fn saving(self, progress: StepProgress) -> Self {
+        Self {
+            progress: Some(progress),
+            save: true,
+            ..self
         }
     }
 }
@@ -55,18 +75,29 @@ pub struct Call {
     /// `RunPowerShell`, and the package's folder for an
     /// `AddProvisioningPackage`. Empty when there is no folder.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// The step's own progress when the step started.
+    pub progress: Option<StepProgress>,
+    /// What the step's save through its handle returned, or `None` when the
+    /// script does not save.
+    pub save: Option<Result<(), SaveError>>,
+    /// What each read that [`FakeExecutor::get`] gave the step returned, in
+    /// order: the value, or the refusal's message.
+    pub got: Vec<(VarName, Result<Option<Value>, String>)>,
 }
 
 /// An [`Executor`] scripted per node.
 ///
 /// Each run of a node takes the next [`Script`] queued for it. A node with no
 /// script left succeeds and sets nothing. Each run of a node also logs the
-/// lines that [`FakeExecutor::log`] gave it, after it sets its variables. The
-/// executor records every call.
+/// lines that [`FakeExecutor::log`] gave it, after it sets its variables and
+/// its progress and saves. Before it sets anything, it reads the variables
+/// that [`FakeExecutor::get`] gave it, as `deployarr-agent var get` does.
+/// The executor records every call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeExecutor {
     scripts: BTreeMap<NodeId, VecDeque<Script>>,
     logs: BTreeMap<NodeId, Vec<(Severity, String)>>,
+    gets: BTreeMap<NodeId, Vec<VarName>>,
     calls: Vec<Call>,
 }
 
@@ -87,6 +118,14 @@ impl FakeExecutor {
             .entry(node)
             .or_default()
             .push((severity, text.to_owned()));
+        self
+    }
+
+    /// Adds a variable that each run of `node` reads through
+    /// [`StepVars::read`], as the step's process does with
+    /// `deployarr-agent var get`.
+    pub fn get(&mut self, node: NodeId, name: VarName) -> &mut Self {
+        self.gets.entry(node).or_default().push(name);
         self
     }
 
@@ -126,21 +165,42 @@ impl Executor for FakeExecutor {
             }
             _ => None,
         };
-        self.calls.push(Call {
-            node,
-            kind: action.kind(),
-            texts,
-            files: dir.map_or_else(BTreeMap::new, |dir| read_folder(&dir)),
-        });
         let script = self
             .scripts
             .get_mut(&node)
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| Script::outcome(ExecOutcome::Succeeded));
+        let progress = vars.progress().cloned();
+        let got = self
+            .gets
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .map(|name| {
+                let read = vars
+                    .read(name)
+                    .map(|var| var.map(|var| var.value().clone()))
+                    .map_err(|error| error.to_string());
+                (name.clone(), read)
+            })
+            .collect();
         for (name, value, sensitivity) in script.set {
             // A name that starts with `_` is refused, as the agent refuses it.
             let _ = vars.set(name, value, sensitivity);
         }
+        if let Some(progress) = script.progress {
+            vars.set_progress(Some(progress));
+        }
+        let save = script.save.then(|| vars.save());
+        self.calls.push(Call {
+            node,
+            kind: action.kind(),
+            texts,
+            files: dir.map_or_else(BTreeMap::new, |dir| read_folder(&dir)),
+            progress,
+            save,
+            got,
+        });
         for (severity, text) in self.logs.get(&node).into_iter().flatten() {
             vars.log(*severity, text.as_str());
         }
@@ -165,21 +225,24 @@ fn read_folder(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// What [`FakeServer`] answers to a call.
-pub type Answer = Result<Vec<(SettableVarName, Value)>, ServerError>;
+pub type Answer = Result<Vec<Assignment>, ServerError>;
 
-/// A [`Server`] scripted per node, which stores the first result for each
-/// deployment and node and replays it, as the real server will.
+/// A [`Server`] scripted per node, which stores only a successful result for
+/// each deployment and node and replays it, as the real server will. The rule
+/// is in `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume`.
 ///
 /// The first call for a deployment and node takes the next [`Answer`] queued
 /// for the node. A node with no answer left gets an empty answer. When the
-/// answer is a result, the server stores it, and every later call for that
+/// answer is a success, the server stores it, and every later call for that
 /// deployment and node gets it again and takes no new answer. An error is not
-/// stored, because the call took no effect, so the next call takes the next
-/// answer.
+/// stored, [`ServerError::Failed`] included, so the next call takes the next
+/// answer, as a rerun after a crash calls the add-on again. The fake does not
+/// retry, so an [`Answer`] of [`ServerError::Unreachable`] stands for the
+/// error that the agent's implementation returns after its retries run out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeServer {
     answers: BTreeMap<NodeId, VecDeque<Answer>>,
-    stored: BTreeMap<(DeploymentId, NodeId), Vec<(SettableVarName, Value)>>,
+    stored: BTreeMap<(DeploymentId, NodeId), Vec<Assignment>>,
     received: Vec<ServerRequest>,
     effective: Vec<ServerRequest>,
 }

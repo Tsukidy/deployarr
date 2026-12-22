@@ -7,11 +7,15 @@ use deployarr_core::action::{
     ReadinessChecks, RestartTarget, StepFiles, StepLimits, SuspendRestarts, TpmFailure,
     UnattendTemplateId, UpdateExclusion, UpdateSource, UpdateTimeouts,
 };
+use deployarr_core::program::Author;
 use deployarr_core::sequence::NodeId;
-use deployarr_core::store::{ReadOnlyError, Sensitivity, SetSource, Value, Var, Vars};
+use deployarr_core::store::{HostSecretError, ReadOnlyError, Sensitivity, SetSource, Value, Var};
 use deployarr_core::variable::VarName;
 
 use crate::event::{Event, EventSink, Severity, emit};
+use crate::save::{SaveError, save};
+use crate::state::{RunState, StepProgress};
+use crate::storage::Storage;
 
 /// Runs the steps that the engine does not run itself.
 ///
@@ -22,9 +26,9 @@ use crate::event::{Event, EventSink, Severity, emit};
 pub trait Executor {
     /// Runs the step `node`.
     ///
-    /// `vars` reads and sets the run's variables, and writes the step's log
-    /// lines. A variable that the executor sets records the step as its
-    /// source.
+    /// `vars` reads and sets the run's variables, writes the step's log
+    /// lines, and reads, sets, and saves the step's own progress. A variable
+    /// that the executor sets records the step as its source.
     fn execute(
         &mut self,
         node: NodeId,
@@ -153,21 +157,66 @@ impl ExecAction<'_> {
     }
 }
 
-/// The run's variables, as one step reads and sets them, and the run's log,
-/// as the step writes to it.
+/// The step's handle on the run: the run's variables, as one step reads and
+/// sets them, the run's log, as the step writes to it, and the step's own
+/// progress, which the step reads, sets, and saves.
 pub struct StepVars<'a> {
-    vars: &'a mut Vars,
+    state: &'a mut RunState,
+    storage: &'a mut dyn Storage,
     node: NodeId,
+    author: Author,
     sink: &'a mut dyn EventSink,
+    save_failed: Option<SaveError>,
 }
 
 impl<'a> StepVars<'a> {
-    pub(crate) fn new(vars: &'a mut Vars, node: NodeId, sink: &'a mut dyn EventSink) -> Self {
-        Self { vars, node, sink }
+    /// A handle for step `node`, which `author` wrote, and whose
+    /// `in_flight` the engine has set and saved in `state`.
+    pub(crate) fn new(
+        state: &'a mut RunState,
+        storage: &'a mut dyn Storage,
+        (node, author): (NodeId, Author),
+        sink: &'a mut dyn EventSink,
+    ) -> Self {
+        Self {
+            state,
+            storage,
+            node,
+            author,
+            sink,
+            save_failed: None,
+        }
     }
 
+    /// The first save through [`StepVars::save`] that failed, if any. The
+    /// run then stops with [`crate::Stop::SaveFailed`] after the step returns.
+    pub(crate) fn save_failed(&self) -> Option<SaveError> {
+        self.save_failed
+    }
+
+    /// The variable `name`, whatever it holds, for the executor's own code.
+    /// A request from the step's process, such as `deployarr-agent var get`,
+    /// reads through [`StepVars::read`] instead.
     pub fn get(&self, name: &VarName) -> Option<&Var> {
-        self.vars.get(name)
+        self.state.vars.get(name)
+    }
+
+    /// The variable `name`, as the step's process reads it with
+    /// `deployarr-agent var get`.
+    ///
+    /// # Errors
+    ///
+    /// A [`HostSecretError`] when an add-on wrote the step and the variable
+    /// is a secret that the host holds. The step's log then gets a warning
+    /// that names the variable and holds no part of its value. A step that
+    /// the admin wrote reads every variable.
+    pub fn read(&mut self, name: &VarName) -> Result<Option<&Var>, HostSecretError> {
+        let refused = self.state.vars.read(name, self.author).err();
+        if let Some(error) = refused {
+            self.log(Severity::Warning, format!("`var get` refused: {error}"));
+            return Err(error);
+        }
+        Ok(self.state.vars.get(name))
     }
 
     /// Sets a variable, with this step as its source. A secret variable stays
@@ -183,7 +232,8 @@ impl<'a> StepVars<'a> {
         value: impl Into<Value>,
         sensitivity: Sensitivity,
     ) -> Result<(), ReadOnlyError> {
-        self.vars
+        self.state
+            .vars
             .set(name, value, sensitivity, SetSource::Step(self.node))
     }
 
@@ -196,12 +246,45 @@ impl<'a> StepVars<'a> {
     pub fn log(&mut self, severity: Severity, text: impl Into<String>) {
         emit(
             self.sink,
-            self.vars,
+            &self.state.vars,
             Event::Log {
                 node: self.node,
                 severity,
                 text: text.into(),
             },
         );
+    }
+
+    /// The step's own progress, as an earlier run of the step or this run
+    /// left it. `None` when the step has set none since its last final
+    /// result. The engine does not interpret it.
+    pub fn progress(&self) -> Option<&StepProgress> {
+        self.state.progress.as_ref()
+    }
+
+    /// Replaces the step's own progress. The next save writes it: a call of
+    /// [`StepVars::save`], or the engine's save after the step returns.
+    pub fn set_progress(&mut self, progress: Option<StepProgress>) {
+        self.state.progress = progress;
+    }
+
+    /// Saves the whole run state now, with the progress and the variables as
+    /// the step has set them, and with `in_flight` naming this step. It
+    /// writes the temporary file, flushes it, and renames it over the state
+    /// file, as every save does. A crash after it returns `Ok` resumes the
+    /// step with this state.
+    ///
+    /// # Errors
+    ///
+    /// The write that failed. The step should stop before the change that the
+    /// save guards. After the step returns, whatever it returns, the run
+    /// stops with [`crate::Stop::SaveFailed`] and this error, before it
+    /// records a result for the step, before the next step, and before any
+    /// reboot. The state file holds the state of the last save that
+    /// succeeded.
+    pub fn save(&mut self) -> Result<(), SaveError> {
+        save(self.storage, self.state).inspect_err(|error| {
+            self.save_failed.get_or_insert(*error);
+        })
     }
 }
