@@ -9,7 +9,7 @@ ipxe-qemu
 seabios
 tshark
 wimtools
-p7zip-full
+7zip
 osslsigncode
 python3-venv
 git

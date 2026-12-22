@@ -33,7 +33,7 @@ sudo apt-get update
 ```
 
 ```bash
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools p7zip-full osslsigncode python3-venv git xorriso
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools dnsmasq-base nftables ipxe-qemu seabios tshark wimtools 7zip osslsigncode python3-venv git xorriso
 ```
 
 [Check the lab](#5-check-the-lab) tests that each of these packages is installed. `tools/lab/packages.txt` lists them for the check. A unit test in `tools/lab/test_check_summary.py` fails when that file and this command list different packages, so a change to the command changes the file too.
