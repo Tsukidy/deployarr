@@ -293,7 +293,7 @@ A later version can have a different hash. Then the table does not apply. Report
 
 The For column follows the folder names. That WinPE 10.0.26100 takes the `w11` packages is inferred from its build. Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the certificates were read from the files above on 2026-12-10.
 
-The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). So Windows Server 2025 may refuse the `2k25` packages (inferred). The page does not say whether WinPE loads attestation-signed drivers. No lab run has loaded these drivers yet. The lab test in [#631](https://github.com/Tsukidy/deployarr/issues/631) records whether WinPE and Windows Server 2025 load them, as an item of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) says.
+The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). So Windows Server 2025 may refuse the `2k25` packages (inferred). The page does not say whether WinPE loads attestation-signed drivers. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md) loaded `viostor/w11/amd64` in Windows Setup and `NetKVM/w11/amd64` in Windows 11 26300.9457, with Secure Boot on. The lab test in [#631](https://github.com/Tsukidy/deployarr/issues/631) records whether WinPE and Windows Server 2025 load them, as an item of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) says.
 
 ## 7. Report the result
 
@@ -613,7 +613,7 @@ The hold ends when the holding lab network runs `up` without `LAB_EXCLUSIVE=1`, 
 
 ## Install Windows 11 on the M1 VM
 
-The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) and the [M2 check](roadmap.md#m2-server-core) run in the `uefi` VM, with Windows 11 that a person installs with Windows Setup. [Test lab](roadmap.md#test-lab) says why it is the `uefi` VM. Nobody has run these steps in the lab yet. Each step marked "inferred, not run" waits for the lab run that #633 tracks.
+The [M1 check](roadmap.md#m1-engine-and-agent-in-a-running-windows) and the [M2 check](roadmap.md#m2-server-core) run in the `uefi` VM, with Windows 11 that a person installs with Windows Setup. [Test lab](roadmap.md#test-lab) says why it is the `uefi` VM. A lab run for #633 followed these steps on 2026-12-22, with `LAB_DIR` set as [Where the install lives](#where-the-install-lives) says. [Its record](research/windows-11-26300.9457-virtio-win-0.1.302-install.md) says what each step did. A step marked "inferred, not run" is one that the run did not reach.
 
 You need:
 
@@ -634,39 +634,45 @@ You need:
 	    -device ide-cd,drive=cd1,bus=ide.1
 	```
 
-2. Open the VM's screen at once, as [Run an experiment](#run-an-experiment) says. The Windows CD asks you to press a key to boot from it, and waits only a few seconds (inferred, not run). Press a key. If the prompt passes, the VM tries the network and then the empty disk. Press Ctrl-C in the terminal to stop the VM, and start it again.
+2. Open the VM's screen at once, as [Run an experiment](#run-an-experiment) says. The Windows CD shows `Press any key to boot from CD or DVD.` for about 4 seconds. Press a key. If the prompt passes, the VM tries the network for about 4 minutes and then the empty disk. It then shows the prompt once more and stops at `BdsDxe: No bootable option or device was found.` Press Ctrl-C in the terminal to stop the VM, and start it again (inferred, not run).
 
-`vm.sh` passes every argument after the VM's name to QEMU, after its own arguments. The `uefi` VM uses the `q35` machine type, whose built-in SATA (AHCI) controller has the buses `ide.0` to `ide.5`. `bootindex=0` puts the Windows CD ahead of the network device, which `vm.sh` gives `bootindex=1`, and the disk, which it gives `bootindex=2`. The virtio-win CD has no `bootindex`. In a cloud session for #627, QEMU 8.2.2 from Ubuntu 24.04, run under TCG with SeaBIOS and no OVMF, accepted these arguments on `q35`. Its `info qtree` showed the Windows CD on `ide.0` and the virtio-win CD on `ide.1`. SeaBIOS read the boot order as the Windows CD, the network device, and then the disk. That the lab's QEMU 10.2.1 and OVMF follow the same order is inferred, not run.
+`vm.sh` passes every argument after the VM's name to QEMU, after its own arguments. The `uefi` VM uses the `q35` machine type, whose built-in SATA (AHCI) controller has the buses `ide.0` to `ide.5`. `bootindex=0` puts the Windows CD ahead of the network device, which `vm.sh` gives `bootindex=1`, and the disk, which it gives `bootindex=2`. The virtio-win CD has no `bootindex`. In a cloud session for #627, QEMU 8.2.2 from Ubuntu 24.04, run under TCG with SeaBIOS and no OVMF, accepted these arguments on `q35`. Its `info qtree` showed the Windows CD on `ide.0` and the virtio-win CD on `ide.1`. SeaBIOS read the boot order as the Windows CD, the network device, and then the disk. In the [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-cd-prompt-and-the-boot-order), QEMU 10.2.1 with OVMF accepted them too. Its `info qtree` showed the same buses, and OVMF tried the Windows CD, its four network boot entries, and then the disk.
 
 ### Run Setup
 
-Each step in this list is inferred, not run.
-
-1. Choose the language and the keyboard, and then the option to install Windows 11.
+1. Choose the language and the keyboard. On the page Select setup option, choose Install Windows 11, and tick I agree everything will be deleted including files, apps, and settings. Next stays off until you tick it.
 2. On the page that asks for a product key, choose I don't have a product key. Lab VMs install Windows with no product key, as [Test lab](roadmap.md#test-lab) says.
 3. Choose Windows 11 Pro. The M1 and M2 checks name no edition, and Pro is one of the two editions that [Test lab](roadmap.md#test-lab) lists.
 4. Accept the license terms.
-5. The page that asks where to install Windows lists no disk, because Setup has no driver for the virtio disk. Choose Load driver, then Browse, and choose the folder `viostor\w11\amd64` on the virtio-win CD. Install the driver that Setup lists. The 64 GiB disk then shows as unallocated space.
+5. The page that asks where to install Windows lists no disk, because Setup has no driver for the virtio disk. Choose Load driver, then Browse, and choose the folder `viostor\w11\amd64` on the virtio-win CD. Select the driver that Setup lists, because Install stays off until you do, and install it. The 64 GiB disk then shows as `Disk 0 Unallocated Space`, 64.0 GB.
 6. Choose the disk, and let Setup install Windows.
-7. Setup restarts the VM. Each time the Windows CD asks for a key, press none. The VM then tries the network device, which fails with no PXE server on the bridge, and starts Windows from the disk.
+7. Setup restarts the VM. Each time the Windows CD asks for a key, press none. The VM then tries the network device for about 4 minutes, which fails with no PXE server on the bridge, and starts Windows from the disk.
 
-The `viostor` package is attestation-signed, and Secure Boot is on in the `uefi` VM. Whether Setup loads it is unknown. The lab run of #633 records the answer.
+The `viostor` package is attestation-signed, and Secure Boot is on in the `uefi` VM. Setup loaded it with Secure Boot on in the [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#viostor-in-setup).
 
 ### Get through the out-of-box experience
 
-This step is unknown. Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require internet connectivity and a Microsoft account during initial device setup" ([Windows 11 specifications](https://www.microsoft.com/en-us/windows/windows-11-specifications), quoted in [Ready-to-use OOBE settings](architecture/end-state.md#ready-to-use-oobe-settings)). The VM has no network here, because Windows has no driver for its virtio network device yet, and the lab bridge has no uplink.
+Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require internet connectivity and a Microsoft account during initial device setup" ([Windows 11 specifications](https://www.microsoft.com/en-us/windows/windows-11-specifications), quoted in [Ready-to-use OOBE settings](architecture/end-state.md#ready-to-use-oobe-settings)). The VM has no network here, because Windows has no driver for its virtio network device yet, and the lab bridge has no uplink. In the [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-out-of-box-experience), the page `Let's connect you to a network` offered no way on without a network. It had an `Install driver` button and a Next button that stayed off. These steps got past it:
 
-The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). Nobody knows yet whether the M1 and M2 checks can run in audit mode, or how the VM leaves audit mode without a network. The lab run of #633 records the way that works.
+1. On that page, press Shift+F10. A Command Prompt window opens.
+2. Click inside the window, so that it takes the keys. In the run, keys typed before a click went to the page's `Install driver` button, which earlier Tab presses had focused.
+3. Run `start ms-cxh:localonly`. A window opens with `Create a user for this PC`.
+4. Type a user name, such as `labuser`. Leave both password fields empty, and choose Next. Windows asks no security questions.
+5. Choose the privacy settings, and then Accept. The desktop follows, with no restart.
+
+Windows is then not in audit mode. At each start, it signs in the user with no password prompt.
+
+The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. Whether the M1 and M2 checks can run in audit mode, and how the VM leaves it without a network, stay unknown.
 
 ### Install NetKVM
 
-Once Windows shows a desktop, install the `NetKVM` driver, so that the M2 agent reaches the server. Open Command Prompt as administrator, and run this command with the virtio-win CD's drive letter in place of `E:` (inferred, not run):
+Once Windows shows a desktop, install the `NetKVM` driver, so that the M2 agent reaches the server. Open Command Prompt as administrator, and run this command with the virtio-win CD's drive letter in place of `E:`. In the lab run of #633, the CD was `E:`.
 
 ```bat
 pnputil /add-driver E:\NetKVM\w11\amd64\*.inf /install
 ```
 
-Microsoft's [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) gives `PNPUTIL /add-driver <filename.inf | *.inf> [/subdirs] [/install] [/reboot]`, where `/install` installs the driver on any matching device. As with `viostor`, whether Windows loads the attestation-signed `NetKVM` package with Secure Boot on is unknown until the run of #633.
+Microsoft's [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) gives `PNPUTIL /add-driver <filename.inf | *.inf> [/subdirs] [/install] [/reboot]`, where `/install` installs the driver on any matching device. In the [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#netkvm), Windows installed the attestation-signed `NetKVM` package with Secure Boot on and asked for no restart. The `Red Hat VirtIO Ethernet Adapter` started, and Windows got an address from the lab's DHCP server.
 
 ### Start the VM after the install
 
@@ -676,11 +682,11 @@ Shut down Windows. Then start the VM without the ISOs:
 tools/lab/vm.sh uefi
 ```
 
-With no PXE server on the bridge, the network boot fails, and the VM starts Windows from the disk (inferred, not run).
+With no PXE server on the bridge, the network boot fails after about 4 minutes, and the VM starts Windows from the disk.
 
 ### Where the install lives
 
-The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry for Windows to the firmware variables (inferred).
+The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry, Windows Boot Manager, to the firmware variables. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install) found it after the CD and the four network boot entries, so each start of the VM waits for the network attempts first.
 
 These lab steps erase the install:
 
