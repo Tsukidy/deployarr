@@ -21,8 +21,8 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 
 - An x86-64 PC or server with hardware virtualization (Intel VT-x or AMD-V) turned on in its firmware settings.
 - A CPU with every processor feature that the [Test lab](roadmap.md#test-lab) section lists, such as SSE4.2 and PrefetchW. The VMs use the host's CPU model, and Windows 11 needs these features. The check in step 5 tests them.
-- 16 GB of memory and 100 GB of free disk. The check runs the four VMs at once. Each one only network-boots, so it gets the size that `WINPE_MEM_MIB=2048` and `WINPE_CORES=1` in `lab.conf` set. A VM that finishes a deployment takes 4096 MiB and 2 cores.
-- For the full check, 4 logical CPUs, as `nproc` counts them, and 10240 MiB of `MemTotal` in `/proc/meminfo`. That is 4 VMs of 2048 MiB and 1 core each, plus 2048 MiB for the host. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
+- 16 GB of memory and 100 GB of free disk. The check runs the four VMs at once. Each one only network-boots, so it gets the size that `WINPE_MEM_MIB=1024` and `WINPE_CORES=1` in `lab.conf` set. A VM that finishes a deployment takes 4096 MiB and 2 cores.
+- For the full check, 4 logical CPUs, as `nproc` counts them, and 6144 MiB of `MemTotal` in `/proc/meminfo`. That is 4 VMs of 1024 MiB and 1 core each, plus 2048 MiB for the host. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
 - About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO. The [virtio drivers](#the-virtio-drivers) add a 0.9 GB ISO.
@@ -147,7 +147,7 @@ These commands act on the default lab network. `up` refuses to create it when th
 sudo tools/lab/check.sh
 ```
 
-The check takes about a minute. It starts a packet capture and the [PXE prototype](../tools/pxe-prototype/README.md), and boots the four VMs to their network boot with no screen. Each VM gets the memory and cores that `WINPE_MEM_MIB` and `WINPE_CORES` in `lab.conf` set, 2048 MiB and 1 core. The prototype serves a 1 KB unsigned test program in place of the Windows boot program. The check then prints one line for each test:
+The check takes about a minute. It starts a packet capture and the [PXE prototype](../tools/pxe-prototype/README.md), and boots the four VMs to their network boot with no screen. Each VM gets the memory and cores that `WINPE_MEM_MIB` and `WINPE_CORES` in `lab.conf` set, 1024 MiB and 1 core. The prototype serves a 1 KB unsigned test program in place of the Windows boot program. The check then prints one line for each test:
 
 - The host's CPU has the eight processor features that the [Test lab](roadmap.md#test-lab) section lists. The check reads the `flags` line of each processor in `/proc/cpuinfo`, and a feature counts only when every line lists it. A `FAIL` line names each missing feature and its flag. The VM tests run either way.
 - Each package that [step 1](#1-install-the-packages) installs is installed. The check asks `dpkg-query` for each package in `tools/lab/packages.txt`, and only the status `installed` counts. `versions.txt` says `missing` for a package that is not installed, and a `FAIL` line names each one. The other tests run either way.
@@ -437,7 +437,15 @@ The lab check starts its VMs with `WINPE_MEM_MIB` and `WINPE_CORES` from `lab.co
 
 The lab measured the smallest memory with which each VM type boots WinPE over the network. Each VM ran with 1 core and PXE-booted the lab's `boot.wim` from `~/deployarr-lab/tftp/2023`, 572,691,590 bytes, through the single-stage chain, to the WinPE shell. `uefi2` has the same firmware and keys as `uefi`, so it counts as the `uefi` type.
 
-The measurement is not yet recorded. Until it is, `WINPE_MEM_MIB=2048` is the starting value that #720 asks for, not a measured one.
+The lab tried 2048, 1536, 1024, and 768 MiB, from large to small, and booted the three types at once at each size. Each run lasted 420 seconds.
+
+| VM type | 2048 MiB | 1536 MiB | 1024 MiB | 768 MiB |
+| --- | --- | --- | --- | --- |
+| `uefi` | WinPE shell | WinPE shell | WinPE shell | Boot manager error `0xc0000017`, "There isn't enough memory available to create a ramdisk device". The VM powers itself off about 60 seconds later. |
+| `uefi2023` | WinPE shell | WinPE shell | WinPE shell | The same as `uefi` |
+| `bios` | WinPE shell | WinPE shell | WinPE shell | `boot.wim` loads, then WinPE stops with the stop code `WIN32K_CRITICAL_FAILURE (0x164)`. The VM restarts and boots from the network again, in a loop. |
+
+The smallest size that reached the WinPE shell is 1024 MiB for each type, so `lab.conf` sets `WINPE_MEM_MIB=1024`. No size below 768 MiB was tried. The lab host ran the measurement on 2026-12-22, with 6 CPUs, 15428 MiB of `MemTotal`, and QEMU 10.2.1. The UEFI error names the RAM disk that holds `boot.wim`, so measure again after a change to `boot.wim`.
 
 ## Turn on the uplink
 
@@ -600,7 +608,7 @@ The scripts refuse a start that would overcommit the host's memory or cores. The
 - The memory of the running lab VMs plus the memory that the start needs is at most `MemTotal - 2048` MiB.
 - The cores of the running lab VMs plus the cores that the start needs are at most the number of cores.
 
-On the lab host, with 15428 MiB and 6 cores, 3 lab VMs of the default size fit at once and a fourth does not. Up to 6 VMs of `WINPE_MEM_MIB=2048` MiB and 1 core fit, or 4 of them beside 1 VM of the default size.
+On the lab host, with 15428 MiB and 6 cores, 3 lab VMs of the default size fit at once and a fourth does not. Up to 6 VMs of `WINPE_MEM_MIB=1024` MiB and 1 core fit, or 4 of them beside 1 VM of the default size.
 
 - `vm.sh` checks room for its VM before it creates any file.
 - `network.sh up` checks room for one VM when it creates a lab network. An `up` of a lab network that runs already, such as to turn the uplink on or off, does not check.

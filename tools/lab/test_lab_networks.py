@@ -33,7 +33,7 @@ DEFAULT = {
     "VM_PREFIX": "deployarr-lab",
     "VM_MEM_MIB": "4096",
     "VM_CORES": "2",
-    "WINPE_MEM_MIB": "2048",
+    "WINPE_MEM_MIB": "1024",
     "WINPE_CORES": "1",
     "VM_TAP[uefi]": "tap-uefi",
     "VM_TAP[uefi2023]": "tap-uefi2023",
