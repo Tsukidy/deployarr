@@ -409,13 +409,13 @@ To reset a VM, stop it and delete its folder, such as `~/deployarr-lab/uefi`, or
 
 `tools/lab/experiment.sh` runs one experiment from a config file. It starts the PXE prototype, the capture, and a VM under a time limit, takes screendumps, and stops the VM when a stop rule fires. Then it derives the results that the research pages cite. A ticket gives its own values in the config file, so it copies no run script of an earlier ticket.
 
-Each ticket has a run folder, `~/deployarr-lab/runs/<ticket>`, and a git worktree on a branch whose name holds the ticket number. Create the run folder, and write the config file in it, such as `~/deployarr-lab/runs/<ticket>/experiment.conf`:
+Each ticket has a run folder, `~/deployarr-lab/runs/<ticket>`, and a git worktree on a branch whose name holds the ticket number. Create the run folder, and write the config file in it, such as `~/deployarr-lab/runs/<ticket>/experiment.conf`. Put your own values in place of each `<...>` in the example and the commands below:
 
 ```ini
 [experiment]
-ticket = 570
-run_folder = ~/deployarr-lab/runs/570
-worktree = ~/deployarr-wt/lab-570-run-harness
+ticket = <ticket>
+run_folder = ~/deployarr-lab/runs/<ticket>
+worktree = ~/deployarr-wt/<branch>
 name = standard-boot-menu
 lab_pin = <commit ID>
 
@@ -460,44 +460,44 @@ A relative path is relative to the run folder. `store` must be in the run folder
 Build the run's root. Each file of the root is a hard link to the lab root, except the store, which is a copy with one link. `<run_folder>/roots/<run>-build.txt` records each link and ends `ROOT-OK`:
 
 ```bash
-tools/lab/experiment.sh root ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+tools/lab/experiment.sh root ~/deployarr-lab/runs/<ticket>/experiment.conf uefi2023-standard-menu-control
 ```
 
-Bring the lab network up with the uplink off, as [Start the lab network](#4-start-the-lab-network) says. Then run the experiment as your user, not with `sudo`. It uses `sudo -n` for the prototype, `dumpcap`, `ss`, and `network.sh status`:
+Bring the lab network up with the uplink off, as [Start the lab network](#4-start-the-lab-network) says. Then run the experiment as your user, not with `sudo`. It needs `sudo` without a password. It uses `sudo -n` to start the prototype under `timeout`, in `ip netns exec` on a lab network other than the default, and to start `dumpcap`. It also uses `sudo -n` to stop them with `kill` and `pkill`, to run `ss` and `network.sh status`, and to read the lab network's `dnsmasq.log` with `wc` and `tail`:
 
 ```bash
-tools/lab/experiment.sh run ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+tools/lab/experiment.sh run ~/deployarr-lab/runs/<ticket>/experiment.conf uefi2023-standard-menu-control
 ```
 
-`LAB_NET` picks the lab network, as for every script in `tools/lab/` ([Pick a lab network](#pick-a-lab-network)). The harness reads every name from `lab.conf`. To run on lab network 1, start it as [Start and stop a lab network](#start-and-stop-a-lab-network) says, and run:
+`LAB_NET` picks the lab network, as for every script in `tools/lab/` ([Pick a lab network](#pick-a-lab-network)). The harness reads every name from `lab.conf`. To run on lab network 1, start it as [Start and stop a lab network](#start-and-stop-a-lab-network) says. Each run writes a folder that must not exist yet, so give the run its own section in the config, such as `[run uefi2023-standard-menu-control-net1]` with the same values as `[run uefi2023-standard-menu-control]`. Build its root as above, and run:
 
 ```bash
-LAB_NET=1 tools/lab/experiment.sh run ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control-net1
+LAB_NET=1 tools/lab/experiment.sh run ~/deployarr-lab/runs/<ticket>/experiment.conf uefi2023-standard-menu-control-net1
 ```
 
 On a lab network other than the default, the prototype runs in the lab network's namespace on `pxe0`, and the capture stays on the bridge in the host's network stack. The config file names no lab network, so one config serves every lab network.
 
-Before it starts anything, `run` checks the config again. It checks the root's links and store, that the checkout has no local change in `tools/lab/` or `tools/pxe-prototype/` and matches `lab_pin`, and that the run's folder does not exist. Then it takes two locks and runs the idle check of its lab network. The first lock is `<run_folder>/.run.lock`, so one command runs at a time in a run folder. The second is one per lab network, `~/deployarr-lab/runs/.lab-run.lock` for the default lab network and `~/deployarr-lab/runs/.lab<n>-run.lock` for lab network `<n>`. So a run on one lab network neither waits for a run on another nor refuses because of it. The harness never takes `/run/lock/deployarr-lab.lock`, which `vm.sh` holds only while it counts the lab VMs and starts one.
+Before it starts anything, `run` checks the config again. It checks the root's links and store, that the checkout has no local change in `tools/lab/` or `tools/pxe-prototype/` and matches `lab_pin`, and that the run's folder does not exist. Then it takes two locks and runs the idle check of its lab network. The first lock is `<run_folder>/.run.lock`, which `run`, `derive`, and `copy` each take, so only one of them runs at a time in a run folder. The second is one per lab network, `~/deployarr-lab/runs/.lab-run.lock` for the default lab network and `~/deployarr-lab/runs/.lab<n>-run.lock` for lab network `<n>`. So a run on one lab network neither waits for a run on another nor refuses because of it. The harness never takes `/run/lock/deployarr-lab.lock`, which `vm.sh` holds only while it counts the lab VMs and starts one.
 
 `tools/lab/experiment.sh idle` prints the idle check on its own, for the lab network that `LAB_NET` picks. It prints `IDLE` when all of these hold, and otherwise one `BUSY:` line for each that fails:
 
 - No QEMU, `dumpcap`, swtpm, PXE prototype, or lab check of this lab network runs. The check finds each process by its own arguments, such as QEMU's `-name`, `dumpcap`'s bridge, or the prototype's `--server-ip`. It lists the processes of other lab networks, and those it cannot place in a lab network, as `OTHER` lines. They do not make this lab network busy.
-- No lab network holds the host for a timing run, and the host has room for one more lab VM, as [The limit on lab VMs](#the-limit-on-lab-vms) counts it. Such a `BUSY:` line starts `held for a timing run:` or `no room for one more lab VM:`, and passes once the other lab networks' runs end.
+- No other lab network holds the host for a timing run, and the host has room for one more lab VM, as [The limit on lab VMs](#the-limit-on-lab-vms) counts it. Such a `BUSY:` line starts `held for a timing run:` or `no room for one more lab VM:`, and passes once the other lab networks' runs end.
 - The lab network's bridge exists. Otherwise the line is `lab network <n> is down: no <bridge>.`, with the `up` command, and the check does not run `network.sh status`.
 - No socket holds UDP 67, 69, or 4011 in the network stack of the lab network's prototype, and none of its VNC ports is in use.
 - `network.sh status` of the lab network exits with code 0 and shows dnsmasq running, each tap with no carrier, and the isolation table. On the default lab network it also shows `br-lab` up with `10.41.0.1/24` and the uplink off. On another lab network it shows `pxe0` up with the server address.
 - `/dev/kvm` is writable.
 
-A held lock or a busy lab network stops `run` with code 4, before it starts anything, and `run` writes the idle check to `<run_folder>/refused-<run>-<UTC>.txt`. It exits with code 0 when the run finished, whatever the boot did, and with code 3 on a lab fault. A start in another lab network can take the room after the idle check. `vm.sh` then refuses the VM, and `fault.txt` starts `vm.sh refused to start the VM:` with its message. Its cleanup stops every process it started.
+A held lock or a busy lab network stops `run` with code 4, before it starts anything. For a held lock, `run` prints which lock is held on standard error. For a busy lab network, it prints the `BUSY:` lines on standard error and writes the idle check to `<run_folder>/refused-<run>-<UTC>.txt`. It exits with code 0 when the run finished, whatever the boot did, and with code 3 on a lab fault. A start in another lab network can take the room after the idle check. `vm.sh` then refuses the VM, and `fault.txt` starts `vm.sh refused to start the VM:` with its message. Its cleanup stops every process it started.
 
 Then derive the results. For a run that the page uses, copy its committed files into the worktree. Neither step needs the lab:
 
 ```bash
-tools/lab/experiment.sh derive ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+tools/lab/experiment.sh derive ~/deployarr-lab/runs/<ticket>/experiment.conf uefi2023-standard-menu-control
 ```
 
 ```bash
-tools/lab/experiment.sh copy ~/deployarr-lab/runs/570/experiment.conf uefi2023-standard-menu-control
+tools/lab/experiment.sh copy ~/deployarr-lab/runs/<ticket>/experiment.conf uefi2023-standard-menu-control
 ```
 
 `derive` takes the run's lab network from the `lab_net=` line of its `env.txt`, so it needs no `LAB_NET`. A run with no such line counts as a run on the default lab network. If `LAB_NET` names another lab network, `derive` stops and says which one the run used. It writes the reduced capture, its DHCP decode, and the selected screendumps to `<run_folder>/commit/`. It fails when a file's SHA-256 is in `~/deployarr-lab/tftp/manifest.txt` or in the root. `copy` copies them only after `derive` passed, and checks the capture again in the worktree.

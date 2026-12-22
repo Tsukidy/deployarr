@@ -1021,6 +1021,15 @@ def run_quiet(f, fn, *args):
 # ---------- Copy ----------
 
 def copy_run(c):
+    """Copy the run's committed files into the worktree, under the run folder's lock."""
+    held = lock(c)
+    try:
+        return copy_locked(c)
+    finally:
+        held.close()
+
+
+def copy_locked(c):
     d = os.path.join(c["out"], "derived")
     name = f"{c['name']}-{c['run']}"
     dest = os.path.join(c["worktree"], "docs", "research", "pxe-lab", "captures")
@@ -1127,7 +1136,9 @@ def process_kind(argv, comm, parent_argv=None, nets=None):
     prototype's server address. A lab check takes it from LAB_NET=<n> in its
     parent's arguments, as "sudo env LAB_NET=<n> tools/lab/check.sh" gives,
     and otherwise is the default lab network's, because sudo resets the
-    environment. net is None when no lab network's name matches."""
+    environment. lab_processes passes the first ancestor that is not a lab
+    check as the parent, so a subshell of check.sh gets its check's lab
+    network. net is None when no lab network's name matches."""
     if not argv:
         return None, None
     nets = lab_nets() if nets is None else nets
@@ -1155,7 +1166,7 @@ def process_kind(argv, comm, parent_argv=None, nets=None):
     if prog.startswith("python") and os.path.basename(script) == "pxe_prototype.py":
         ip = option(argv[1:], "--server-ip")
         return "a PXE prototype runs", next((n for n, x in nets.items() if x["server_ip"] == ip), None)
-    if prog in ("bash", "sh") and os.path.basename(script) == "check.sh":
+    if is_lab_check(argv):
         net = 0
         for a in parent_argv or []:
             m = re.fullmatch(r"LAB_NET=([0-8]?)", a)
@@ -1165,11 +1176,42 @@ def process_kind(argv, comm, parent_argv=None, nets=None):
     return None, None
 
 
+def is_lab_check(argv):
+    """True when argv runs check.sh in bash or sh, as a lab check does."""
+    script = next((a for a in argv[1:] if not a.startswith("-")), "")
+    return bool(argv) and os.path.basename(argv[0]) in ("bash", "sh") and os.path.basename(script) == "check.sh"
+
+
 def lab_processes(proc="/proc"):
     """(pid, kind, net, argv) of each lab process under proc."""
     def argv_of(pid):
         with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
             return [a.decode("utf-8", "replace") for a in f.read().split(b"\0")[:-1]]
+
+    def ppid_of(pid):
+        try:
+            with open(os.path.join(proc, pid, "status"), encoding="utf-8", errors="replace") as f:
+                ppid = next((x.split()[1] for x in f if x.startswith("PPid:")), "")
+        except (OSError, IndexError):
+            return None
+        return ppid if ppid.isdigit() and ppid != "0" else None
+
+    def parent_argv_of(pid):
+        # A subshell that check.sh forks has check.sh's argv, and its parent is
+        # check.sh. So skip each lab check above the process, and return the
+        # first ancestor that is not one, such as "sudo env LAB_NET=<n> ...".
+        seen = {pid}
+        ppid = ppid_of(pid)
+        while ppid and ppid not in seen:
+            seen.add(ppid)
+            try:
+                argv = argv_of(ppid)
+            except OSError:
+                return None
+            if not is_lab_check(argv):
+                return argv
+            ppid = ppid_of(ppid)
+        return None
 
     out = []
     for pid in sorted((d for d in os.listdir(proc) if d.isdigit()), key=int):
@@ -1179,15 +1221,7 @@ def lab_processes(proc="/proc"):
                 comm = f.read().strip()
         except OSError:
             continue
-        parent_argv = None
-        try:
-            with open(os.path.join(proc, pid, "status"), encoding="utf-8", errors="replace") as f:
-                ppid = next((x.split()[1] for x in f if x.startswith("PPid:")), "")
-            if ppid.isdigit() and ppid != "0":
-                parent_argv = argv_of(ppid)
-        except (OSError, IndexError):
-            pass
-        kind, net = process_kind(argv, comm, parent_argv)
+        kind, net = process_kind(argv, comm, parent_argv_of(pid))
         if kind:
             out.append((int(pid), kind, net, argv))
     return out

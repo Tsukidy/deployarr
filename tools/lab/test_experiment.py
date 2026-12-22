@@ -19,7 +19,7 @@ import experiment
 import frames
 
 HERE = Path(__file__).resolve().parent
-TICKET = "570"
+TICKET = "9001"
 STORE = b"a store" * 100
 
 
@@ -214,22 +214,22 @@ class ConfigTest(unittest.TestCase):
         self.refused(r"no \[run other\] section", run="other")
 
     def test_another_tickets_run_folder_is_refused(self):
-        other = self.lab.lab / "runs" / "445"
+        other = self.lab.lab / "runs" / "9002"
         other.mkdir()
-        self.refused(r"parameter run_folder = .*runs/445.*is not the ticket's run folder",
+        self.refused(r"parameter run_folder = .*runs/9002.*is not the ticket's run folder",
                      exp=self.lab.experiment(run_folder=str(other)))
-        self.refused(r"parameter run_folder = .*runs/570/\.\./445", exp=self.lab.experiment(
-            run_folder=str(self.lab.run_folder) + "/../445"))
+        self.refused(r"parameter run_folder = .*runs/9001/\.\./9002", exp=self.lab.experiment(
+            run_folder=str(self.lab.run_folder) + "/../9002"))
 
     def test_a_ticket_that_does_not_match_the_run_folder_is_refused(self):
-        self.refused(r"parameter run_folder = .*is not the ticket's run folder .*runs/571",
-                     exp=self.lab.experiment(ticket="571"))
+        self.refused(r"parameter run_folder = .*is not the ticket's run folder .*runs/9003",
+                     exp=self.lab.experiment(ticket="9003"))
 
     def test_a_worktree_on_another_tickets_branch_is_refused(self):
-        sh("git", "checkout", "-q", "-b", "lab-445-standard-menu-fonts", cwd=self.lab.worktree)
-        self.refused(r"parameter worktree = .*branch lab-445-standard-menu-fonts, which does not name ticket 570")
-        sh("git", "checkout", "-q", "-b", "lab-5700-x", cwd=self.lab.worktree)
-        self.refused(r"parameter worktree = .*does not name ticket 570")
+        sh("git", "checkout", "-q", "-b", "lab-9002-other-page", cwd=self.lab.worktree)
+        self.refused(r"parameter worktree = .*branch lab-9002-other-page, which does not name ticket 9001")
+        sh("git", "checkout", "-q", "-b", "lab-90010-x", cwd=self.lab.worktree)
+        self.refused(r"parameter worktree = .*does not name ticket 9001")
 
     def test_a_worktree_that_is_not_a_worktree_top_is_refused(self):
         self.refused(r"parameter worktree = .*/wt/docs in .*: is not the top of a git worktree",
@@ -242,8 +242,8 @@ class ConfigTest(unittest.TestCase):
         outside.write_bytes(STORE)
         self.refused(r"parameter store = .*elsewhere\.bcd.*is outside",
                      runs={"x-control": self.lab.run_section(store=str(outside))})
-        self.refused(r"parameter store = \.\./445/stores/uefi-x\.bcd.*is outside",
-                     runs={"x-control": self.lab.run_section(store="../445/stores/uefi-x.bcd")})
+        self.refused(r"parameter store = \.\./9002/stores/uefi-x\.bcd.*is outside",
+                     runs={"x-control": self.lab.run_section(store="../9002/stores/uefi-x.bcd")})
         self.refused(r"parameter root = .*tftp/2023.*is outside", runs={"x-control": self.lab.run_section(
             base=None, store=None, root=str(self.lab.lab / "tftp" / "2023"))})
         # A link inside the run folder that points out of it is outside too.
@@ -424,13 +424,13 @@ class ShellRefusalTest(unittest.TestCase):
         self.assertIn("missing parameter hard_cap in [run x-control]", r.stderr)
 
     def test_a_path_outside_the_run_folder_stops_the_run(self):
-        other = self.lab.lab / "runs" / "445"
+        other = self.lab.lab / "runs" / "9002"
         (other / "stores").mkdir(parents=True)
         (other / "stores" / "uefi-x.bcd").write_bytes(STORE)
         r = self.run_harness(self.lab.write(runs={"x-control": self.lab.run_section(
             store=str(other / "stores" / "uefi-x.bcd"))}))
         self.assertEqual(r.returncode, 2)
-        self.assertRegex(r.stderr, r"parameter store = .*runs/445/stores/uefi-x\.bcd.*is outside")
+        self.assertRegex(r.stderr, r"parameter store = .*runs/9002/stores/uefi-x\.bcd.*is outside")
 
     def test_a_bad_lab_net_stops_the_run(self):
         r = self.run_harness(self.lab.write(), LAB_NET="9")
@@ -751,6 +751,25 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertFalse([x for x in out if x.startswith("BUSY ")], out)
 
+    def test_a_subshell_of_a_lab_check_has_its_checks_lab_network(self):
+        # check.sh forks subshells for $(...) and pipelines. Each has check.sh's
+        # argv, and its parent is check.sh or another such subshell.
+        check = ["bash", "tools/lab/check.sh", "uefi2023"]
+        entries = [("sudo", ["sudo", "env", "LAB_NET=1", "tools/lab/check.sh", "uefi2023"]),
+                   ("bash", check, 100), ("bash", check, 101), ("bash", check, 102)]
+        with tempfile.TemporaryDirectory() as root:
+            self.proc(root, entries)
+            self.assertEqual(self.procs(root, own=0), (0, [
+                "101 net=1 bash tools/lab/check.sh uefi2023", "102 net=1 bash tools/lab/check.sh uefi2023",
+                "103 net=1 bash tools/lab/check.sh uefi2023", "OTHER a lab check runs in lab network 1"]))
+            self.assertEqual(self.procs(root, own=1)[0], 1)
+        # A loop of parents, which /proc never shows, ends the walk on the default lab network.
+        with tempfile.TemporaryDirectory() as root:
+            self.proc(root, [("bash", check, 101), ("bash", check, 100)])
+            self.assertEqual(self.procs(root, own=1), (0, [
+                "100 net=0 bash tools/lab/check.sh uefi2023", "101 net=0 bash tools/lab/check.sh uefi2023",
+                "OTHER a lab check runs in lab network 0"]))
+
 
 # What network.sh status printed on the lab host for a lab network that is
 # ready, copied from the lab runs of the isolated lab networks.
@@ -937,6 +956,17 @@ class ShellIdleTest(unittest.TestCase):
         r, busy, _ = self.idle("", "br-lab", STATUS_NET0.replace("The uplink is off.", "The uplink is on."))
         self.assertIn("no line starts with 'The uplink is off'", busy)
 
+    def test_the_hold_and_room_checks_run_with_lib_sh(self):
+        # They call lib.sh's functions. A call that no longer fits their
+        # arguments shows as shell error text in the check's own section.
+        r, _, _ = self.idle("", "")
+        lines = r.stdout.splitlines()
+        hold = lines[lines.index("## lab_check_hold") + 1]
+        self.assertRegex(hold, r"^(not held|The lab host is held for a timing run by lab network [1-8]\.|Cannot read )")
+        room = lines[lines.index("## lab_host_room") + 1]
+        self.assertRegex(room, r"^(room for one more lab VM|Not starting a VM for a run in lab network 0: )")
+        self.assertNotRegex(r.stdout + r.stderr, r"unbound variable|syntax error|command not found|: line [0-9]+: ")
+
 
 class DeriveNetTest(unittest.TestCase):
     """derive takes the lab network, the MAC, and the VM folder from the run's own record."""
@@ -954,7 +984,7 @@ class DeriveNetTest(unittest.TestCase):
     def record(self, net=1, vmdir=None):
         vmdir = vmdir or f"{self.c['out']}/lab{net}/uefi2023"
         self.env_txt.write_text(
-            "ticket=570 run=x-control vm=uefi2023 fw=uefi chain=single name=test-page\n"
+            "ticket=9001 run=x-control vm=uefi2023 fw=uefi chain=single name=test-page\n"
             f"config={self.c['config']} sha256={'0' * 64}\n"
             f"lab_net={net} bridge=br-lab{net} server_ip=10.4{net + 1}.0.1 pxe_netns=deployarr-lab{net} "
             f"pxe_if=pxe0 vm_prefix=deployarr-lab{net} vmdir={vmdir}\n"
@@ -969,7 +999,7 @@ class DeriveNetTest(unittest.TestCase):
     def test_a_run_with_no_record_ran_on_the_default_lab_network(self):
         self.assertEqual(experiment.run_lab_net(self.c, {}),
                          {"net": 0, "mac": "52:54:00:41:00:12", "vmdir": f"{self.c['out']}/uefi2023"})
-        self.env_txt.write_text("ticket=570 run=x-control\n")
+        self.env_txt.write_text("ticket=9001 run=x-control\n")
         self.assertEqual(experiment.run_lab_net(self.c, {"LAB_NET": "0"})["net"], 0)
 
     def test_another_lab_net_is_refused(self):
@@ -981,6 +1011,22 @@ class DeriveNetTest(unittest.TestCase):
         self.record(1, vmdir="/elsewhere/uefi2023")
         with self.assertRaisesRegex(experiment.Refused, r"recorded the VM folder /elsewhere/uefi2023"):
             experiment.run_lab_net(self.c, {})
+
+
+class CopyLockTest(unittest.TestCase):
+    """copy takes the run folder's lock, as run and derive do."""
+
+    def test_copy_is_refused_while_the_lock_is_held(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Lab(tmp).load()
+            held = experiment.lock(c)
+            with self.assertRaisesRegex(experiment.Refused, r"holds .*/runs/9001/\.run\.lock"):
+                experiment.copy_run(c)
+            held.close()
+            # Without the lock, copy gets past it to its own first check, and lets it go again.
+            with self.assertRaisesRegex(experiment.Refused, r"derive-ok\. Derive the run first\."):
+                experiment.copy_run(c)
+            experiment.lock(c).close()
 
 
 class NoPastTicketTest(unittest.TestCase):

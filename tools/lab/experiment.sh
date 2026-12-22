@@ -33,9 +33,11 @@
 #   2  the config, a path, or a file stops the run (experiment.py check).
 #      Nothing was created or started.
 #   4  refused by a guard: a lock is held or the lab network is not idle.
-#      Nothing was started. See <run_folder>/refused-<run>-<UTC>.txt. A
-#      reason that starts "no room" or "held" names other lab networks' use
-#      of the host, and passes when they end.
+#      Nothing was started. A held lock prints which lock on stderr. A lab
+#      network that is not idle prints its BUSY: lines on stderr, and the
+#      idle check goes to <run_folder>/refused-<run>-<UTC>.txt. A reason
+#      that starts "no room" or "held" names other lab networks' use of the
+#      host, and passes when they end.
 #   3  a lab fault after the start. The cleanup tried to stop what the run
 #      started. A process it could not stop is stamped *-still-running in
 #      times.txt and listed in leftovers.txt. When vm.sh refused the VM, such
@@ -55,7 +57,7 @@ source "$here/lib.sh"
 py() { python3 -I "$here/experiment.py" "$@"; }
 
 idle() {
-    local busy=() vm port out rc t us up sock line ss_in=() stack="the host stack" bridge_up=1
+    local busy=() vm port out rc t us up sock line ss_in=() stack="the host stack" bridge_up=1 room
     t=$EPOCHREALTIME
     us=${t#*.}
     read -r up _ </proc/uptime
@@ -78,14 +80,21 @@ idle() {
         busy+=("held for a timing run: $out")
     fi
     echo "## lab_host_room"
-    if out=$(lab_host_room "starting a VM for a run in lab network $LAB_NUM" 1 "the run needs" 2>&1); then
+    # lab_host_room takes the room as a count of VMs, <what> <k> <need>, or as
+    # the memory and cores one VM needs, <what> <need_mib> <need_cores> <need>.
+    # A body that reads a fourth argument takes the second form.
+    room=(1)
+    # shellcheck disable=SC2016 # the text "$4", not its value
+    [[ $(declare -f lab_host_room) == *'"$4"'* ]] && room=("$VM_MEM_MIB" "$VM_CORES")
+    if out=$(lab_host_room "starting a VM for a run in lab network $LAB_NUM" "${room[@]}" "the run needs" 2>&1); then
         echo "room for one more lab VM"
     else
         printf '%s\n' "$out"
         busy+=("no room for one more lab VM: $out")
     fi
-    # network.sh status of a lab network that is down can fail before it
-    # prints anything useful, so the bridge decides whether the network is up.
+    # The bridge decides whether the lab network is up. network.sh status is
+    # read only for a lab network that is up, so its text describes a network
+    # that a run could use.
     echo "## ip link show $BRIDGE"
     if ! ip -br link show "$BRIDGE" 2>&1; then
         bridge_up=0
