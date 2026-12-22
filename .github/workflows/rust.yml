@@ -53,9 +53,18 @@ jobs:
       - name: Run the server as a Windows service
         if: matrix.windows_service
         run: cargo test -p deployarr-server --test windows_service -- --ignored
-      # Installs the systemd unit with the server that `cargo test` built,
-      # starts it, reads the health route over HTTPS with only the server's
-      # CA trusted, stops it, checks that it exited with code 0 rather than
+      - name: Add the wasm32 target
+        if: matrix.wasm
+        run: rustup target add wasm32-unknown-unknown
+      # See docs/architecture/web-ui.md for the build. The systemd step below
+      # installs the UI that this step builds.
+      - name: Build the web UI
+        if: matrix.wasm
+        run: cargo xtask ui
+      # Installs the systemd unit with the server that `cargo test` built and
+      # the web UI that `cargo xtask ui` built, starts it, reads the health
+      # route and the UI's index.html over HTTPS with only the server's CA
+      # trusted, stops it, checks that it exited with code 0 rather than
       # dying of the signal, and removes it.
       - name: Run the server as a systemd unit
         if: matrix.systemd
@@ -65,8 +74,11 @@ jobs:
           unit=deployarr-server
           trap 'sudo journalctl -u "$unit" --no-pager || true' EXIT
           sudo install -m 0755 target/debug/deployarr-server /usr/local/bin/deployarr-server
+          sudo install -d /usr/local/share/deployarr
+          sudo cp -R target/ui /usr/local/share/deployarr/ui
           sudo install -d /etc/deployarr
           printf '%s\n' 'data_dir = "/var/lib/deployarr"' 'listen = ["127.0.0.1:8443"]' 'certificate_names = []' \
+            'ui_dir = "/usr/local/share/deployarr/ui"' \
             | sudo tee /etc/deployarr/server.toml
           sudo install -m 0644 "crates/deployarr-server/systemd/$unit.service" /etc/systemd/system/
           sudo systemctl daemon-reload
@@ -77,6 +89,8 @@ jobs:
           done
           sudo /usr/local/bin/deployarr-server --config /etc/deployarr/server.toml ca-cert > "$RUNNER_TEMP/ca.pem"
           test "$(curl --fail --silent --show-error --cacert "$RUNNER_TEMP/ca.pem" https://localhost:8443/health)" = ok
+          curl --fail --silent --show-error --cacert "$RUNNER_TEMP/ca.pem" https://localhost:8443/ \
+            | cmp - target/ui/index.html
           sudo systemctl disable --now "$unit"
           # systemd may unload the stopped unit and forget its exit status,
           # so the check reads the journal. The server logs `stopped` only
@@ -87,16 +101,17 @@ jobs:
           grep 'received SIGTERM' "$RUNNER_TEMP/journal.txt" > /dev/null
           grep 'deployarr_server: stopped$' "$RUNNER_TEMP/journal.txt" > /dev/null
           grep 'Deactivated successfully' "$RUNNER_TEMP/journal.txt" > /dev/null
+          # The server warns at start when `ui_dir` holds no index.html.
+          if grep 'holds no index.html' "$RUNNER_TEMP/journal.txt"; then
+            exit 1
+          fi
           if grep -E 'code=(killed|dumped|exited, status=[1-9])|Failed with result' "$RUNNER_TEMP/journal.txt"; then
             exit 1
           fi
           sudo rm "/etc/systemd/system/$unit.service" /usr/local/bin/deployarr-server
-          sudo rm -r /etc/deployarr /var/lib/private/deployarr /var/lib/deployarr
+          sudo rm -r /etc/deployarr /usr/local/share/deployarr /var/lib/private/deployarr /var/lib/deployarr
           sudo systemctl daemon-reload
           test "$(systemctl show -P LoadState "$unit")" = not-found
-      - name: Add the wasm32 target
-        if: matrix.wasm
-        run: rustup target add wasm32-unknown-unknown
       - name: Build deployarr-core for wasm32
         if: matrix.wasm
         run: cargo build -p deployarr-core --target wasm32-unknown-unknown
@@ -105,10 +120,6 @@ jobs:
       - name: Lint deployarr-ui for wasm32
         if: matrix.wasm
         run: cargo clippy -p deployarr-ui --target wasm32-unknown-unknown -- -D warnings
-      # See docs/architecture/web-ui.md for the build.
-      - name: Build the web UI
-        if: matrix.wasm
-        run: cargo xtask ui
       # x86_64-unknown-none ships no std, so this build fails when deployarr-core
       # or one of its dependencies needs std, or when the crate root loses no_std.
       - name: Add the x86_64-unknown-none target

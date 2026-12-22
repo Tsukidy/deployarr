@@ -15,7 +15,7 @@ use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{delete, get, put};
 use axum_server::tls_rustls::RustlsConfig;
 use deployarr_core::action::{ContentRef, ReadinessDefaults};
 use deployarr_core::catalog::Catalog;
@@ -31,6 +31,7 @@ use tracing::error;
 
 use crate::content::{self, Sha256};
 use crate::pki::{self, Pki};
+use crate::pre_staged::{self, Created, MacAddress, Refusal};
 use crate::sequences;
 
 /// The prefix of every admin API route. The `v1` changes only when a route
@@ -63,6 +64,8 @@ pub fn router(state: AppState) -> Router {
             get(get_sequence_version),
         )
         .route("/content/{*name}", put(upload_content))
+        .route("/pre-staged-records", get(list_records).post(create_record))
+        .route("/pre-staged-records/{mac}", delete(delete_record))
         // A path under the admin API that names no route gets 404, not the
         // web UI's page.
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -280,6 +283,72 @@ async fn get_blob(
     {
         Ok(response) => response.into_response(),
         Err(error) => internal(&anyhow::Error::from(error).context("serve a blob")),
+    }
+}
+
+/// A refusal of a pre-staged record, written as `{"refused": {"path",
+/// "message"}}`.
+fn refused(status: StatusCode, refusal: Refusal) -> Response {
+    #[derive(Serialize)]
+    struct Answer {
+        refused: Refusal,
+    }
+    json(status, &Answer { refused: refusal })
+}
+
+/// `GET /pre-staged-records`: each record, by MAC address.
+async fn list_records(State(state): State<AppState>) -> Response {
+    match pre_staged::list(&state.pool).await {
+        Ok(list) => json(StatusCode::OK, &list),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `POST /pre-staged-records`: stores the record in the body. Answers 201
+/// with the record as stored, 422 when it breaks a rule, or 409 when a
+/// record for its MAC address exists. A body that is not marked
+/// `application/json` gets 415, for the reason that [`save_sequence`] gives.
+async fn create_record(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !is_json(&headers) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "a pre-staged record is sent with `Content-Type: application/json`",
+        )
+            .into_response();
+    }
+    let record = match pre_staged::parse(&body) {
+        Ok(record) => record,
+        Err(refusal) => return refused(StatusCode::UNPROCESSABLE_ENTITY, refusal),
+    };
+    match pre_staged::create(&state.pool, record).await {
+        Ok(Created::Stored(record)) => json(StatusCode::CREATED, &record),
+        Ok(Created::Refused(refusal)) => refused(StatusCode::UNPROCESSABLE_ENTITY, refusal),
+        Ok(Created::Exists(mac)) => refused(
+            StatusCode::CONFLICT,
+            Refusal {
+                path: "mac".to_owned(),
+                message: format!("the server already holds a record for {mac}"),
+            },
+        ),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `DELETE /pre-staged-records/{mac}`: deletes the record for the MAC
+/// address, written in any form that [`MacAddress`] reads. Answers 204, or
+/// 404 when the server holds no such record.
+async fn delete_record(State(state): State<AppState>, Path(mac): Path<String>) -> Response {
+    let Ok(mac) = mac.parse::<MacAddress>() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match pre_staged::delete(&state.pool, mac).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => internal(&error),
     }
 }
 
@@ -810,5 +879,199 @@ mod tests {
             let (status, _, _) = ui.get(&path, REMOTE_V4).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
         }
+    }
+
+    const RECORD: &str = r#"{"mac": "00-15-5d-01-02-03", "task_sequence": "W11",
+        "variables": [{"name": "ComputerName", "value": {"scalar": "PC-042"}}]}"#;
+
+    fn stored_record() -> Value {
+        json!({
+            "mac": "00:15:5D:01:02:03",
+            "task_sequence": "W11",
+            "variables": [{ "name": "ComputerName", "value": { "scalar": "PC-042" } }],
+        })
+    }
+
+    impl Api {
+        async fn with_sequence(label: &str) -> Self {
+            let api = Self::new(label, false).await;
+            let (status, _) = api.save(&sequence_json("W11", "Windows 11", 1)).await;
+            assert_eq!(status, StatusCode::CREATED);
+            api
+        }
+
+        async fn create_record(&self, record: &str) -> (StatusCode, Value) {
+            let (status, body) = self
+                .send(Method::POST, "/pre-staged-records", record, LOOPBACK_V4)
+                .await;
+            (status, serde_json::from_str(&body).unwrap())
+        }
+
+        async fn records(&self) -> Value {
+            let (status, body) = self.get("/pre-staged-records").await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_str(&body).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pre_staged_record_is_created_listed_and_deleted() {
+        let api = Api::with_sequence("http-pre-staged").await;
+        assert_eq!(api.records().await, json!([]));
+
+        let (status, answer) = api.create_record(RECORD).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(answer, stored_record());
+        let (status, _) = api
+            .create_record(r#"{"mac": "00:15:5D:01:02:04", "task_sequence": "W11"}"#)
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            api.records().await,
+            json!([
+                stored_record(),
+                { "mac": "00:15:5D:01:02:04", "task_sequence": "W11", "variables": [] },
+            ])
+        );
+
+        let (status, _) = api
+            .send(
+                Method::DELETE,
+                "/pre-staged-records/00-15-5d-01-02-04",
+                "",
+                LOOPBACK_V4,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(api.records().await, json!([stored_record()]));
+        for missing in ["00:15:5D:01:02:04", "not-a-mac", "00:00:00:00:00:00"] {
+            let (status, _) = api
+                .send(
+                    Method::DELETE,
+                    &format!("/pre-staged-records/{missing}"),
+                    "",
+                    LOOPBACK_V4,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+        }
+        assert_eq!(api.records().await, json!([stored_record()]));
+    }
+
+    #[tokio::test]
+    async fn a_second_record_for_one_mac_address_is_refused() {
+        let api = Api::with_sequence("http-pre-staged-twice").await;
+        api.create_record(RECORD).await;
+
+        let (status, answer) = api
+            .create_record(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#)
+            .await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(answer["refused"]["path"], "mac");
+        assert_eq!(api.records().await, json!([stored_record()]));
+    }
+
+    #[tokio::test]
+    async fn a_record_whose_sequence_is_not_stored_is_refused() {
+        let api = Api::with_sequence("http-pre-staged-no-sequence").await;
+
+        let (status, answer) = api
+            .create_record(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W10"}"#)
+            .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(answer["refused"]["path"], "task_sequence");
+        assert!(
+            answer["refused"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("W10"),
+            "{answer}"
+        );
+        assert_eq!(api.records().await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_record_whose_mac_address_is_a_placeholder_is_refused() {
+        let api = Api::with_sequence("http-pre-staged-placeholder").await;
+
+        for mac in ["00:00:00:00:00:00", "FF-FF-FF-FF-FF-FF", " "] {
+            let record = json!({ "mac": mac, "task_sequence": "W11" }).to_string();
+            let (status, answer) = api.create_record(&record).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{mac:?}");
+            assert_eq!(answer["refused"]["path"], "mac", "{mac:?}");
+            assert!(
+                answer["refused"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("placeholder"),
+                "{answer}"
+            );
+        }
+        assert_eq!(api.records().await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_record_that_does_not_parse_is_refused_with_its_path() {
+        let api = Api::with_sequence("http-pre-staged-unreadable").await;
+
+        for (record, path) in [
+            (r#"{"mac": "00155D010203", "task_sequence": "W11"}"#, "mac"),
+            (
+                r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "w11"}"#,
+                "task_sequence",
+            ),
+            (
+                r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11",
+                    "variables": [{"name": "_SMSTSInWinPE", "value": {"scalar": "x"}}]}"#,
+                "variables[0].name",
+            ),
+            (
+                r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11", "extra": 1}"#,
+                "extra",
+            ),
+        ] {
+            let (status, answer) = api.create_record(record).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{record}");
+            assert_eq!(answer["refused"]["path"], path, "{record}");
+        }
+        assert_eq!(api.records().await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_record_needs_a_json_content_type() {
+        let api = Api::with_sequence("http-pre-staged-content-type").await;
+
+        let (status, _) = api
+            .send_as(
+                Method::POST,
+                "/pre-staged-records",
+                RECORD,
+                LOOPBACK_V4,
+                "text/plain",
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(api.records().await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_pre_staged_routes_refuse_a_remote_client_by_default() {
+        let api = Api::with_sequence("http-pre-staged-loopback").await;
+        api.create_record(RECORD).await;
+
+        for from in [REMOTE_V4, REMOTE_V6] {
+            for (method, path, body) in [
+                (Method::GET, "/pre-staged-records", ""),
+                (Method::POST, "/pre-staged-records", RECORD),
+                (Method::DELETE, "/pre-staged-records/00:15:5D:01:02:03", ""),
+            ] {
+                let (status, _) = api.send(method.clone(), path, body, from).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} from {from}");
+            }
+        }
+        assert_eq!(api.records().await, json!([stored_record()]));
     }
 }

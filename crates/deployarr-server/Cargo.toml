@@ -25,6 +25,8 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Names the field of a pre-staged record that does not parse.
+serde_path_to_error = "0.1"
 # The content store keeps each file under its SHA-256.
 sha2 = "0.11"
 # The queries are checked at run time and the migrations are embedded, so
