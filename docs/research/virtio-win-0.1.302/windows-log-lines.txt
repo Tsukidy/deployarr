@@ -7,6 +7,9 @@ run-pe/ev/pe/setupapi.dev.log:83: cmd: drvload  E:\viostor\w11\amd64\viostor.inf
 run-pe/ev/pe/setupapi.dev.log:119: sig:                     Driver package catalog is valid.
 run-pe/ev/pe/setupapi.dev.log:121: sig:                Signer Score  = 0x0D000004 (Unclassified)
 run-pe/ev/pe/setupapi.dev.log:136: cpy:                          Published 'viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf' to 'oem0.inf'.
+run-pe/ev/pe/setupapi.dev.log:140: !    sto:                     Unable to set a catalog hint on driver file 'X:\windows\System32\DriverStore\FileRepository\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.sys'. Error = 0x00000001
+run-pe/ev/pe/setupapi.dev.log:141: !    sto:                     Unable to set a catalog hint on driver INF 'X:\windows\System32\DriverStore\FileRepository\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf'. Error = 0x00000001
+run-pe/ev/pe/setupapi.dev.log:143: !    dvi:                          Unable to flush all driver package files to disk. Time = 0 ms, Error = 0x00000005
 run-pe/ev/pe/setupapi.dev.log:213: dvi:                          Install Device: Starting device 'PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4&REV_00\3&11583659&0&10'. 02:57:29.292
 run-pe/ev/pe/setupapi.dev.log:214: dvi:                          Install Device: Starting device completed. 02:57:29.317
 run-pe/ev/pe/setupapi.dev.log:223: <<<  [Exit status: SUCCESS]
@@ -15,6 +18,11 @@ run-pe/ev/pe/setupapi.dev.log:228: cmd: drvload  E:\NetKVM\w11\amd64\netkvm.inf
 run-pe/ev/pe/setupapi.dev.log:266: sig:                     Driver package catalog is valid.
 run-pe/ev/pe/setupapi.dev.log:268: sig:                Signer Score  = 0x0D000004 (Unclassified)
 run-pe/ev/pe/setupapi.dev.log:283: cpy:                          Published 'netkvm.inf_amd64_27809b5556f0001c\netkvm.inf' to 'oem1.inf'.
+run-pe/ev/pe/setupapi.dev.log:288: !    sto:                     Unable to set a catalog hint on driver file 'X:\windows\System32\DriverStore\FileRepository\netkvm.inf_amd64_27809b5556f0001c\netkvm.sys'. Error = 0x00000001
+run-pe/ev/pe/setupapi.dev.log:289: !    sto:                     Unable to set a catalog hint on driver file 'X:\windows\System32\DriverStore\FileRepository\netkvm.inf_amd64_27809b5556f0001c\netkvmp.exe'. Error = 0x00000001
+run-pe/ev/pe/setupapi.dev.log:290: !    sto:                     Unable to set a catalog hint on driver INF 'X:\windows\System32\DriverStore\FileRepository\netkvm.inf_amd64_27809b5556f0001c\netkvm.inf'. Error = 0x00000001
+run-pe/ev/pe/setupapi.dev.log:292: !    dvi:                          Unable to flush all driver package files to disk. Time = 0 ms, Error = 0x00000005
+run-pe/ev/pe/setupapi.dev.log:329: dvi:                          Device Status: 0x01802400 [0x1c - 0xc0000490]
 run-pe/ev/pe/setupapi.dev.log:365: dvi:                          Device Status: 0x01802000
 run-pe/ev/pe/setupapi.dev.log:366: dvi:                          {Restarting Devices} 02:57:29.633
 run-pe/ev/pe/setupapi.dev.log:367: dvi:                               Start: PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18
@@ -29,6 +37,7 @@ run-server/disk/Windows/Panther/setupact.log:396: 2026-12-22 20:27:50, Info     
 run-server/disk/Windows/Panther/setupact.log:397: 2026-12-22 20:27:50, Info                  MOUPG  Driver: Succeeded in loading driver from path [E:\viostor\2k25\amd64\viostor.inf].
 run-server/disk/Windows/Panther/setupact.log:825: 2026-12-22 20:27:53, Info                         ConX::Compatibility::CBootCriticalDeviceList::Initialize: Detected boot-critical device (ClassGuid = {4d36e97b-e325-11ce-bfc1-08002be10318}, ServiceName = viostor): pci\ven_1af4&dev_1001&subsys_00021af4&rev_00
 run-server/disk/Windows/Panther/setupact.log:2028: 2026-12-22 20:28:00, Info                  MOUPG  MediaLayout: Initializing Target Layout Path: [G:\$Windows.~BT]
+run-server/disk/Windows/Panther/setupact.log:6195: 2026-12-22 20:30:55, Warning               DISM   DISM Driver Manager: PID=1776 TID=1060 Failed to find the INF package in the driver store (hr = 0x80070490); falling back to INF file name - CDriverPackage::InitPublishedInfName
 run-server/disk/Windows/Panther/setupact.log:6196: 2026-12-22 20:30:55, Info                  DISM   DISM Driver Manager: PID=1776 TID=1060 Driver G:\$Windows.~BT\Drivers\Unattend\INF\oem0.inf is boot-critical. - CDriverPackage::FillInPackageDetails
 run-server/disk/Windows/Panther/setupact.log:6197: 2026-12-22 20:30:55, Info                  DISM   DISM Driver Manager: PID=1776 TID=1060 Signature status of driver G:\$Windows.~BT\Drivers\Unattend\INF\oem0.inf is: SIGNED - CDriverPackage::InitSignatureStatus
 run-server/disk/Windows/Panther/setupact.log:6356: 2026-12-22 20:30:55, Info                  SP         Copying driver package g:\$windows.~bt\drivers\unattend\inf\oem0.inf to G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\inf
@@ -36,11 +45,15 @@ run-server/disk/Windows/Panther/setupact.log:6357: 2026-12-22 20:30:55, Error   
 run-server/disk/Windows/Panther/setupact.log:6358: 2026-12-22 20:30:55, Info                  SP         Ignoring error due to operation configuration.
 run-server/disk/Windows/Panther/setupact.log:6359: 2026-12-22 20:30:55, Info                  SP         Copying driver package g:\$windows.~bt\drivers\unattend\system32\driverstore\filerepository\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf to G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\viostor.inf_amd64_2fc8a27a8c1b757c
 run-server/disk/Windows/Panther/setupact.log:6429: 2026-12-22 20:30:56, Info                  SP         Injecting driver package into the new OS: G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf
+run-server/disk/Windows/Panther/setupact.log:6440: 2026-12-22 20:30:56, Warning               DISM   DISM Driver Manager: PID=1504 TID=1824 Failed to find the INF package in the driver store (hr = 0x80070490); falling back to INF file name - CDriverPackage::InitPublishedInfName
 run-server/disk/Windows/Panther/setupact.log:6446: 2026-12-22 20:30:56, Info                  DISM   DISM Driver Manager: PID=1504 TID=1760 Successfully proccessed driver package 'G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf'. - CDriverPackage::InstallEx2
 run-server/disk/Windows/Panther/setupact.log:6447: 2026-12-22 20:30:56, Info                  SP         DRVINST: Successfully injected driver package in the new OS: G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf.
 
 run-server/disk/Windows/Panther/setuperr.log:24: 2026-12-22 20:30:55, Error                 SP         CApplyDrivers::CopyToDriverStore: Failed to copy driver package g:\$windows.~bt\drivers\unattend\inf\oem0.inf to destination G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\inf. Error: 0x80070002
 
+run-server/disk/Windows/INF/setupapi.offline.log:10: [Boot Session: 2026/12/22 20:27:38.500]
+run-server/disk/Windows/INF/setupapi.offline.log:13: >>>  Section start 2026/12/22 20:30:55.568
+run-server/disk/Windows/INF/setupapi.offline.log:15: cmd: "X:\Sources\SetupHost.exe" /Install /Boot
 run-server/disk/Windows/INF/setupapi.offline.log:50: !!!  cpy:      Failed to copy file 'g:\$windows.~bt\drivers\unattend\inf\viostor.sys' to 'G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\inf\viostor.sys'. Error = 0x00000002
 run-server/disk/Windows/INF/setupapi.offline.log:57: !!!  sto: Failed to copy driver package to 'G:\$WINDOWS.~BT\NewOS\Windows\System32\DriverStore\Temp\{92086B2D-3689-4875-BEED-70F6A752B47B}\inf'. Error = 0x00000002
 run-server/disk/Windows/INF/setupapi.offline.log:59: <<<  [Exit status: FAILURE(0x00000002)]
@@ -49,9 +62,20 @@ run-server/disk/Windows/INF/setupapi.offline.log:144: sig: Signer Name   = Micro
 run-server/disk/Windows/INF/setupapi.offline.log:158: cpy:      Published 'viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf' to 'oem0.inf'.
 run-server/disk/Windows/INF/setupapi.offline.log:164: <<<  [Exit status: SUCCESS]
 
+run-server/disk/Windows/INF/setupapi.setup.log:10: [Boot Session: 2026/12/22 20:36:17.500]
+run-server/disk/Windows/INF/setupapi.setup.log:12: >>>  [Sysprep Specialize - {4c414200-0000-4000-8000-000000020011}]
+run-server/disk/Windows/INF/setupapi.setup.log:34: set: oem0.inf/viostor.inf -> Signed by 'Microsoft Windows Hardware Compatibility Publisher' (SignerScore = 0x0D000005).
+run-server/disk/Windows/INF/setupapi.setup.log:84: !    set: PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18 -> Configured [null] and unstarted with problem CM_PROB_FAILED_INSTALL (28) [0xC0000490] (ConfigFlags = 0x00000040).
+
+run-server/disk/Windows/INF/setupapi.dev.log:10: [Boot Session: 2026/12/22 20:42:05.500]
 run-server/disk/Windows/INF/setupapi.dev.log:55: >>>  [Driver Install (DrvSetupInstallDriver) - E:\NetKVM\2k25\amd64\netkvm.inf]
 run-server/disk/Windows/INF/setupapi.dev.log:92: sig:                Driver package catalog is valid.
 run-server/disk/Windows/INF/setupapi.dev.log:100: sig:           Signer Score  = 0x0D000005 (WHQL)
 run-server/disk/Windows/INF/setupapi.dev.log:101: sig:           Signer Name   = Microsoft Windows Hardware Compatibility Publisher
 run-server/disk/Windows/INF/setupapi.dev.log:116: cpy:                     Published 'netkvm.inf_amd64_27809b5556f0001c\netkvm.inf' to 'oem1.inf'.
+run-server/disk/Windows/INF/setupapi.dev.log:122: !    dvi:                     Unable to flush all driver package files to disk. Time = 0 ms, Error = 0x00000005
+run-server/disk/Windows/INF/setupapi.dev.log:196: dvi:                     {Restarting Devices} 20:43:27.325
+run-server/disk/Windows/INF/setupapi.dev.log:198: !    dvi:                          Device 'PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18' pending start: Device has problem: 0x38 (CM_PROB_NEED_CLASS_CONFIG), problem status: 0x00000000.
+run-server/disk/Windows/INF/setupapi.dev.log:203: dvi:           Device post-install completed. 20:43:27.631
+run-server/disk/Windows/INF/setupapi.dev.log:204: dvi:           Device Status: 0x0180200a
 run-server/disk/Windows/INF/setupapi.dev.log:210: <<<  [Exit status: SUCCESS]
