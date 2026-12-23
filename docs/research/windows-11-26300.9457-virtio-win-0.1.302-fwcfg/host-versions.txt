@@ -1,0 +1,10 @@
+7zip	26.00+dfsg-1
+cryptsetup-bin	2:2.8.4-1ubuntu4
+dosfstools	4.2-1.2build1
+ovmf	2025.11-3ubuntu7.3
+qemu-system-x86	1:10.2.1+ds-1ubuntu3.3
+swtpm	0.10.1+ds-1ubuntu3
+xorriso	1:1.5.6-1.1ubuntu4
+33c413a04e9edf512c504e9b0accbcec4d009d406bca761cc0b8eacc93da60b6  /usr/share/OVMF/OVMF_CODE_4M.ms.fd
+d2e3a79d28c1c93286048a3e876570882dab4538d6a842ab2e0e53265cbcc983  /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+7.0.0-48-generic

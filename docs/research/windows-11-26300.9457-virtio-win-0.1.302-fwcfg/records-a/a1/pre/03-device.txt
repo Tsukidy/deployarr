@@ -1,0 +1,14 @@
+Microsoft PnP Utility
+
+Instance ID:                ACPI\QEMU0002\3&11583659&0
+Device Description:         Unknown
+Class Name:                 Unknown
+Class GUID:                 Unknown
+Manufacturer Name:          Unknown
+Status:                     Problem
+Problem Code:               28 (0x1C) [CM_PROB_FAILED_INSTALL]
+Problem Status:             0xC0000490
+Hardware IDs:               ACPI\VEN_QEMU&DEV_0002
+                            ACPI\QEMU0002
+                            *QEMU0002
+

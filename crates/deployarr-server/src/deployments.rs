@@ -9,8 +9,8 @@
 //! sequence's defaults, plans the program with no expansions, and freezes
 //! the content manifest. A default, the plan, or the manifest that fails
 //! stores the deployment as Failed. When the PC's latest deployment failed
-//! the same way from the same inputs, the server stores nothing and answers
-//! that deployment.
+//! the same way from the same inputs before the server planned it, the
+//! server stores nothing and answers that deployment.
 //!
 //! A PC has at most one running deployment. A registration looks for a
 //! running deployment whose PC reported the matched record's MAC address,
@@ -69,7 +69,8 @@ pub enum Outcome {
     Failed(FailedDeployment),
     /// The plan failed as the latest deployment of the record's MAC address
     /// did, from the same task sequence, version, and variables, with the
-    /// same error. It stored nothing, and holds that deployment.
+    /// same error. That deployment also failed before the server planned
+    /// it, so it never ran. It stored nothing, and holds that deployment.
     FailedAgain(FailedDeployment),
     /// No pre-staged record matches a usable MAC address, and it created no
     /// deployment.
@@ -212,8 +213,15 @@ async fn plan_deployment(
 }
 
 /// The latest deployment of the record's MAC address, when it failed with
-/// `error` and has the task sequence, version, and variables that `planned`
-/// has. `None` otherwise, such as when the latest deployment succeeded.
+/// `error` before the server planned it and has the task sequence, version,
+/// and variables that `planned` has. `None` otherwise, such as when the
+/// latest deployment succeeded.
+///
+/// A deployment that failed while it ran is never the answer, even when the
+/// agent's reason is the same text. Such a row has a program, because the
+/// server stores one with every plan that succeeds, and an agent reports
+/// only on a running deployment. A row that failed before the server
+/// planned it has none.
 ///
 /// The server plans every registration again before it looks, because the
 /// content library is an input that the stored deployment does not record.
@@ -226,19 +234,20 @@ async fn failed_again(
     planned: &Planned,
     error: &str,
 ) -> anyhow::Result<Option<FailedDeployment>> {
-    type Latest = (String, String, String, i64, Option<String>, String);
+    type Latest = (String, String, bool, String, i64, Option<String>, String);
     let latest: Option<Latest> = sqlx::query_as(
-        "SELECT id, state, sequence_id, sequence_version, error, variables FROM deployments \
-         WHERE mac = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        "SELECT id, state, program IS NULL, sequence_id, sequence_version, error, variables \
+         FROM deployments WHERE mac = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )
     .bind(record.mac.to_string())
     .fetch_optional(pool)
     .await
     .context("read the latest deployment of a MAC address")?;
-    let Some((id, state, sequence_id, version, stored_error, variables)) = latest else {
+    let Some((id, state, unplanned, sequence_id, version, stored_error, variables)) = latest else {
         return Ok(None);
     };
     let same = state == "failed"
+        && unplanned
         && sequence_id == record.task_sequence.as_str()
         && version == i64::from(planned.sequence_version)
         && stored_error.as_deref() == Some(error);
@@ -674,6 +683,60 @@ mod tests {
             "{again:?}"
         );
         assert!(authorize(&pool, id, &registered.credential).await.unwrap());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_plan_failure_never_answers_a_deployment_that_failed_while_running() {
+        let dir = TestDir::create("deployments-run-failure");
+        let pool = db::open(dir.path()).await.unwrap();
+        let store = content::Store::open(dir.path()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let sequence = AuthoredSequence::from_json(&script_sequence_json("W11", "[]")).unwrap();
+        sequences::save(&pool, sequence, now).await.unwrap();
+        let name: deployarr_core::action::ContentRef = "scripts/append.ps1".parse().unwrap();
+        content::upload(&pool, &store, &name, Body::from("1"), now)
+            .await
+            .unwrap();
+        let record =
+            pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
+        pre_staged::create(&pool, record).await.unwrap();
+        let facts = [mac("00:15:5D:01:02:03")];
+        let inputs = CheckInputs::default();
+        let Outcome::Created(ran) = register(&pool, &inputs, &facts, now).await.unwrap() else {
+            panic!("no deployment");
+        };
+        // The agent reports a failure whose reason is the text of the plan
+        // error that comes next.
+        let error = ManifestError::Unknown(name.clone()).to_string();
+        let reason = deployarr_core::agent_api::DeploymentResult::Failed {
+            reason: error.clone(),
+        };
+        crate::reports::end(&pool, ran.deployment_id.0, &reason)
+            .await
+            .unwrap();
+        // The server offers no content delete yet, so the test removes the
+        // file from the library itself, and the next plan fails.
+        sqlx::query("DELETE FROM content_library WHERE name = ?")
+            .bind(name.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let planned = register(&pool, &inputs, &facts, now).await.unwrap();
+
+        let Outcome::Failed(failed) = planned else {
+            panic!("{planned:?}");
+        };
+        assert_ne!(failed.deployment_id, ran.deployment_id);
+        assert_eq!(failed.error, error);
+        // A repeated plan failure still answers the deployment that failed
+        // to plan.
+        let again = register(&pool, &inputs, &facts, now).await.unwrap();
+        assert!(
+            matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
+            "{again:?}"
+        );
         pool.close().await;
     }
 }

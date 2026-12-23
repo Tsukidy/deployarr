@@ -1,0 +1,15 @@
+UTC 2026-12-23T17:05:40Z
+xorriso 1.5.6 : RockRidge filesystem manipulator, libburnia project.
+-rw-rw-r-- 1 user user 385024 Dec 23 17:05 /home/user/deployarr-lab/runs/807/media/d807-tools.iso
+586a09d83970a3f65cdeddc3842f4b179bdf00e486fe011c7caca18d4149c850  d807-tools.iso
+4571134973db1355eeda1f9da5bbc313156df7e0c1f2888d98fdae78aebfd71c  src/dev.ps1
+0fbc56dce2be270add601969b35904b043c4fa7b2025fd3e7ee5b2042d4b2a38  src/rec.cmd
+023db6cf10782b3aaadcf6d8e54c3d9dd646d7d183dce86c2272f7f819f75697  cd/d807/dev.ps1
+93cb7c61498d9b289af5d85abe07bee6394b3d73dcb38a1240c87c3da9f57326  cd/d807/rec.cmd
+Path = /home/user/deployarr-lab/runs/807/media/d807-tools.iso
+------------------- ----- ------------ ------------  ------------------------
+2026-12-23 17:05:40 D....                            d807
+2026-12-23 17:05:40 .....         2346         2346  d807/dev.ps1
+2026-12-23 17:05:40 .....         4309         4309  d807/rec.cmd
+------------------- ----- ------------ ------------  ------------------------
+2026-12-23 17:05:40               6655         6655  2 files, 1 folders

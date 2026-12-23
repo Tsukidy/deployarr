@@ -1,0 +1,41 @@
+time Wed 12/23/2026 17:56:11.74
+BitLocker Drive Encryption: Configuration Tool version 10.0.26100
+Copyright (C) 2013 Microsoft Corporation. All rights reserved.
+
+Volume D: [D807XFER]
+[Data Volume]
+
+    Size:                 0.25 GB
+    BitLocker Version:    2.0
+    Conversion Status:    Encryption in Progress
+    Percentage Encrypted: 96.1%
+    Encryption Method:    XTS-AES 128
+    Protection Status:    Protection Off
+    Lock Status:          Unlocked
+    Identification Field: Unknown
+    Automatic Unlock:     Disabled
+    Key Protectors:       None Found
+
+BitLocker Drive Encryption: Configuration Tool version 10.0.26100
+Copyright (C) 2013 Microsoft Corporation. All rights reserved.
+
+Decryption is now in progress.
+fully decrypted after 1 checks
+BitLocker Drive Encryption: Configuration Tool version 10.0.26100
+Copyright (C) 2013 Microsoft Corporation. All rights reserved.
+
+Volume D: [D807XFER]
+[Data Volume]
+
+    Size:                 0.25 GB
+    BitLocker Version:    None
+    Conversion Status:    Fully Decrypted
+    Percentage Encrypted: 0.0%
+    Encryption Method:    None
+    Protection Status:    Protection Off
+    Lock Status:          Unlocked
+    Identification Field: None
+    Automatic Unlock:     Disabled
+    Key Protectors:       None Found
+
+time Wed 12/23/2026 17:56:18.02
