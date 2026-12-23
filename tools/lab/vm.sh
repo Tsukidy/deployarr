@@ -12,6 +12,8 @@
 # in docs/lab-setup.md.
 # LAB_NO_TPM=1 starts a UEFI VM with no TPM: no swtpm and no TPM device. Its
 # TPM state stays as it is for the next start. The bios VM has no TPM anyway.
+# Unset or empty, a UEFI VM gets its TPM. Any other value, 0 included, stops
+# the script with exit code 2 before it creates or starts anything.
 # LAB_DISK_FIRST=1 puts the VM's disk ahead of its network device in the
 # boot order, so a VM whose disk holds Windows starts it with no network boot
 # attempt first. Unset or empty, the network device comes first. Any other
@@ -40,6 +42,7 @@ dir=$VM_HOME/$name
 mem=${LAB_MEM_MIB:-$VM_MEM_MIB}
 cores=${LAB_CORES:-$VM_CORES}
 lab_size_check "$mem" "$cores" || exit 2
+lab_no_tpm_check "${LAB_NO_TPM:-}" || exit 2
 boot_order=$(lab_boot_order "${LAB_DISK_FIRST:-}") || exit 2
 read -r disk_boot net_boot <<<"$boot_order"
 # The lock holds from the count of the lab VMs until QEMU runs.

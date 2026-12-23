@@ -120,6 +120,19 @@ lab_size_check() {
     return $ok
 }
 
+# lab_no_tpm_check <LAB_NO_TPM>
+# Returns 0 when the value is empty or 1. Any other value, 0 included, prints a
+# line that names the variable and returns 1.
+lab_no_tpm_check() {
+    case $1 in
+        '' | 1) ;;
+        *)
+            echo "LAB_NO_TPM must be 1 or empty, not '$1'." >&2
+            return 1
+            ;;
+    esac
+}
+
 # lab_boot_order <LAB_DISK_FIRST>
 # Prints the bootindex of the VM's disk and of its network device. Empty gives
 # "2 1", the network device first, and 1 gives "1 2", the disk first. Both
