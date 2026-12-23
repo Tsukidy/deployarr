@@ -531,6 +531,8 @@ LAB_NET=1 tools/lab/experiment.sh run ~/deployarr-lab/runs/<ticket>/experiment.c
 
 On a lab network other than the default, the prototype runs in the lab network's namespace on `pxe0`, and the capture stays on the bridge in the host's network stack. The config file names no lab network, so one config serves every lab network.
 
+`run` unsets `LAB_NO_TPM`, `LAB_DISK_BYTES`, `LAB_DISK_FIRST`, `LAB_MEM_MIB`, and `LAB_CORES` before it checks the config, so it ignores them in the caller's shell. Each run's VM starts as `vm.sh` starts it with none of them set. It runs at the default size, the 4096 MiB and 2 cores of `VM_MEM_MIB` and `VM_CORES` in `lab.conf`. The idle check counts room for a VM of that size, so its count matches the VM that the run starts. The run's `qemu-cmdline.txt` shows the size, and its `vm.out` holds no `LAB_MEM_MIB=` or `LAB_CORES=` line.
+
 Before it starts anything, `run` checks the config again. It checks the root's links and store, that the checkout has no local change in `tools/lab/` or `tools/pxe-prototype/` and matches `lab_pin`, and that the run's folder does not exist. Then it takes two locks and runs the idle check of its lab network. The first lock is `<run_folder>/.run.lock`, which `run`, `derive`, and `copy` each take, so only one of them runs at a time in a run folder. The second is one per lab network, `~/deployarr-lab/runs/.lab-run.lock` for the default lab network and `~/deployarr-lab/runs/.lab<n>-run.lock` for lab network `<n>`. So a run on one lab network neither waits for a run on another nor refuses because of it. The harness never takes `/run/lock/deployarr-lab.lock`, which `vm.sh` holds only while it counts the lab VMs and starts one.
 
 `tools/lab/experiment.sh idle` prints the idle check on its own, for the lab network that `LAB_NET` picks. It prints `IDLE` when all of these hold, and otherwise one `BUSY:` line for each that fails:
@@ -583,7 +585,7 @@ The run's folder holds these files. The harness writes the full capture there as
 LAB_MEM_MIB=2048 LAB_CORES=1 tools/lab/vm.sh uefi2
 ```
 
-Each variable works alone, and for every VM and lab network. Unset or empty, it leaves the default. `LAB_MEM_MIB` takes a whole number from 512 to 65536, and `LAB_CORES` one from 1 to 16, with no leading zero and no unit. Any other value stops the script with exit code 2 before it creates anything, with one line for each bad value:
+Each variable works alone, and for every VM and lab network, except in a [harness run](#run-an-experiment-with-the-harness), which unsets both and starts its VM at the default size. Unset or empty, it leaves the default. `LAB_MEM_MIB` takes a whole number from 512 to 65536, and `LAB_CORES` one from 1 to 16, with no leading zero and no unit. Any other value stops the script with exit code 2 before it creates anything, with one line for each bad value:
 
 ```text
 LAB_MEM_MIB must be a whole number of MiB from 512 to 65536, not '4G'.
