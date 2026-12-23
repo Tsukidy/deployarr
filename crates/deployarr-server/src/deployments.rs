@@ -26,13 +26,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
 use deployarr_core::deployment::DeploymentId;
-use deployarr_core::image::Images;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Program;
+use deployarr_core::save::CheckInputs;
 use deployarr_core::sequence::AuthoredSequence;
 use deployarr_core::store::Vars;
 use serde_json::json;
@@ -75,9 +74,11 @@ pub enum Outcome {
     Ambiguous(Vec<MacAddress>),
 }
 
-/// Registers the PC whose identity facts are `facts`.
+/// Registers the PC whose identity facts are `facts`. Planning reads its
+/// images and readiness defaults from `inputs`, the save check's inputs.
 pub async fn register(
     pool: &SqlitePool,
+    inputs: &CheckInputs,
     facts: &[IdentityFact],
     now: OffsetDateTime,
 ) -> anyhow::Result<Outcome> {
@@ -112,7 +113,7 @@ pub async fn register(
         if let Some(running) = resume(pool, record.mac).await? {
             return Ok(running);
         }
-        let planned = plan_deployment(pool, &record).await?;
+        let planned = plan_deployment(pool, inputs, &record).await?;
         if let Err(error) = &planned.result
             && let Some(failed) = failed_again(pool, &record, &planned, error).await?
         {
@@ -139,7 +140,11 @@ struct Planned {
 /// freezes its manifest. An error that the deployment's inputs cause goes in
 /// `result`. An error that the server causes, such as a database error,
 /// fails the call.
-async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<Planned> {
+async fn plan_deployment(
+    pool: &SqlitePool,
+    inputs: &CheckInputs,
+    record: &Record,
+) -> anyhow::Result<Planned> {
     let (sequence_version, document) = sequences::latest(pool, &record.task_sequence)
         .await?
         .with_context(|| {
@@ -164,13 +169,13 @@ async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<P
             result: Err(error.to_string()),
         });
     }
-    // The server stores no images, add-ons, or readiness settings yet, so it
-    // plans as the save check does.
+    // Planning takes the save check's images and readiness defaults. Its
+    // expansions belong to each deployment.
     let program = match plan(
         &sequence,
         &Expansions::new(),
-        &Images::new(),
-        &ReadinessDefaults::default(),
+        &inputs.images,
+        &inputs.readiness,
     ) {
         Ok(program) => program,
         Err(errors) => {
@@ -233,8 +238,9 @@ async fn failed_again(
         return Ok(None);
     }
     Ok(Some(FailedDeployment {
-        deployment_id: Uuid::try_parse(&id)
-            .with_context(|| format!("the stored deployment ID {id:?}"))?,
+        deployment_id: DeploymentId(
+            Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?,
+        ),
         error: error.to_owned(),
     }))
 }
@@ -532,8 +538,15 @@ mod tests {
         let mut registrations = tokio::task::JoinSet::new();
         for _ in 0..8 {
             let pool = pool.clone();
-            registrations
-                .spawn(async move { register(&pool, &[mac("00:15:5d:01:02:03")], now).await });
+            registrations.spawn(async move {
+                register(
+                    &pool,
+                    &CheckInputs::default(),
+                    &[mac("00:15:5d:01:02:03")],
+                    now,
+                )
+                .await
+            });
         }
         let mut ids = BTreeSet::new();
         let mut created = 0;
@@ -575,10 +588,14 @@ mod tests {
             pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
         pre_staged::create(&pool, record).await.unwrap();
 
-        let Outcome::Created(registered) = register(&pool, &[mac("00:15:5D:01:02:03")], now)
-            .await
-            .unwrap()
-        else {
+        let Outcome::Created(registered) = register(
+            &pool,
+            &CheckInputs::default(),
+            &[mac("00:15:5D:01:02:03")],
+            now,
+        )
+        .await
+        .unwrap() else {
             panic!("no deployment");
         };
 
@@ -593,9 +610,14 @@ mod tests {
         );
         // The agent has made a call, so a repeated registration gets no new
         // credential, and the agent's credential keeps working.
-        let again = register(&pool, &[mac("00:15:5D:01:02:03")], now)
-            .await
-            .unwrap();
+        let again = register(
+            &pool,
+            &CheckInputs::default(),
+            &[mac("00:15:5D:01:02:03")],
+            now,
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(again, Outcome::Running(running) if running.0 == id),
             "{again:?}"

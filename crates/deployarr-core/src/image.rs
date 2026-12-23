@@ -5,13 +5,18 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::action::{Action, BuiltinAction, OsImageRef};
 use crate::sequence::{AuthoredSequence, Group, Node};
 
 /// An edition's installation type, from the `INSTALLATIONTYPE` element of the
 /// image's XML. Only the types of the installed set have a value. The server
 /// refuses an edition with any other type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// It is written in snake case: `client`, `server`, or `server_core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstallationType {
     /// `Client`.
     Client,
@@ -97,7 +102,10 @@ impl fmt::Display for ImageKind {
 }
 
 /// What the server stores with an exported image that the rules read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// It is written as `{"installation_type": "client", "build": 26100}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageFacts {
     pub installation_type: InstallationType,
     /// The build in the image's XML, such as 26100.
