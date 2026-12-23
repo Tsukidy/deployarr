@@ -282,7 +282,7 @@ The drivers come from the virtio-win project. Its [README](https://github.com/vi
 	7z x -y -o"$HOME/deployarr-lab/drivers" ~/Downloads/virtio-win-0.1.302.iso 'viostor/w10/amd64/*' 'viostor/w11/amd64/*' 'viostor/2k25/amd64/*' 'NetKVM/w11/amd64/*' 'NetKVM/2k25/amd64/*'
 	```
 
-4. List the certificates in each virtio-win package's catalog. For each catalog, the first `subject=` line ends in `CN = Microsoft Windows Hardware Compatibility Publisher`, and the second in `CN = Microsoft Windows Third Party Component CA 2014`. The command does not verify the signature. The SHA-256 in item 2 checks the files:
+4. List the certificates in each virtio-win package's catalog. For each catalog, the first `subject=` line ends in `CN=Microsoft Windows Hardware Compatibility Publisher`, and the second in `CN=Microsoft Windows Third Party Component CA 2014`, as OpenSSL 3.5.5 on the lab host prints them. OpenSSL 3.0.13 puts a space on each side of each `=`, as in `CN = Microsoft Windows Hardware Compatibility Publisher`. The command does not verify the signature. The SHA-256 in item 2 checks the files:
 
 	```bash
 	for cat in ~/deployarr-lab/drivers/{viostor,NetKVM}/*/amd64/*.cat; do echo "$cat"; openssl pkcs7 -inform DER -in "$cat" -print_certs -noout | grep subject=; done
