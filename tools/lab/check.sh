@@ -25,6 +25,10 @@
 # through sudo env, set another size for every VM. The check stops on a value
 # outside 512 to 65536 MiB or 1 to 16 cores, before it starts anything.
 # It needs $LAB_DIR/OVMF_VARS_4M.win23.fd only when it boots uefi2023.
+# It writes its evidence folder and zip to $LAB_DIR/checks, or to the folder
+# that LAB_CHECK_OUT names, given through sudo env as an absolute path. It
+# creates that folder when it is missing, and stops on a relative path
+# before it starts anything.
 # LAB_NET=<n> checks lab network <n>, whose PXE prototype runs in that
 # network's namespace. The check refuses to start when the host has no room
 # for its VMs, or while another lab network holds the host for a timing run.
@@ -69,6 +73,8 @@ fi
 mem=${LAB_MEM_MIB:-$WINPE_MEM_MIB}
 cores=${LAB_CORES:-$WINPE_CORES}
 lab_size_check "$mem" "$cores" || exit 2
+# The folder for the evidence folder and its zip.
+out_dir=$(lab_check_out) || exit 2
 
 # This lab network's VMs, and no other network's. Every UEFI VM's swtpm
 # socket path holds its QEMU name, so the pattern starts at QEMU's own name.
@@ -109,7 +115,10 @@ lab_host_room "starting the check of lab network $LAB_NUM" $((${#checked[@]} * m
 exec 9<&-
 
 seconds=${LAB_CHECK_SECONDS:-60}
-out=$LAB_DIR/checks/lab$LAB_SUFFIX-check-$(date -u +%Y%m%dT%H%M%SZ)
+out=$out_dir/lab$LAB_SUFFIX-check-$(date -u +%Y%m%dT%H%M%SZ)
+# The folders that mkdir -p makes for the evidence, so that the cleanup gives
+# the user those and nothing else that was there before.
+mapfile -t out_new < <(lab_missing_dirs "$out_dir")
 root=$(mktemp -d)
 pids=()
 vm_pids=()
@@ -133,10 +142,16 @@ cleanup() {
         pkill -KILL -f "$own_vms" 2>/dev/null || true
     fi
     rm -rf "$root"
-    # The evidence belongs to the user who ran sudo, also after a failed run.
-    # The chown in Ubuntu 26.04, from uutils, leaves the group unchanged for
-    # "user:", so the group is named.
-    chown -R "$user:$(id -gn "$user")" "$LAB_DIR/checks" 2>/dev/null || true
+    # The evidence belongs to the user who ran sudo, also after a failed run:
+    # the evidence folder, its zip, and each folder the check made for them.
+    # Nothing else changes owner. The chown in Ubuntu 26.04, from uutils,
+    # leaves the group unchanged for "user:", so the group is named.
+    local owner f
+    owner="$user:$(id -gn "$user")"
+    chown -R "$owner" "$out" 2>/dev/null || true
+    for f in "$out.zip" "${out_new[@]}"; do
+        [[ ! -e $f ]] || chown "$owner" "$f" 2>/dev/null || true
+    done
 }
 trap cleanup EXIT
 mkdir -p "$out"
