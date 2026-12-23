@@ -43,6 +43,9 @@ HOME=$(getent passwd "$user" | cut -d: -f6)
 source "$here/lab.conf"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
+# The check boots each VM from the network, so a caller's LAB_DISK_FIRST never
+# reaches vm.sh.
+unset LAB_DISK_FIRST
 
 die() {
     echo "$*" >&2
