@@ -10,7 +10,9 @@ deployarr-core = { path = "../deployarr-core" }
 # The state file and the journal are JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# `DeploymentId` is a UUID, as a node ID is. The state file holds it.
-uuid = { version = "1", default-features = false, features = ["serde"] }
 # `fake::FakeProbe` implements `Probe::modified`, which returns a `time` value.
 time = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+# The tests build `DeploymentId` and node ID values.
+uuid = { version = "1", default-features = false }

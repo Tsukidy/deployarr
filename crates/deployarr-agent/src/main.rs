@@ -10,8 +10,8 @@
 //!   the service does. At the end of the run, it deletes or changes the
 //!   service as the service does.
 //! - `deployarr-agent remove` deletes the `DeployarrAgent` service and the
-//!   state folder, either of which may be gone already. It refuses while the
-//!   service is running.
+//!   Deployarr folder, either of which may be gone already. It refuses while
+//!   the service is running.
 //! - `deployarr-agent var get <name>` and `var set [--secret] <name>
 //!   <value>` read and set a task sequence variable. A step's process runs
 //!   them. `var set [--secret] <name> -` reads the value from standard
@@ -81,8 +81,8 @@ mod windows_main {
             .map_err(|error| format!("cannot find the agent's own file: {error}"))?;
         let id = deployment::create(&sequence, &paths).map_err(|error| error.to_string())?;
         if let Err(error) = service::install(&exe, content.dir()) {
-            // Without the service, the state folder would only stop the next
-            // install.
+            // Without the service, the Deployarr folder would only stop the
+            // next install.
             let _ = deployment::remove(&paths);
             return Err(format!(
                 "cannot install the {} service: {error}",
@@ -110,7 +110,7 @@ mod windows_main {
         .map_err(|error| error.to_string())?
         {
             Ended::Finished(id) => println!(
-                "Deployment {} finished. The {} service, if it was installed, and the state folder are deleted.",
+                "Deployment {} finished. The {} service, if it was installed, and the Deployarr folder are deleted.",
                 id.0,
                 service::NAME
             ),
@@ -122,9 +122,9 @@ mod windows_main {
         Ok(())
     }
 
-    /// Deletes the service and then the state folder. With the service gone
-    /// first, a crash between the two leaves only the state folder, which
-    /// the next `remove` deletes.
+    /// Deletes the service and then the Deployarr folder. With the service
+    /// gone first, a crash between the two leaves only the folder, which the
+    /// next `remove` deletes.
     fn remove() -> Result<(), String> {
         let paths = Paths::system().map_err(|error| error.to_string())?;
         let running = service::is_running()
@@ -141,13 +141,13 @@ mod windows_main {
             format!(
                 "the {} service is gone, but the agent cannot delete {}: {error}",
                 service::NAME,
-                paths.state.display()
+                paths.root.display()
             )
         })?;
         println!(
             "Removed the {} service and {}, where they were present.",
             service::NAME,
-            paths.state.display()
+            paths.root.display()
         );
         Ok(())
     }

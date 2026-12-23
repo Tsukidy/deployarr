@@ -158,7 +158,7 @@ The check takes about a minute. It starts a packet capture and the [PXE prototyp
 
 The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `vms.tsv` with the name, MAC address, SMBIOS UUID, and option 93 value of each VM that the check boots, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component and of each step 1 package, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
 
-To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all four. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, `bios`, or `uefi2`, or a name given twice, prints the usage and stops.
+To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all four. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, `bios`, or `uefi2`, or a name given twice, prints the usage and stops. The check needs `OVMF_VARS_4M.win23.fd` from [step 3](#3-create-the-secure-boot-keys-for-the-2023-vm) in `LAB_DIR`, `~/deployarr-lab` by default, only when it boots `uefi2023`. Without the file, such a check stops with `Missing <LAB_DIR>/OVMF_VARS_4M.win23.fd. docs/lab-setup.md says how to create it.` before it starts anything, and writes no folder. When the file exists, `versions.txt` holds its SHA-256, also when the check does not boot `uefi2023`.
 
 To check the VMs at another size, give `LAB_MEM_MIB` and `LAB_CORES` after `sudo env`:
 
@@ -305,9 +305,9 @@ A later version can have a different hash. Then the table does not apply. Report
 | `NetKVM/2k25/amd64` | Net | virtio-net | Windows Server 2025 on the UEFI VMs |
 | `fwcfg/w11/amd64` | System | QEMU's `fw_cfg` device, `ACPI\QEMU0002` | Windows 11 |
 
-The For column follows the folder names. That WinPE 10.0.26100 takes the `w11` packages is inferred from its build. Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the certificates were read from the files above on 2026-12-10, and those of `fwcfg/w11/amd64` on 2026-12-23. The `fwcfg/w11/amd64` row names only Windows 11, because the lab run of #807 tested it only there. Its class is System, which is outside the default WinPE driver set of [Injection and verification](architecture/drivers.md#injection-and-verification), item 1.
+The For column follows the folder names. For WinPE, the column is measured for WinPE 10.0.26100, where `drvload` loaded the `viostor` and `NetKVM` `w11` packages ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#result)). Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the certificates were read from the files above on 2026-12-10, and those of `fwcfg/w11/amd64` on 2026-12-23. In 0.1.302, the `w11` and `2k25` folders of each driver hold byte-identical `.inf`, `.sys`, and `.cat` files ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#versions)). The `fwcfg/w11/amd64` row names only Windows 11, because the lab run of #807 tested it only there. Its class is System, which is outside the default WinPE driver set of [Injection and verification](architecture/drivers.md#injection-and-verification), item 1.
 
-The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). So Windows Server 2025 may refuse the `2k25` packages (inferred). The page does not say whether WinPE loads attestation-signed drivers. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md) loaded `viostor/w11/amd64` in Windows Setup, with Secure Boot on (inferred from a read in the installed Windows, with the same firmware and keys). It installed `NetKVM/w11/amd64` in Windows 11 26300.9457, with Secure Boot on. The [lab run of #807](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md) installed `fwcfg/w11/amd64` there in the same way, with Secure Boot on, and it cleared the `fw_cfg` device's problem code. The lab test in [#631](https://github.com/Tsukidy/deployarr/issues/631) records whether WinPE and Windows Server 2025 load the `viostor` and `NetKVM` packages, as an item of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) says.
+The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). These statements are why the lab tested the packages in WinPE and in Windows Server 2025. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md) loaded `viostor/w11/amd64` in Windows Setup, with Secure Boot on (inferred from a read in the installed Windows, with the same firmware and keys). It installed `NetKVM/w11/amd64` in Windows 11 26300.9457, with Secure Boot on. The [lab run of #807](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md) installed `fwcfg/w11/amd64` there in the same way, with Secure Boot on, and it cleared the `fw_cfg` device's problem code. The lab test of [#631](https://github.com/Tsukidy/deployarr/issues/631) ran 0.1.302 on the `uefi` VM with Secure Boot on. `drvload` in base WinPE 10.0.26100 loaded `viostor/w11/amd64` and `NetKVM/w11/amd64`. Windows Server 2025 Setup loaded `viostor/2k25/amd64` through `DriverPaths`, and `pnputil` installed `NetKVM/2k25/amd64` in the installed Server. No package was refused ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#result), [virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#secure-boot)). The test does not show whether the packages are attestation-signed. Setup and the installed Server score their catalogs as WHQL ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#statements-in-the-virtio-drivers)).
 
 ## 7. Report the result
 
@@ -357,6 +357,8 @@ tools/lab/vm.sh uefi
 
 Use `uefi2023`, `bios`, or `uefi2` for the other VMs. On a desktop, the VM opens a window. On a server, the script prints a VNC address on `127.0.0.1`. Reach it through SSH, for example with `ssh -L 5901:127.0.0.1:5901 <host>`, and a VNC viewer. The firmware's console text goes to `~/deployarr-lab/<vm>/serial.log`. Close the window or press Ctrl-C to stop the VM.
 
+A run that collects records inside base WinPE saves them to a disk as well as to `COM1`. In run P of #631, `mode COM1:115200,n,8,1` in base WinPE 10.0.26100 on the `uefi` VM printed `Illegal device name - COM1`, although the VM has a serial port. The cause is not known, and the result rests on one run ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#other-winpe-findings), [virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#what-changes-in-deployarr)).
+
 The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture/pxe.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
 
 Wait a few seconds after the last packet you need. Then press Ctrl-C in the capture's terminal to stop the capture, and in the prototype's terminal to stop the prototype. To stop the capture after a set time instead, add `-a duration:<seconds>` to the `dumpcap` command before `-w`.
@@ -402,6 +404,16 @@ LAB_NO_TPM=1 tools/lab/vm.sh uefi
 ```
 
 The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi`, `uefi2023`, and `uefi2`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
+
+`vm.sh` gives each VM's network device `bootindex=1` and its disk `bootindex=2`, so the firmware tries the network first. To try the disk first, set `LAB_DISK_FIRST=1`:
+
+```bash
+LAB_DISK_FIRST=1 tools/lab/vm.sh uefi
+```
+
+The script then gives the disk `bootindex=1` and the network device `bootindex=2`, and it prints `LAB_DISK_FIRST=1, so uefi boots from its disk before its network device.` A UEFI VM whose disk holds Windows then starts Windows Boot Manager with no network boot attempt first. In the lab run of #801 on the M1 VM, Windows Boot Manager was the first boot entry in `serial.log`, and Windows logged event 6005 about 16 seconds after the start. Each boot of the [M1 check of #658](research/m1-check-windows-11-26300.9457.md#timeline) took 4 min 21 s to 4 min 25 s, with the network first. Both values stay above 0, so a CD that the extra QEMU arguments give `bootindex=0`, as in [Start Setup](#start-setup), still comes first. In the same run, the Windows CD at `bootindex=0` came first beside `LAB_DISK_FIRST=1`. Its prompt timed out with no key pressed, and Windows Boot Manager then started from the disk with no network boot attempt.
+
+Unset or empty, the variable changes nothing. Any other value stops the script with exit code 2 before it creates or starts anything, and the script prints `LAB_DISK_FIRST must be 1 or empty, not '<value>'.` The variable leaves nothing behind, so the next start without it tries the network first again. In the same run, a start without it tried the four network boot entries before Windows Boot Manager again, and logged event 6005 about 4 min 23 s after the start. At every boot, OVMF rewrites its `BootOrder` variable from QEMU's `bootindex` values. In upstream OVMF at tag `edk2-stable202511`, [`PlatformBootManagerAfterConsole`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c#L1711) calls [`SetBootOrderFromQemu`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L2172). The patches of the lab host's Ubuntu package, `ovmf 2025.11-3ubuntu7.3`, were not checked. `vm.sh` reads the variable for every VM name, `uefi`, `uefi2023`, `uefi2`, and `bios`. The lab run confirmed the new boot order on the `uefi` VM only. For `uefi2023`, `uefi2`, and `bios`, only the tests in `tools/lab/test_vm.py` cover it, so their boot order is inferred, not run. The harness unsets the variable, and the [lab check](#5-check-the-lab) does not pass it to its VMs, so their VMs keep the network first.
 
 `vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture/readiness-check.md#readiness-check)'s unit of 10^9 bytes:
 
@@ -786,7 +798,7 @@ You need:
 - The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates.
 - The Windows 11 ISO from [step 6](#6-get-the-windows-files), with its SHA-256 checked.
 - The virtio-win ISO from [The virtio drivers](#the-virtio-drivers), with its SHA-256 checked. Setup reads the drivers from this ISO, which holds the virtio packages of the lab driver folder.
-- No PXE server on the bridge, such as the PXE prototype, the [lab check](#5-check-the-lab), or deployarr. `vm.sh` puts the network device ahead of the disk in the boot order, so with a PXE server running, the VM boots from the network instead of from Windows.
+- No PXE server on the bridge, such as the PXE prototype, the [lab check](#5-check-the-lab), or deployarr. Setup and its restarts run without `LAB_DISK_FIRST`, so `vm.sh` puts the network device ahead of the disk in the boot order. With a PXE server running, the VM then boots from the network instead of from Windows. The starts after the install set `LAB_DISK_FIRST=1`, as [Start the VM after the install](#start-the-vm-after-the-install) says, so the firmware tries the disk first. A PXE server on the bridge then does not take the boot from Windows (inferred, not run).
 
 ### Start Setup
 
@@ -828,7 +840,31 @@ Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require inte
 
 Windows is then not in audit mode. At each start, it signs in the user with no password prompt.
 
-The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. Whether the M1 and M2 checks can run in audit mode, and how the VM leaves it without a network, stay unknown.
+The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. The M1 check needs no answer on audit mode, because the VM runs Windows with the local account, and the [lab run of #658](research/m1-check-windows-11-26300.9457.md#result) did the M1 check in it. Whether the M2 check can run in audit mode, and how the VM leaves it without a network, stay unknown, because the M2 check has not run.
+
+### Set the time zone to UTC
+
+Set Windows' time zone to UTC, because the VM's real-time clock holds the host's UTC and Windows reads that clock as local time. `vm.sh` passes QEMU no `-rtc` option, and QEMU 10.2.1 starts the clock at UTC by default ([`system/rtc.c`](https://github.com/qemu/qemu/blob/v10.2.1/system/rtc.c#L37-L41)). With UTC as its zone, Windows' local time and its UTC both match the host's UTC.
+
+Open Command Prompt as administrator, and run this command:
+
+```bat
+tzutil /s "UTC"
+```
+
+Microsoft's [tzutil](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tzutil) page gives `tzutil [/?] [/g] [/s <timezoneID>[_dstoff]] [/l]`, where `/g` "Displays the current time zone ID". It says of the ID, "Your value must be surrounded by quotes" (checked on 2026-12-23). `tzutil /g` then prints `UTC`.
+
+After the change, Windows keeps its own UTC, still ahead by the offset of the zone that Setup chose, likely until the next start of the VM. The #633 run did not run this step. The lab run for [#809](https://github.com/Tsukidy/deployarr/issues/809) on 2026-12-23 ran it in the kept M1 VM, after the rest of this how-to and the M1 check, not right after the out-of-box experience. Its evidence is in [#825](https://github.com/Tsukidy/deployarr/pull/825), and "inferred, not run" in this step refers to that run. In that run, Setup had chosen `Pacific Standard Time`, and Windows' UTC was 8 hours ahead of `date -u` on the lab host. Right after `tzutil /s "UTC"`, `tzutil /g` printed `UTC`, and Windows' UTC and its local time were both still 8 hours ahead. Windows also wrote that local time to the real-time clock, and QEMU reported an `RTC_CHANGE` event with an offset of 28799 seconds. So a restart of Windows in the same QEMU process likely keeps the gap (inferred, not run). A new start of the VM ends it, because QEMU starts the clock afresh at the host's UTC. After [Start the VM after the install](#start-the-vm-after-the-install), run these two commands in a Command Prompt to check the zone and the clock:
+
+```bat
+tzutil /g
+```
+
+```bat
+powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('o')"
+```
+
+The first prints `UTC`. The second prints Windows' UTC, which matches `date -u` on the lab host within a few seconds. In the lab run for #809, Windows' UTC was within 2 seconds of the host's UTC at the press of Enter, at a new start of the VM and again after a restart of Windows. The gap includes the time that PowerShell takes to start.
 
 ### Install NetKVM
 
@@ -842,17 +878,19 @@ Microsoft's [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-h
 
 ### Start the VM after the install
 
-Shut down Windows. Then start the VM without the ISOs:
+Shut down Windows. Then start the VM without the ISOs, with its disk first:
 
 ```bash
-tools/lab/vm.sh uefi
+LAB_DISK_FIRST=1 tools/lab/vm.sh uefi
 ```
 
-With no PXE server on the bridge, the network boot fails after about 4 minutes, and the VM starts Windows from the disk.
+`LAB_DISK_FIRST=1` puts the disk ahead of the network device, as [Run an experiment](#run-an-experiment) says. So the VM starts Windows from the disk with no network boot attempt. In the lab run of #801, Windows logged event 6005 about 16 seconds after the start, against 4 min 21 s to 4 min 25 s in the [M1 check of #658](research/m1-check-windows-11-26300.9457.md#timeline).
+
+Without the variable, and with no PXE server on the bridge, the network boot fails after about 4 minutes, and the VM then starts Windows from the disk.
 
 ### Where the install lives
 
-The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry, Windows Boot Manager, to the firmware variables. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install) found it after the CD and the four network boot entries, so each start of the VM waits for the network attempts first.
+The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry, Windows Boot Manager, to the firmware variables. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install) found it after the CD and the four network boot entries, so each start of the VM waits for the network attempts first, unless the start sets `LAB_DISK_FIRST=1`, as [Start the VM after the install](#start-the-vm-after-the-install) does.
 
 These lab steps erase the install:
 
@@ -863,7 +901,7 @@ These lab steps erase the install:
 To keep the install apart from other runs on the `uefi` VM, give it its own folder. Set `LAB_DIR` on every `vm.sh` command on this page, for example:
 
 ```bash
-LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
+LAB_DIR=$HOME/deployarr-lab-m1 LAB_DISK_FIRST=1 tools/lab/vm.sh uefi
 ```
 
 `vm.sh` then keeps the disk image, the firmware variables, and the TPM state in `~/deployarr-lab-m1/uefi`, which the steps above do not touch unless they run with the same `LAB_DIR`. The VM keeps the `uefi` VM's MAC address, SMBIOS UUID, baseboard serial, and tap device. So it cannot run at the same time as the `uefi` VM, and a server sees the two as one PC (inferred).
@@ -876,7 +914,7 @@ You need:
 
 - Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm).
 - The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates, even though these steps send nothing over it.
-- No PXE server on the bridge, as the install how-to says. With one running, the VM boots from the network instead of from Windows.
+- No PXE server on the bridge, as the install how-to says. With one running, a start without `LAB_DISK_FIRST=1` boots from the network instead of from Windows.
 - The task sequence for the run, as one JSON document in the [JSON format](architecture/core-data-shapes.md#json-format).
 - The commit under test, pushed to GitHub, with a successful run of the Rust workflow.
 
@@ -933,12 +971,12 @@ Run both steps again after you change the sequence or download a new agent. In t
 1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install. The command uses `$HOME/deployarr-lab-m1`, the example folder of [Where the install lives](#where-the-install-lives). Leave `LAB_DIR` out when the install used the default folder, `~/deployarr-lab/uefi`:
 
 	```bash
-	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
+	LAB_DIR=$HOME/deployarr-lab-m1 LAB_DISK_FIRST=1 tools/lab/vm.sh uefi \
 	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
 	    -device ide-cd,drive=cd0,bus=ide.0
 	```
 
-	The CD has no `bootindex`, so the boot order stays as [Start the VM after the install](#start-the-vm-after-the-install) leaves it. The VM tries the network device, then starts Windows from the disk.
+	The CD has no `bootindex`, so the firmware does not try to boot from it. This is inferred from upstream OVMF's [`BootOrderComplete`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L1998), which leaves out of `BootOrder` each PCI boot option that QEMU's `bootindex` values do not name. With `LAB_DISK_FIRST=1`, as in [Start the VM after the install](#start-the-vm-after-the-install), the VM starts Windows from the disk with no network boot attempt (inferred, not run).
 
 2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of the `D:` in the command:
 
@@ -951,6 +989,96 @@ Run both steps again after you change the sequence or download a new agent. In t
 	The run and its three reboots then read the files from the disk, not from the CD. Microsoft's [xcopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/xcopy) page says "By default, xcopy removes the read-only attribute" (checked on 2026-12-12). So the copies can change, even though the files on the CD are read-only.
 
 `C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says. In the lab run for #658, the sample sequence then finished, and its log shows each step once ([Result](research/m1-check-windows-11-26300.9457.md#result)).
+
+## Carry files out of the M1 VM
+
+These steps bring files, such as the agent's log, out of the `uefi` VM on a small disk image. They do not use the VM's network. Windows begins to encrypt the disk in the boot that attaches it, so the steps turn BitLocker off on it before the VM shuts down. The lab run for #658 carried its files out this way on 2026-12-22, but it turned BitLocker off in a second boot. [BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk) says what the run did. A step marked "inferred, not run" is one that the run did not run as written.
+
+You need:
+
+- Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm), and the lab network, as [Put the agent and its task sequence on the M1 VM](#put-the-agent-and-its-task-sequence-on-the-m1-vm) says.
+- The `fdisk` package, which holds `sfdisk`, and the `dosfstools` package, which holds `mkfs.fat`. Neither is in the package list of [step 1](#1-install-the-packages):
+
+	```bash
+	sudo apt-get install -y fdisk dosfstools
+	```
+
+### Make the transfer disk
+
+Make a 64 MiB raw disk image with an MBR and one FAT partition labeled `M1XFER`. The command uses `~/deployarr-m1-xfer.img`. Use a new image for each run:
+
+```bash
+truncate -s 64M ~/deployarr-m1-xfer.img
+printf 'label: dos\nstart=2048, type=e\n' | /usr/sbin/sfdisk --no-reread --no-tell-kernel -q ~/deployarr-m1-xfer.img
+/usr/sbin/mkfs.fat -F 16 --offset 2048 -n M1XFER ~/deployarr-m1-xfer.img 64512
+```
+
+The run's own tool made its transfer disk with these commands. The partition starts at sector 2048 and fills the 64,512 KiB after it.
+
+### Attach the transfer disk
+
+1. Start the `uefi` VM with the transfer disk on `ide.1`, with the same `LAB_DIR` as the install. To bring the media CD of [Attach the media and copy the files](#attach-the-media-and-copy-the-files) in the same boot, keep its two arguments too:
+
+	```bash
+	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0 \
+	    -drive if=none,id=xfer0,format=raw,file="$HOME/deployarr-m1-xfer.img" \
+	    -device ide-hd,drive=xfer0,bus=ide.1
+	```
+
+	The run used these arguments, with its own paths, and also three `-qmp` sockets ([Commands](research/m1-check-windows-11-26300.9457.md#commands)).
+
+2. In Windows, open Command Prompt as administrator, and find the transfer disk's drive letter by its label, `M1XFER`:
+
+	```bat
+	powershell -NoProfile -Command "Get-Volume | Format-Table DriveLetter,FileSystemLabel,FileSystem,Size"
+	```
+
+	Do not assume a letter. In the run, with the media CD attached, the transfer disk was `D:` and the CD was `E:`. The commands below use `<letter>`.
+
+### Copy the files and turn BitLocker off
+
+1. Copy the files to the transfer disk, for example the agent's log and the check file:
+
+	```bat
+	copy /y C:\Windows\Temp\Deployarr\deployarr-agent.log <letter>:\
+	copy /y C:\Windows\Temp\Deployarr\m1-check.txt <letter>:\
+	```
+
+2. Turn BitLocker off on the transfer disk, after the copies and before the VM shuts down:
+
+	```bat
+	manage-bde -off <letter>:
+	```
+
+	Windows encrypts a data disk that is attached later. In the run, `manage-bde -status` showed the transfer disk at `Encryption in Progress`, with `XTS-AES 128` and `Protection Off`. The host's `cryptsetup` cannot open a volume that is still encrypting. It failed with `BITLK devices with type 'encrypt-on-write' cannot be activated.` ([BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk)). The run ran `manage-bde -off` in a second boot, so in the boot that copies the files it is inferred, not run.
+
+3. Check the state, and run the command again until it shows `Fully Decrypted`:
+
+	```bat
+	manage-bde -status <letter>:
+	```
+
+	In the run, on the 64 MiB volume, `manage-bde -off` printed `Decryption is now in progress.`, and the status read `Fully Decrypted` and `0.0%` right after it.
+
+4. Shut down the VM:
+
+	```bat
+	shutdown /s /t 0
+	```
+
+### Read the files on the host
+
+Extract the partition from the image, then the files from the partition (inferred, not run). `7z` comes from the `7zip` package of step 1:
+
+```bash
+mkdir -p ~/deployarr-m1-xfer
+7z x -tmbr ~/deployarr-m1-xfer.img -o"$HOME/deployarr-m1-xfer"
+7z x -tfat ~/deployarr-m1-xfer/0.fat -o"$HOME/deployarr-m1-xfer/files"
+```
+
+The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. In the run, `7z` failed with `Can't open as archive` on a partition that BitLocker was still encrypting. The run then started the VM again with a copy of the transfer disk and ran steps 2 to 4 of [Copy the files and turn BitLocker off](#copy-the-files-and-turn-bitlocker-off) there, and the host read the files after that.
 
 ## Troubleshooting
 

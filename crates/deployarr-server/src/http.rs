@@ -12,20 +12,22 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum_server::tls_rustls::RustlsConfig;
-use deployarr_core::action::{ContentRef, ReadinessDefaults};
-use deployarr_core::agent_api::{Credential, RegisterAnswer, Registration};
-use deployarr_core::catalog::Catalog;
-use deployarr_core::image::Images;
-use deployarr_core::save::{self, Checked, SaveAnswer};
+use deployarr_core::action::ContentRef;
+use deployarr_core::agent_api::{
+    Credential, DeploymentResult, EventBatch, RegisterAnswer, Registration,
+};
+use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 use rustls::ServerConfig;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tower_http::services::{ServeDir, ServeFile};
@@ -35,6 +37,7 @@ use crate::content::{self, Sha256};
 use crate::deployments::{self, Outcome};
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, MacAddress, Refusal};
+use crate::reports::{self, Ended};
 use crate::sequences;
 
 /// The prefix of every admin API route. The `v1` changes only when a route
@@ -43,6 +46,10 @@ pub const ADMIN_API: &str = "/api/v1/admin";
 
 /// The prefix of every agent API route, versioned as [`ADMIN_API`] is.
 pub const AGENT_API: &str = "/api/v1/agent";
+
+/// The largest final log that the agent API takes, in bytes. A larger one
+/// gets 413.
+pub const LOG_LIMIT: usize = 32 * 1024 * 1024;
 
 /// What the routes share.
 #[derive(Clone)]
@@ -54,6 +61,10 @@ pub struct AppState {
     /// The folder of the web UI's files.
     pub ui_dir: PathBuf,
     pub content: content::Store,
+    /// The one source of the save check's inputs: the catalog, the images,
+    /// and the readiness defaults. The save route, the planning of a
+    /// deployment, and `GET /check-inputs` all read them here.
+    pub check_inputs: Arc<CheckInputs>,
 }
 
 /// The routes that the server answers. Serve them with
@@ -62,6 +73,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     let admin = Router::new()
         .route("/task-sequences", get(list_sequences).post(save_sequence))
+        .route("/check-inputs", get(get_check_inputs))
         .route(
             "/task-sequences/{id}/versions/{version}",
             get(get_sequence_version),
@@ -80,6 +92,10 @@ pub fn router(state: AppState) -> Router {
     let agent = Router::new()
         .route("/registrations", post(register))
         .route("/deployments/{id}/blobs/{sha256}", get(get_blob))
+        .route("/deployments/{id}/events", post(post_events))
+        .route("/deployments/{id}/heartbeat", post(post_heartbeat))
+        .route("/deployments/{id}/result", put(put_result))
+        .route("/deployments/{id}/log", put(put_log))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(state.clone());
     // A path that names no file, such as `/deployments`, gets the page, so
@@ -179,14 +195,8 @@ async fn save_sequence(
         )
             .into_response();
     }
-    // The save check reads no catalog and no images until the tickets that
-    // store them, and the readiness defaults are the built-in ones.
-    let checked = save::check(
-        &body,
-        &Catalog::default(),
-        &Images::new(),
-        &ReadinessDefaults::default(),
-    );
+    let inputs = &state.check_inputs;
+    let checked = save::check(&body, &inputs.catalog, &inputs.images, &inputs.readiness);
     let Checked { sequence, warnings } = match checked {
         Ok(checked) => checked,
         Err(answer) => return json(StatusCode::UNPROCESSABLE_ENTITY, &answer),
@@ -203,6 +213,13 @@ async fn save_sequence(
         ),
         Err(error) => internal(&error),
     }
+}
+
+/// `GET /check-inputs`: the catalog, the images, and the readiness defaults
+/// that the save check reads, as [`CheckInputs`]. The web UI's editor checks
+/// a sequence in the browser with them.
+async fn get_check_inputs(State(state): State<AppState>) -> Response {
+    json(StatusCode::OK, &*state.check_inputs)
 }
 
 /// `GET /task-sequences/{id}/versions/{version}`: the JSON of one version,
@@ -274,8 +291,11 @@ async fn upload_content(
 /// facts the body holds, as [`deployments::register`] says. Answers 201
 /// with a new deployment, 200 with the PC's running deployment and a new
 /// credential while its agent has made no call, 409 with the running
-/// deployment's ID and no credential after that call, 404 with no match,
-/// 409 when records match more than one MAC address, or 422 when the body
+/// deployment's ID and no credential after that call, 201 with a new Failed
+/// deployment, 200 with the PC's latest Failed deployment when the plan
+/// failed the same way from the same inputs, 404 with no match, 409 when
+/// records match more than one MAC address or the PCs of more than one
+/// running deployment reported the matched one, or 422 when the body
 /// does not parse.
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
@@ -289,16 +309,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         )
             .into_response();
     }
-    let mut deserializer = serde_json::Deserializer::from_str(&body);
-    let parsed = serde_path_to_error::deserialize(&mut deserializer)
-        .map_err(|error| (error.path().to_string(), error.inner().to_string()))
-        .and_then(|registration: Registration| {
-            deserializer
-                .end()
-                .map(|()| registration)
-                .map_err(|error| (".".to_owned(), error.to_string()))
-        });
-    let registration = match parsed {
+    let registration = match parse_json::<Registration>(&body) {
         Ok(registration) => registration,
         Err((path, message)) => {
             return json(
@@ -309,6 +320,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     };
     let outcome = deployments::register(
         &state.pool,
+        &state.check_inputs,
         &registration.identity,
         OffsetDateTime::now_utc(),
     )
@@ -325,6 +337,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
             RegisterAnswer::Running { deployment_id },
         ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::FailedAgain(failed)) => (StatusCode::OK, RegisterAnswer::Failed(failed)),
         Ok(Outcome::NoMatch) => (StatusCode::NOT_FOUND, RegisterAnswer::NoMatch),
         Ok(Outcome::Ambiguous(macs)) => (
             StatusCode::CONFLICT,
@@ -335,6 +348,20 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         Err(error) => return internal(&error),
     };
     json(status, &answer)
+}
+
+/// Parses the JSON `body` as a `T`. An error gives the path of the field
+/// that does not parse, such as `identity[0].kind`, and the message.
+fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, (String, String)> {
+    let mut deserializer = serde_json::Deserializer::from_str(body);
+    serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|error| (error.path().to_string(), error.inner().to_string()))
+        .and_then(|value: T| {
+            deserializer
+                .end()
+                .map(|()| value)
+                .map_err(|error| (".".to_owned(), error.to_string()))
+        })
 }
 
 /// The credential in an `Authorization: Bearer <credential>` header, or
@@ -358,6 +385,24 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+/// The deployment whose ID is `id`, when the request holds its credential.
+/// Otherwise the response to send: 401, whether or not the server holds the
+/// deployment.
+async fn authorized(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<uuid::Uuid, Response> {
+    let (Some(credential), Ok(id)) = (bearer(headers), uuid::Uuid::try_parse(id)) else {
+        return Err(unauthorized());
+    };
+    match deployments::authorize(&state.pool, id, &credential).await {
+        Ok(true) => Ok(id),
+        Ok(false) => Err(unauthorized()),
+        Err(error) => Err(internal(&error)),
+    }
+}
+
 /// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
 /// bytes. Answers 401 without the deployment's credential, whether the
 /// deployment exists or not. Answers 404 when the deployment's manifest
@@ -368,14 +413,10 @@ async fn get_blob(
     Path((id, sha256)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let (Some(credential), Ok(id)) = (bearer(request.headers()), uuid::Uuid::try_parse(&id)) else {
-        return unauthorized();
+    let id = match authorized(&state, request.headers(), &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
     };
-    match deployments::authorize(&state.pool, id, &credential).await {
-        Ok(true) => {}
-        Ok(false) => return unauthorized(),
-        Err(error) => return internal(&error),
-    }
     let Ok(sha256) = sha256.parse::<Sha256>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -390,6 +431,151 @@ async fn get_blob(
     {
         Ok(response) => response.into_response(),
         Err(error) => internal(&anyhow::Error::from(error).context("serve a blob")),
+    }
+}
+
+/// A body that does not parse, written as `{"unreadable": {"path",
+/// "message"}}`, with status 422.
+fn unreadable(path: String, message: String) -> Response {
+    #[derive(Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Answer {
+        Unreadable { path: String, message: String },
+    }
+    json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &Answer::Unreadable { path, message },
+    )
+}
+
+/// The answer to a body that is not marked `application/json`.
+fn not_json(what: &str) -> Response {
+    (
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        format!("{what} is sent with `Content-Type: application/json`"),
+    )
+        .into_response()
+}
+
+/// `POST /deployments/{id}/events` on the agent API: stores each event of
+/// the [`EventBatch`] in the body whose number the deployment has not
+/// stored yet. Answers 204, 401 without the deployment's credential, 415
+/// when the body is not marked `application/json`, or 422 when it does not
+/// parse or a number is above `i64::MAX`.
+async fn post_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let id = match authorized(&state, request.headers(), &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    if !is_json(request.headers()) {
+        return not_json("an event batch");
+    }
+    let body = match String::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let batch = match parse_json::<EventBatch>(&body) {
+        Ok(batch) => batch,
+        Err((path, message)) => return unreadable(path, message),
+    };
+    if let Some(index) = batch
+        .events
+        .iter()
+        .position(|event| i64::try_from(event.number).is_err())
+    {
+        return unreadable(
+            format!("events[{index}].number"),
+            format!("an event's number is at most {}", i64::MAX),
+        );
+    }
+    match reports::record_events(&state.pool, id, &batch.events, OffsetDateTime::now_utc()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `POST /deployments/{id}/heartbeat` on the agent API: records the time of
+/// the deployment's last heartbeat. Answers 204, or 401 without the
+/// deployment's credential.
+async fn post_heartbeat(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let id = match authorized(&state, &headers, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match reports::heartbeat(&state.pool, id, OffsetDateTime::now_utc()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /deployments/{id}/result` on the agent API: records the
+/// [`DeploymentResult`] in the body as the deployment's final state.
+/// Answers 204 when the deployment was running or had already ended with
+/// the same result, and 409 with the stored result when it had ended with
+/// another, which stays. Answers 401 without the deployment's credential,
+/// 415 when the body is not marked `application/json`, or 422 when it does
+/// not parse.
+async fn put_result(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let id = match authorized(&state, request.headers(), &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    if !is_json(request.headers()) {
+        return not_json("a result");
+    }
+    let body = match String::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let result = match parse_json::<DeploymentResult>(&body) {
+        Ok(result) => result,
+        Err((path, message)) => return unreadable(path, message),
+    };
+    match reports::end(&state.pool, id, &result).await {
+        Ok(Ended::Now | Ended::Already) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ended::Otherwise(stored)) => json(StatusCode::CONFLICT, &stored),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /deployments/{id}/log` on the agent API: stores the body as the
+/// deployment's final CMTrace log, in place of any earlier one. Answers 204,
+/// 401 without the deployment's credential, or 413 when the body is larger
+/// than [`LOG_LIMIT`].
+///
+/// It checks the credential before it reads the body, so a client without
+/// the credential cannot make the server hold a log in memory.
+async fn put_log(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let id = match authorized(&state, request.headers(), &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let log = match Limited::new(request.into_body(), LOG_LIMIT).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(error) if error.is::<LengthLimitError>() => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    match reports::store_log(&state.pool, id, &log, OffsetDateTime::now_utc()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(&error),
     }
 }
 
@@ -496,6 +682,15 @@ mod tests {
 
     impl Api {
         async fn new(label: &str, admin_allow_remote: bool) -> Self {
+            Self::with_inputs(label, admin_allow_remote, CheckInputs::default()).await
+        }
+
+        /// An API whose save check and planning read `check_inputs`.
+        async fn with_inputs(
+            label: &str,
+            admin_allow_remote: bool,
+            check_inputs: CheckInputs,
+        ) -> Self {
             let dir = TestDir::create(label);
             let pool = db::open(dir.path()).await.unwrap();
             let store = content::Store::open(dir.path()).unwrap();
@@ -505,6 +700,7 @@ mod tests {
                 // The folder does not exist. These tests read the admin API.
                 ui_dir: dir.path().join("ui"),
                 content: store.clone(),
+                check_inputs: Arc::new(check_inputs),
             });
             Self {
                 _dir: dir,
@@ -686,9 +882,48 @@ mod tests {
         assert_eq!(answer["unreadable"]["path"], "root.children[0].step.run_in");
     }
 
+    /// Inputs with the image that `with_restart_in_win_pe` names.
+    fn inputs_with_one_image() -> CheckInputs {
+        let mut inputs = CheckInputs::default();
+        inputs.images.insert(
+            "win11-24h2-pro-x64".parse().unwrap(),
+            deployarr_core::image::ImageFacts {
+                installation_type: deployarr_core::image::InstallationType::Client,
+                build: 26100,
+            },
+        );
+        inputs
+    }
+
+    #[tokio::test]
+    async fn the_check_inputs_route_answers_the_server_s_inputs() {
+        let api = Api::with_inputs("http-check-inputs", false, inputs_with_one_image()).await;
+
+        let (status, body) = api.get("/check-inputs").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<CheckInputs>(&body).unwrap(),
+            inputs_with_one_image()
+        );
+        let written: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            written["images"],
+            json!({ "win11-24h2-pro-x64": { "installation_type": "client", "build": 26100 } })
+        );
+        for from in [REMOTE_V4, REMOTE_V6] {
+            let (status, _) = api.send(Method::GET, "/check-inputs", "", from).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{from}");
+        }
+    }
+
     #[tokio::test]
     async fn the_browser_and_the_server_report_the_same_findings() {
-        let api = Api::new("http-same-findings", false).await;
+        let api = Api::with_inputs("http-same-findings", false, inputs_with_one_image()).await;
+        // The browser checks with the inputs that the route answers.
+        let (status, body) = api.get("/check-inputs").await;
+        let inputs = deployarr_ui::editor::read_check_inputs(status.as_u16(), &body).unwrap();
+        assert_eq!(inputs, inputs_with_one_image());
         let mut with_warning: Value = serde_json::from_str(&with_restart_in_win_pe(
             &sequence_json("W11", "Windows 11", 1),
         ))
@@ -720,16 +955,16 @@ mod tests {
         ];
 
         let mut severities = Vec::new();
-        for sample in samples {
+        for sample in &samples {
             let (status, body) = api
-                .send(Method::POST, "/task-sequences", &sample, LOOPBACK_V4)
+                .send(Method::POST, "/task-sequences", sample, LOOPBACK_V4)
                 .await;
             let from_server = deployarr_ui::editor::read_save(status.as_u16(), &body).unwrap();
-            let in_browser = deployarr_ui::editor::check(&sample).unwrap_err();
+            let in_browser = deployarr_ui::editor::check(sample, &inputs).unwrap_err();
 
             assert_eq!(in_browser, from_server, "{sample}");
             assert_eq!(
-                deployarr_ui::editor::check_findings(&sample),
+                deployarr_ui::editor::check_findings(sample, &inputs),
                 deployarr_ui::editor::shown(&from_server),
                 "{sample}"
             );
@@ -740,13 +975,17 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
         }
+        // The server holds the image that the last step names, so only the
+        // restart before the partition is an error.
         assert_eq!(
             severities,
-            [
-                vec!["error", "error"],
-                vec!["error", "error", "warning"],
-                vec!["error"],
-            ]
+            [vec!["error"], vec!["error", "warning"], vec!["error"]]
+        );
+        // With empty inputs, the image is unknown too, so a browser that
+        // checked with empty literals would report other findings.
+        assert_ne!(
+            deployarr_ui::editor::check_findings(&samples[0], &CheckInputs::default()),
+            deployarr_ui::editor::check_findings(&samples[0], &inputs),
         );
         assert_eq!(api.get("/task-sequences").await.1, "[]");
     }
@@ -913,6 +1152,7 @@ mod tests {
                 admin_allow_remote,
                 content: content::Store::open(dir.path()).unwrap(),
                 ui_dir,
+                check_inputs: Arc::new(CheckInputs::default()),
             });
             Self { _dir: dir, router }
         }
@@ -1533,11 +1773,189 @@ mod tests {
             (state.as_str(), error.as_str(), program),
             ("failed", expected, None)
         );
-        // A failed deployment is not running, so the next registration makes
-        // a new one, which fails too.
+        // Registrations that fail the same way from the same inputs answer
+        // that deployment and store nothing.
+        for _ in 0..4 {
+            let (status, again) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again["failed"], *failed);
+        }
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "failed".to_owned())]
+        );
+    }
+
+    /// The error of a registration whose sequence names `name`, which the
+    /// content library does not hold.
+    fn missing(name: &str) -> String {
+        format!("the content library holds no file named `{name}`, which a step names")
+    }
+
+    impl Api {
+        /// Registers, expects a new Failed deployment, and returns the
+        /// `failed` answer.
+        async fn failed(&self, macs: &[&str]) -> Value {
+            let (status, answer) = self.register(macs).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            answer["failed"].clone()
+        }
+
+        /// Each stored deployment as `(id, sequence_id, sequence_version,
+        /// state)`.
+        async fn pinned(&self) -> Vec<(String, String, i64, String)> {
+            sqlx::query_as(
+                "SELECT id, sequence_id, sequence_version, state FROM deployments \
+                 ORDER BY rowid",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repeated_failing_registration_stores_one_failed_deployment() {
+        let api = Api::new("http-register-failed-again", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+
+        let failed = api.failed(&[PC_MAC]).await;
+        assert_eq!(failed["error"], missing("scripts/append.ps1"));
+        for _ in 0..4 {
+            let (status, again) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again, json!({ "failed": failed }));
+        }
+        let id = failed["deployment_id"].as_str().unwrap();
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "failed".to_owned())]
+        );
+
+        // The upload of the missing content takes effect at once.
+        api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        assert_ne!(registered["deployment_id"], failed["deployment_id"]);
+        assert_eq!(api.deployments().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_sequence_version_that_still_fails_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-version", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let first = api.failed(&[PC_MAC]).await;
+
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let second = api.failed(&[PC_MAC]).await;
+
+        assert_ne!(second["deployment_id"], first["deployment_id"]);
+        assert_eq!(second["error"], first["error"]);
+        let pinned: Vec<(String, i64)> = api
+            .pinned()
+            .await
+            .into_iter()
+            .map(|(id, _, version, _)| (id, version))
+            .collect();
+        assert_eq!(
+            pinned,
+            [
+                (first["deployment_id"].as_str().unwrap().to_owned(), 1),
+                (second["deployment_id"].as_str().unwrap().to_owned(), 2),
+            ]
+        );
+        // The next registration answers the deployment that pins version 2.
         let (status, again) = api.register(&[PC_MAC]).await;
-        assert_eq!(status, StatusCode::CREATED);
-        assert_ne!(again["failed"]["deployment_id"], failed["deployment_id"]);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["failed"], second);
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_another_error_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-error", false).await;
+        // The sequence names two scripts, and the content library holds
+        // neither, so the error names the first.
+        let mut document: Value = serde_json::from_str(&script_sequence_json("W11", "[]")).unwrap();
+        let mut second = document["root"]["children"][0].clone();
+        second["step"]["meta"]["id"] = json!("00000000-0000-4000-8000-000000000003");
+        second["step"]["action"]["run_powershell"]["script"] = json!("scripts/second.ps1");
+        document["root"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let (status, answer) = api.save(&document.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let first = api.failed(&[PC_MAC]).await;
+        assert_eq!(first["error"], missing("scripts/append.ps1"));
+
+        api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+        let again = api.failed(&[PC_MAC]).await;
+
+        assert_eq!(again["error"], missing("scripts/second.ps1"));
+        assert_ne!(again["deployment_id"], first["deployment_id"]);
+        assert_eq!(api.deployments().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_record_made_again_with_other_inputs_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-record", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        api.save(&script_sequence_json("W10", "[]")).await;
+        let record = |sequence: &str, name: &str| {
+            json!({
+                "mac": PC_MAC,
+                "task_sequence": sequence,
+                "variables": [{ "name": "ComputerName", "value": { "scalar": name } }],
+            })
+            .to_string()
+        };
+        let delete = async || {
+            let (status, _) = api
+                .send(
+                    Method::DELETE,
+                    &format!("/pre-staged-records/{PC_MAC}"),
+                    "",
+                    LOOPBACK_V4,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        };
+        api.create_record(&record("W11", "PC-042")).await;
+        let first = api.failed(&[PC_MAC]).await;
+
+        // A changed variable.
+        delete().await;
+        api.create_record(&record("W11", "PC-043")).await;
+        let changed = api.failed(&[PC_MAC]).await;
+
+        // Another task sequence that fails with the same error, at the same
+        // version.
+        delete().await;
+        api.create_record(&record("W10", "PC-043")).await;
+        let other = api.failed(&[PC_MAC]).await;
+
+        assert_eq!(first["error"], changed["error"]);
+        assert_eq!(changed["error"], other["error"]);
+        let ids: std::collections::BTreeSet<&str> = [&first, &changed, &other]
+            .into_iter()
+            .map(|failed| failed["deployment_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        let sequences: Vec<(String, i64)> = api
+            .pinned()
+            .await
+            .into_iter()
+            .map(|(_, sequence, version, _)| (sequence, version))
+            .collect();
+        assert_eq!(
+            sequences,
+            [("W11".into(), 1), ("W11".into(), 1), ("W10".into(), 1)]
+        );
     }
 
     #[tokio::test]
@@ -1709,5 +2127,553 @@ mod tests {
             .call(Method::GET, &format!("{AGENT_API}/nothing"), b"", REMOTE_V4)
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    const D_MAC: &str = "00:15:5D:0D:0D:0D";
+    const E_MAC: &str = "00:15:5D:0E:0E:0E";
+
+    impl Api {
+        async fn delete_record(&self, mac: &str) {
+            let (status, _) = self
+                .send(
+                    Method::DELETE,
+                    &format!("/pre-staged-records/{mac}"),
+                    "",
+                    LOOPBACK_V4,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+
+        async fn create_record_for(&self, mac: &str) {
+            let record = json!({ "mac": mac, "task_sequence": "W11" });
+            let (status, answer) = self.create_record(&record.to_string()).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+        }
+
+        /// Each stored deployment as `(id, state, credential_sha256,
+        /// credential_used)`.
+        async fn credentials(&self) -> Vec<(String, String, String, bool)> {
+            sqlx::query_as(
+                "SELECT id, state, credential_sha256, credential_used FROM deployments \
+                 ORDER BY id",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pc_whose_record_moved_to_its_other_mac_address_keeps_its_deployment() {
+        let api = Api::with_record("http-register-moved", "[]", json!([])).await;
+        let first = api.registered(&[PC_MAC, OTHER_MAC]).await;
+        let id = &first["deployment_id"];
+        api.delete_record(PC_MAC).await;
+        api.create_record_for(OTHER_MAC).await;
+
+        // Before the agent's first call, the registration answers the first
+        // deployment with a new credential.
+        let (status, answer) = api.register(&[PC_MAC, OTHER_MAC]).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let second = &answer["registered"];
+        assert_eq!(second["deployment_id"], *id);
+        assert_ne!(second["credential"], first["credential"]);
+        let id_text = id.as_str().unwrap().to_owned();
+        assert_eq!(
+            api.deployments().await,
+            [(id_text.clone(), PC_MAC.to_owned(), "running".to_owned())]
+        );
+
+        // After the agent's first call, it answers that the deployment runs.
+        let sha256 = content::sha256_of(APPEND).to_string();
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer_of(second))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, answer) = api.register(&[PC_MAC, OTHER_MAC]).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(answer, json!({ "running": { "deployment_id": id } }));
+        assert_eq!(
+            api.deployments().await,
+            [(id_text, PC_MAC.to_owned(), "running".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_fact_matches_a_record_in_another_case_and_separator() {
+        let api = Api::with_record("http-register-moved-case", "[]", json!([])).await;
+        let reported = ["00-15-5d-01-02-03", "00-15-5d-0a-0b-0c"];
+        let first = api.registered(&reported).await;
+        api.delete_record(PC_MAC).await;
+        // The record writes the MAC address in upper case split by `:`.
+        api.create_record_for(OTHER_MAC).await;
+
+        let (status, answer) = api.register(&reported).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["registered"]["deployment_id"],
+            first["deployment_id"]
+        );
+        assert_eq!(api.deployments().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pc_that_shares_an_adapter_gets_its_own_deployment_until_the_adapter_is_pre_staged() {
+        let api = Api::with_record("http-register-shared", "[]", json!([])).await;
+        api.create_record_for(E_MAC).await;
+        let pc1 = api.registered(&[PC_MAC, D_MAC]).await;
+        let before = api.credentials().await;
+
+        let pc2 = api.registered(&[E_MAC, D_MAC]).await;
+
+        assert_ne!(pc2["deployment_id"], pc1["deployment_id"]);
+        let after = api.credentials().await;
+        let pc1_row = |rows: &[(String, String, String, bool)]| {
+            rows.iter()
+                .find(|row| row.0 == pc1["deployment_id"].as_str().unwrap())
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(pc1_row(&after), pc1_row(&before));
+        assert_eq!(after.len(), 2);
+
+        // Both deploying PCs reported D, so a registration through a record
+        // for D cannot tell which PC it is.
+        api.create_record_for(D_MAC).await;
+        let (status, answer) = api.register(&[D_MAC]).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(answer, json!({ "ambiguous": { "macs": [D_MAC] } }));
+        assert_eq!(api.credentials().await, after);
+    }
+
+    fn log_batch(numbers: &[u64], text: &str) -> String {
+        let events: Vec<Value> = numbers
+            .iter()
+            .map(|number| {
+                json!({ "number": number, "event": { "log": {
+                    "node": "00000000-0000-4000-8000-000000000002",
+                    "severity": "info",
+                    "text": format!("{text} {number}"),
+                } } })
+            })
+            .collect();
+        json!({ "events": events }).to_string()
+    }
+
+    impl Api {
+        /// Sends `body` to the route `route` under the deployment, such as
+        /// `events`, from a remote address.
+        async fn report(
+            &self,
+            method: Method,
+            deployment: &Value,
+            route: &str,
+            body: &[u8],
+            content_type: Option<&str>,
+            authorization: Option<&str>,
+        ) -> (StatusCode, Vec<u8>) {
+            let id = deployment.as_str().unwrap();
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("{AGENT_API}/deployments/{id}/{route}"));
+            if let Some(content_type) = content_type {
+                request = request.header(header::CONTENT_TYPE, content_type);
+            }
+            if let Some(authorization) = authorization {
+                request = request.header(header::AUTHORIZATION, authorization);
+            }
+            self.agent(request.body(Body::from(body.to_vec())).unwrap())
+                .await
+        }
+
+        async fn send_events(&self, registered: &Value, batch: &str) -> StatusCode {
+            let (status, _) = self
+                .report(
+                    Method::POST,
+                    &registered["deployment_id"],
+                    "events",
+                    batch.as_bytes(),
+                    Some("application/json"),
+                    Some(&bearer_of(registered)),
+                )
+                .await;
+            status
+        }
+
+        async fn send_result(&self, registered: &Value, result: &Value) -> (StatusCode, Vec<u8>) {
+            self.report(
+                Method::PUT,
+                &registered["deployment_id"],
+                "result",
+                result.to_string().as_bytes(),
+                Some("application/json"),
+                Some(&bearer_of(registered)),
+            )
+            .await
+        }
+
+        /// The stored events of a deployment as `(number, event)`.
+        async fn events_of(&self, registered: &Value) -> Vec<(i64, Value)> {
+            let rows: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT number, event FROM deployment_events WHERE deployment_id = ? \
+                 ORDER BY number",
+            )
+            .bind(registered["deployment_id"].as_str().unwrap())
+            .fetch_all(&self.pool)
+            .await
+            .unwrap();
+            rows.into_iter()
+                .map(|(number, event)| (number, serde_json::from_str(&event).unwrap()))
+                .collect()
+        }
+
+        /// A deployment's state, error, last heartbeat, and final log.
+        async fn reported(
+            &self,
+            registered: &Value,
+        ) -> (String, Option<String>, Option<i64>, Option<Vec<u8>>) {
+            let id = registered["deployment_id"].as_str().unwrap();
+            let (state, error, heartbeat): (String, Option<String>, Option<i64>) = sqlx::query_as(
+                "SELECT state, error, last_heartbeat_at FROM deployments WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            let log = sqlx::query_scalar("SELECT log FROM deployment_logs WHERE deployment_id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .unwrap();
+            (state, error, heartbeat, log)
+        }
+    }
+
+    #[tokio::test]
+    async fn each_report_route_needs_the_deployments_own_credential() {
+        let api = Api::with_record("http-report-credential", "[]", json!([])).await;
+        let record = json!({ "mac": OTHER_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let mine = api.registered(&[PC_MAC]).await;
+        let other = api.registered(&[OTHER_MAC]).await;
+        let batch = log_batch(&[0], "line");
+        let result = json!("succeeded").to_string();
+        let routes = [
+            (Method::POST, "events", batch.as_bytes()),
+            (Method::POST, "heartbeat", b"".as_slice()),
+            (Method::PUT, "result", result.as_bytes()),
+            (Method::PUT, "log", b"a log".as_slice()),
+        ];
+        let other_bearer = bearer_of(&other);
+        let mine_bearer = bearer_of(&mine);
+        let unknown = json!(uuid::Uuid::nil().to_string());
+
+        for (method, route, body) in &routes {
+            for (deployment, authorization) in [
+                (&mine["deployment_id"], None),
+                (&mine["deployment_id"], Some(other_bearer.as_str())),
+                (&mine["deployment_id"], Some("Bearer not-a-credential")),
+                (&unknown, Some(mine_bearer.as_str())),
+            ] {
+                let (status, _) = api
+                    .report(
+                        method.clone(),
+                        deployment,
+                        route,
+                        body,
+                        Some("application/json"),
+                        authorization,
+                    )
+                    .await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {route} {authorization:?}"
+                );
+            }
+        }
+        assert_eq!(api.events_of(&mine).await, []);
+        assert_eq!(
+            api.reported(&mine).await,
+            ("running".to_owned(), None, None, None)
+        );
+
+        // Each route takes the deployment's own credential.
+        for (method, route, body) in &routes {
+            let (status, _) = api
+                .report(
+                    method.clone(),
+                    &mine["deployment_id"],
+                    route,
+                    body,
+                    Some("application/json"),
+                    Some(&mine_bearer),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{method} {route}");
+        }
+        assert_eq!(api.events_of(&mine).await.len(), 1);
+        let (state, error, heartbeat, log) = api.reported(&mine).await;
+        assert_eq!((state.as_str(), error), ("succeeded", None));
+        assert!(heartbeat.is_some());
+        assert_eq!(log.as_deref(), Some(b"a log".as_slice()));
+        // The other deployment got nothing.
+        assert_eq!(api.events_of(&other).await, []);
+        assert_eq!(
+            api.reported(&other).await,
+            ("running".to_owned(), None, None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_report_route_checks_the_credential_before_it_reads_the_body() {
+        let api = Api::with_record("http-report-body-after-credential", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        // A body larger than any route takes gets 401 without the
+        // credential, so the server did not read it first.
+        let large = vec![b'x'; LOG_LIMIT + 1];
+        for (method, route) in [
+            (Method::POST, "events"),
+            (Method::PUT, "result"),
+            (Method::PUT, "log"),
+        ] {
+            let (status, _) = api
+                .report(
+                    method,
+                    &registered["deployment_id"],
+                    route,
+                    &large,
+                    Some("application/json"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_batch_sent_twice_stores_each_event_once() {
+        let api = Api::with_record("http-report-events", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let first = log_batch(&[0, 1], "first");
+
+        assert_eq!(
+            api.send_events(&registered, &first).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            api.send_events(&registered, &first).await,
+            StatusCode::NO_CONTENT
+        );
+        // A batch that repeats a number keeps the event stored under it.
+        assert_eq!(
+            api.send_events(&registered, &log_batch(&[1, 2], "second"))
+                .await,
+            StatusCode::NO_CONTENT
+        );
+
+        let stored = api.events_of(&registered).await;
+        let texts: Vec<(i64, &str)> = stored
+            .iter()
+            .map(|(number, event)| (*number, event["log"]["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(texts, [(0, "first 0"), (1, "first 1"), (2, "second 2")]);
+        // The server stores each event as the agent API writes it.
+        assert_eq!(
+            stored[0].1,
+            json!({ "log": {
+                "node": "00000000-0000-4000-8000-000000000002",
+                "severity": "info",
+                "text": "first 0",
+            } })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_records_its_time() {
+        let api = Api::with_record("http-report-heartbeat", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let before = OffsetDateTime::now_utc().unix_timestamp();
+
+        let (status, _) = api
+            .report(
+                Method::POST,
+                &registered["deployment_id"],
+                "heartbeat",
+                b"",
+                None,
+                Some(&bearer_of(&registered)),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (state, _, heartbeat, _) = api.reported(&registered).await;
+        assert_eq!(state, "running");
+        let heartbeat = heartbeat.unwrap();
+        assert!(
+            (before..=OffsetDateTime::now_utc().unix_timestamp()).contains(&heartbeat),
+            "{heartbeat}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_final_state_stays_after_a_later_event_or_result() {
+        let succeeded = json!("succeeded");
+        let failed = json!({ "failed": { "reason": "step 2 failed" } });
+        for (label, first, later, state, error) in [
+            (
+                "http-report-succeeded",
+                &succeeded,
+                &failed,
+                "succeeded",
+                None,
+            ),
+            (
+                "http-report-failed",
+                &failed,
+                &succeeded,
+                "failed",
+                Some("step 2 failed"),
+            ),
+        ] {
+            let api = Api::with_record(label, "[]", json!([])).await;
+            let registered = api.registered(&[PC_MAC]).await;
+            let error = error.map(str::to_owned);
+
+            assert_eq!(
+                api.send_result(&registered, first).await,
+                (StatusCode::NO_CONTENT, vec![])
+            );
+            // The same result again changes nothing.
+            assert_eq!(
+                api.send_result(&registered, first).await,
+                (StatusCode::NO_CONTENT, vec![])
+            );
+            // Another result is refused with the stored one.
+            let (status, body) = api.send_result(&registered, later).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{label}");
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), *first);
+            // A later event is stored and leaves the state.
+            assert_eq!(
+                api.send_events(&registered, &log_batch(&[7], "late")).await,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(api.events_of(&registered).await.len(), 1);
+            let (stored_state, stored_error, _, _) = api.reported(&registered).await;
+            assert_eq!((stored_state.as_str(), stored_error), (state, error));
+            // The PC is no longer running a deployment, so its next
+            // registration creates a new one.
+            let next = api.registered(&[PC_MAC]).await;
+            assert_ne!(next["deployment_id"], registered["deployment_id"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_final_log_is_stored_and_a_later_upload_replaces_it() {
+        let api = Api::with_record("http-report-log", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let bearer = bearer_of(&registered);
+        let line = "<![LOG[step 1]LOG]!><time=\"10:00:00.000+000\" date=\"12-23-2026\" \
+                    component=\"deployarr-agent\" context=\"\" type=\"1\" thread=\"1\" \
+                    file=\"\">\r\n";
+
+        let (status, _) = api
+            .report(Method::PUT, id, "log", line.as_bytes(), None, Some(&bearer))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            api.reported(&registered).await.3.as_deref(),
+            Some(line.as_bytes())
+        );
+        // The agent uploads its log after it reports its result.
+        api.send_result(&registered, &json!("succeeded")).await;
+        let (status, _) = api
+            .report(
+                Method::PUT,
+                id,
+                "log",
+                b"the whole log",
+                None,
+                Some(&bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            api.reported(&registered).await.3.as_deref(),
+            Some(b"the whole log".as_slice())
+        );
+        // A log over the limit is refused, and the stored one stays.
+        let large = vec![b'x'; LOG_LIMIT + 1];
+        let (status, _) = api
+            .report(Method::PUT, id, "log", &large, None, Some(&bearer))
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            api.reported(&registered).await.3.as_deref(),
+            Some(b"the whole log".as_slice())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_batch_or_result_that_does_not_parse_is_refused() {
+        let api = Api::with_record("http-report-unreadable", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let bearer = bearer_of(&registered);
+
+        let too_large = log_batch(&[0, u64::MAX], "line");
+        let (status, body) = api
+            .report(
+                Method::POST,
+                id,
+                "events",
+                too_large.as_bytes(),
+                Some("application/json"),
+                Some(&bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["unreadable"]["path"], "events[1].number");
+
+        let (status, body) = api
+            .report(
+                Method::POST,
+                id,
+                "events",
+                br#"{"events": [{"number": 0, "event": {"log": {"node": "x"}}}]}"#,
+                Some("application/json"),
+                Some(&bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["unreadable"]["path"], "events[0].event.log.node");
+
+        let (status, body) = api.send_result(&registered, &json!("running")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["unreadable"]["path"], ".");
+
+        for (method, route, body) in [
+            (Method::POST, "events", log_batch(&[0], "line")),
+            (Method::PUT, "result", json!("succeeded").to_string()),
+        ] {
+            let (status, _) = api
+                .report(
+                    method,
+                    id,
+                    route,
+                    body.as_bytes(),
+                    Some("text/plain"),
+                    Some(&bearer),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{route}");
+        }
+        assert_eq!(api.events_of(&registered).await, []);
+        assert_eq!(api.reported(&registered).await.0, "running");
     }
 }

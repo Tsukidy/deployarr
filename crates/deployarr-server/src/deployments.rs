@@ -8,14 +8,21 @@
 //! the record's task sequence, applies the record's variables and then the
 //! sequence's defaults, plans the program with no expansions, and freezes
 //! the content manifest. A default, the plan, or the manifest that fails
-//! stores the deployment as Failed.
+//! stores the deployment as Failed. When the PC's latest deployment failed
+//! the same way from the same inputs, the server stores nothing and answers
+//! that deployment.
 //!
-//! A PC has at most one running deployment. A registration that finds one,
+//! A PC has at most one running deployment. A registration looks for a
+//! running deployment whose PC reported the matched record's MAC address,
+//! so it finds the PC's deployment also after an admin moved the PC's
+//! record to another of its MAC addresses. A registration that finds one,
 //! such as one that the agent sent again after a crash, answers that
 //! deployment with a new credential while the agent has made no call with
 //! the old one, and the old credential stops working. After the agent's
 //! first call it answers that the deployment is running, with no
-//! credential.
+//! credential. When the PCs of two running deployments reported that MAC
+//! address, the server cannot tell which PC registers, and answers that the
+//! MAC address is ambiguous.
 //!
 //! Each deployment has a random [`Credential`]. The server stores only its
 //! SHA-256, and [`authorize`] checks a credential against it and records
@@ -24,12 +31,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
-use deployarr_core::image::Images;
+use deployarr_core::deployment::DeploymentId;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Program;
+use deployarr_core::save::CheckInputs;
 use deployarr_core::sequence::AuthoredSequence;
 use deployarr_core::store::Vars;
 use serde_json::json;
@@ -57,20 +64,27 @@ pub enum Outcome {
     /// The PC already had a running deployment whose agent had made a call
     /// with its credential. It holds the deployment's ID, and no
     /// credential.
-    Running(Uuid),
+    Running(DeploymentId),
     /// It created a deployment and stored it as Failed.
     Failed(FailedDeployment),
+    /// The plan failed as the latest deployment of the record's MAC address
+    /// did, from the same task sequence, version, and variables, with the
+    /// same error. It stored nothing, and holds that deployment.
+    FailedAgain(FailedDeployment),
     /// No pre-staged record matches a usable MAC address, and it created no
     /// deployment.
     NoMatch,
-    /// Records match more than one of the PC's MAC addresses, and it created
-    /// no deployment.
+    /// Records match more than one of the PC's MAC addresses, or the PCs of
+    /// more than one running deployment reported the matched record's MAC
+    /// address. It created no deployment and changed none.
     Ambiguous(Vec<MacAddress>),
 }
 
-/// Registers the PC whose identity facts are `facts`.
+/// Registers the PC whose identity facts are `facts`. Planning reads its
+/// images and readiness defaults from `inputs`, the save check's inputs.
 pub async fn register(
     pool: &SqlitePool,
+    inputs: &CheckInputs,
     facts: &[IdentityFact],
     now: OffsetDateTime,
 ) -> anyhow::Result<Outcome> {
@@ -102,10 +116,22 @@ pub async fn register(
         .context("build the wipe authority of a pre-staged match")?;
 
     for _ in 0..REGISTER_ATTEMPTS {
-        if let Some(running) = resume(pool, record.mac).await? {
-            return Ok(running);
+        match running(pool, record.mac).await?.as_slice() {
+            [] => {}
+            [id] => match resume(pool, id).await? {
+                Some(outcome) => return Ok(outcome),
+                // The deployment ended, or its agent made its first call,
+                // since the read. Look again.
+                None => continue,
+            },
+            _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
-        let planned = plan_deployment(pool, &record).await?;
+        let planned = plan_deployment(pool, inputs, &record).await?;
+        if let Err(error) = &planned.result
+            && let Some(failed) = failed_again(pool, &record, &planned, error).await?
+        {
+            return Ok(Outcome::FailedAgain(failed));
+        }
         if let Some(outcome) = insert(pool, &record, &authority, planned, now).await? {
             return Ok(outcome);
         }
@@ -127,7 +153,11 @@ struct Planned {
 /// freezes its manifest. An error that the deployment's inputs cause goes in
 /// `result`. An error that the server causes, such as a database error,
 /// fails the call.
-async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<Planned> {
+async fn plan_deployment(
+    pool: &SqlitePool,
+    inputs: &CheckInputs,
+    record: &Record,
+) -> anyhow::Result<Planned> {
     let (sequence_version, document) = sequences::latest(pool, &record.task_sequence)
         .await?
         .with_context(|| {
@@ -152,13 +182,13 @@ async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<P
             result: Err(error.to_string()),
         });
     }
-    // The server stores no images, add-ons, or readiness settings yet, so it
-    // plans as the save check does.
+    // Planning takes the save check's images and readiness defaults. Its
+    // expansions belong to each deployment.
     let program = match plan(
         &sequence,
         &Expansions::new(),
-        &Images::new(),
-        &ReadinessDefaults::default(),
+        &inputs.images,
+        &inputs.readiness,
     ) {
         Ok(program) => program,
         Err(errors) => {
@@ -179,6 +209,53 @@ async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<P
         variables,
         result,
     })
+}
+
+/// The latest deployment of the record's MAC address, when it failed with
+/// `error` and has the task sequence, version, and variables that `planned`
+/// has. `None` otherwise, such as when the latest deployment succeeded.
+///
+/// The server plans every registration again before it looks, because the
+/// content library is an input that the stored deployment does not record.
+/// So an upload of the missing content takes effect at the next
+/// registration. `created_at` holds whole seconds, so the row ID, which
+/// grows with each insert, breaks a tie.
+async fn failed_again(
+    pool: &SqlitePool,
+    record: &Record,
+    planned: &Planned,
+    error: &str,
+) -> anyhow::Result<Option<FailedDeployment>> {
+    type Latest = (String, String, String, i64, Option<String>, String);
+    let latest: Option<Latest> = sqlx::query_as(
+        "SELECT id, state, sequence_id, sequence_version, error, variables FROM deployments \
+         WHERE mac = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(record.mac.to_string())
+    .fetch_optional(pool)
+    .await
+    .context("read the latest deployment of a MAC address")?;
+    let Some((id, state, sequence_id, version, stored_error, variables)) = latest else {
+        return Ok(None);
+    };
+    let same = state == "failed"
+        && sequence_id == record.task_sequence.as_str()
+        && version == i64::from(planned.sequence_version)
+        && stored_error.as_deref() == Some(error);
+    if !same {
+        return Ok(None);
+    }
+    let stored: serde_json::Value = serde_json::from_str(&variables)
+        .with_context(|| format!("the stored variables of {id}"))?;
+    if stored != serde_json::to_value(&planned.variables).context("write the variables")? {
+        return Ok(None);
+    }
+    Ok(Some(FailedDeployment {
+        deployment_id: DeploymentId(
+            Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?,
+        ),
+        error: error.to_owned(),
+    }))
 }
 
 /// Stores a planned deployment with a new credential. Returns `None` when
@@ -246,37 +323,76 @@ async fn insert(
     } = planned;
     Ok(Some(match result {
         Ok((program, manifest)) => Outcome::Created(Registered {
-            deployment_id: id,
+            deployment_id: DeploymentId(id),
             program,
             variables,
             manifest,
             credential,
         }),
         Err(error) => Outcome::Failed(FailedDeployment {
-            deployment_id: id,
+            deployment_id: DeploymentId(id),
             error,
         }),
     }))
 }
 
-/// The running deployment of the PC whose record has `mac`. While its agent
-/// has made no call with its credential, it is [`Outcome::Resumed`] with a
-/// new credential that replaces the stored one. After that call it is
-/// [`Outcome::Running`]. `None` when the PC has none.
-async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Outcome>> {
+/// The IDs of the running deployments whose PC reported `mac`, the MAC
+/// address of the record that a registration matched.
+///
+/// A deployment keeps the PC's usable MAC facts in its wipe authority, as
+/// the agent sent them. They compare as [`MacAddress`] values, so case and
+/// separator do not matter. A deployment matched through a record for
+/// `mac` is among them, because its PC reported `mac`. The server reads
+/// every running deployment, and there is one for each PC that deploys at
+/// that moment.
+async fn running(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, authority FROM deployments WHERE state = 'running'")
+            .fetch_all(pool)
+            .await
+            .context("read the running deployments")?;
+    let mut found = Vec::new();
+    for (id, authority) in rows {
+        let authority: serde_json::Value = serde_json::from_str(&authority)
+            .with_context(|| format!("the stored wipe authority of {id}"))?;
+        let facts = authority
+            .pointer("/pre_staged_match/facts")
+            .and_then(serde_json::Value::as_array);
+        let reported = facts.into_iter().flatten().any(|fact| {
+            fact["kind"] == "mac"
+                && fact["value"]
+                    .as_str()
+                    .and_then(|value| value.parse::<MacAddress>().ok())
+                    == Some(mac)
+        });
+        if reported {
+            found.push(id);
+        }
+    }
+    Ok(found)
+}
+
+/// The running deployment `id`. While its agent has made no call with its
+/// credential, it is [`Outcome::Resumed`] with a new credential that
+/// replaces the stored one. After that call it is [`Outcome::Running`].
+/// `None` when it is no longer running, or when its agent made its first
+/// call between the read and the credential's replacement, so the caller
+/// looks again.
+async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> {
     let row: Option<(String, Option<String>, String, bool)> = sqlx::query_as(
         "SELECT id, program, variables, credential_used FROM deployments \
-         WHERE mac = ? AND state = 'running'",
+         WHERE id = ? AND state = 'running'",
     )
-    .bind(mac.to_string())
+    .bind(id)
     .fetch_optional(pool)
     .await
     .context("read the PC's running deployment")?;
     let Some((id, program, variables, used)) = row else {
         return Ok(None);
     };
-    let deployment_id =
-        Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?;
+    let deployment_id = DeploymentId(
+        Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?,
+    );
     if used {
         return Ok(Some(Outcome::Running(deployment_id)));
     }
@@ -473,8 +589,15 @@ mod tests {
         let mut registrations = tokio::task::JoinSet::new();
         for _ in 0..8 {
             let pool = pool.clone();
-            registrations
-                .spawn(async move { register(&pool, &[mac("00:15:5d:01:02:03")], now).await });
+            registrations.spawn(async move {
+                register(
+                    &pool,
+                    &CheckInputs::default(),
+                    &[mac("00:15:5d:01:02:03")],
+                    now,
+                )
+                .await
+            });
         }
         let mut ids = BTreeSet::new();
         let mut created = 0;
@@ -516,14 +639,18 @@ mod tests {
             pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
         pre_staged::create(&pool, record).await.unwrap();
 
-        let Outcome::Created(registered) = register(&pool, &[mac("00:15:5D:01:02:03")], now)
-            .await
-            .unwrap()
-        else {
+        let Outcome::Created(registered) = register(
+            &pool,
+            &CheckInputs::default(),
+            &[mac("00:15:5D:01:02:03")],
+            now,
+        )
+        .await
+        .unwrap() else {
             panic!("no deployment");
         };
 
-        let id = registered.deployment_id;
+        let id = registered.deployment_id.0;
         assert!(authorize(&pool, id, &registered.credential).await.unwrap());
         let other = Credential::from_random_bytes([7; 32]);
         assert!(!authorize(&pool, id, &other).await.unwrap());
@@ -534,11 +661,16 @@ mod tests {
         );
         // The agent has made a call, so a repeated registration gets no new
         // credential, and the agent's credential keeps working.
-        let again = register(&pool, &[mac("00:15:5D:01:02:03")], now)
-            .await
-            .unwrap();
+        let again = register(
+            &pool,
+            &CheckInputs::default(),
+            &[mac("00:15:5D:01:02:03")],
+            now,
+        )
+        .await
+        .unwrap();
         assert!(
-            matches!(again, Outcome::Running(running) if running == id),
+            matches!(again, Outcome::Running(running) if running.0 == id),
             "{again:?}"
         );
         assert!(authorize(&pool, id, &registered.credential).await.unwrap());

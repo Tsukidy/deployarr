@@ -3,19 +3,21 @@
 //! `tests/service.rs` runs a deployment at the fixed paths.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use deployarr_core::program::Instr;
 use deployarr_core::sequence::NodeId;
 use deployarr_engine::{FileStorage, StepOutcome, StepResult, load};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
-use super::{CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, run};
+use super::{CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run};
 use crate::content::ContentFolder;
 use crate::folder;
 use crate::reboot::Reboot;
 use crate::service::ServiceControl;
-use crate::testing::{TestDir, command, id, id_text, powershell, restart, sequence, set_variable};
+use crate::testing::{
+    TestDir, command, id, id_text, powershell, restart, sequence, set_variable, step,
+};
 
 /// A call of [`FakeReboot`], with what the state file held at the time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +304,281 @@ fn a_failed_run_sets_the_service_to_demand_start_and_keeps_the_state() {
     );
     let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
     assert_eq!(count(&log, "now starts only on demand"), 1, "{log}");
+}
+
+/// Makes a junction at `link` that points to the folder `target`.
+fn junction(link: &Path, target: &Path) {
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("run mklink");
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// The names in the folder `dir`.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .expect("read the folder")
+        .map(|entry| {
+            entry
+                .expect("read an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A finished run deletes the whole Deployarr folder: the state folder,
+/// `scripts` with a file that a step left in it, and any other file, such as
+/// the agent config file. The log stays. A first run whose service cannot be
+/// deleted keeps the folder, so the test sees what the second run deletes.
+#[test]
+fn a_finished_run_deletes_the_deployarr_folder_and_keeps_the_log() {
+    let dir = TestDir::create("deployment-paths");
+    let out = path(&dir, "script.txt");
+    let steps = deployment(vec![
+        powershell(2, "write.ps1", &["hello", &out]),
+        step(
+            3,
+            json!({ "run_command": {
+                "command": r#"cmd.exe /d /c copy /y /b "%_StepDir%\data.txt" "%_StepDir%\..\left.txt""#,
+                "working_dir": null,
+                "files": [{ "name": "data.txt", "content": "data.txt" }],
+            } }),
+        ),
+    ]);
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    std::fs::write(content.dir().join("data.txt"), "data").expect("write the step file");
+    let paths = Paths::in_folder(dir.path());
+    let deployment = create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    // A stand-in for the agent config file, which `install` copies into the
+    // folder from M2 on.
+    std::fs::write(paths.root.join("agent.toml"), "").expect("write the config file");
+
+    let error = run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService {
+            fail_delete: true,
+            ..FakeService::default()
+        },
+    )
+    .expect_err("the service delete fails");
+    assert!(matches!(error, RunError::DeleteService(..)), "{error:?}");
+    assert_eq!(
+        std::fs::read_to_string(&out).expect("the script wrote its file"),
+        "hello"
+    );
+    assert_eq!(names(&paths.root), ["agent.toml", "scripts", "state"]);
+    assert_eq!(names(&paths.scripts), ["left.txt"]);
+
+    let mut service = FakeService::default();
+    assert_eq!(
+        run(
+            content.dir(),
+            &paths,
+            &mut FakeReboot::new(&paths),
+            &mut service,
+        )
+        .expect("the run finishes"),
+        Ended::Finished(deployment)
+    );
+    assert_eq!(service.calls, [ServiceCall::Delete]);
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    assert_eq!(
+        count(
+            &log,
+            "Deleted the DeployarrAgent service, if it was installed, and the Deployarr folder"
+        ),
+        1,
+        "{log}"
+    );
+}
+
+/// The finish's deletes and the remove command succeed on a folder that is
+/// partly gone, and on a folder that is gone.
+#[test]
+fn the_deletes_succeed_on_a_folder_that_is_partly_gone_or_gone() {
+    // The finish, after a crash that deleted `scripts` but not the state.
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    let paths = Paths::in_folder(dir.path());
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService {
+            fail_delete: true,
+            ..FakeService::default()
+        },
+    )
+    .expect_err("the service delete fails");
+    let _ = std::fs::remove_dir_all(&paths.scripts);
+    assert_eq!(names(&paths.root), ["state"]);
+    run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+    )
+    .expect("the run finishes");
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+
+    // Remove, with only `scripts` left.
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    std::fs::create_dir_all(paths.scripts.join(id_text(2))).expect("make a step folder");
+    std::fs::write(paths.scripts.join("left.ps1"), "").expect("write a script file");
+    remove(&paths).expect("remove deletes the rest");
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+
+    // Remove, with the folder gone.
+    remove(&paths).expect("remove succeeds with nothing to delete");
+}
+
+/// A delete that fails ends the finished run with an error that names the
+/// path and `deployarr-agent remove`. The state file, which goes last, is
+/// still there, and remove deletes the rest once the file is free.
+#[test]
+fn a_failed_delete_names_the_path_and_keeps_the_state_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    let paths = Paths::in_folder(dir.path());
+    let deployment = create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService {
+            fail_delete: true,
+            ..FakeService::default()
+        },
+    )
+    .expect_err("the service delete fails");
+    std::fs::create_dir_all(&paths.scripts).expect("make the scripts folder");
+    // A file that another process holds open with no sharing cannot be
+    // deleted.
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .share_mode(0)
+        .open(paths.scripts.join("held.txt"))
+        .expect("hold a file");
+
+    let error = run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+    )
+    .expect_err("the folder delete fails");
+    assert!(
+        matches!(&error, RunError::DeleteFolder(finished, _) if *finished == deployment),
+        "{error:?}"
+    );
+    let text = error.to_string();
+    assert!(text.contains(&*paths.scripts.to_string_lossy()), "{text}");
+    assert!(text.contains("deployarr-agent remove"), "{text}");
+    assert!(
+        paths.state.join(FileStorage::STATE).exists(),
+        "the state file is gone"
+    );
+
+    drop(held);
+    remove(&paths).expect("remove deletes the rest");
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+}
+
+/// A junction or a symbolic link in the folder goes as a link, and its
+/// target stays. The agent runs as LocalSystem, so a delete that followed a
+/// link could delete files outside the folder.
+#[test]
+fn the_deletes_remove_links_in_the_folder_and_keep_their_targets() {
+    let dir = TestDir::create("deployment-paths");
+    let outside = dir.file("outside");
+    std::fs::create_dir(&outside).expect("make the outside folder");
+    std::fs::write(outside.join("keep.txt"), "keep").expect("write the outside file");
+    let paths = Paths::in_folder(dir.path());
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    let step_folder = paths.scripts.join(id_text(2));
+    std::fs::create_dir_all(&step_folder).expect("make a step folder");
+    std::fs::create_dir(&paths.state).expect("make the state folder");
+    junction(&paths.root.join("junction"), &outside);
+    junction(&step_folder.join("junction"), &outside);
+    std::os::windows::fs::symlink_dir(&outside, paths.root.join("folder-link"))
+        .expect("make a folder link");
+    std::os::windows::fs::symlink_file(outside.join("keep.txt"), paths.state.join("file-link"))
+        .expect("make a file link");
+
+    remove(&paths).expect("remove deletes the folder");
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+    assert_eq!(names(&outside), ["keep.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("keep.txt")).expect("read the outside file"),
+        "keep"
+    );
+}
+
+/// A Deployarr folder that is itself a junction is refused, and nothing in
+/// its target is deleted.
+#[test]
+fn the_deletes_refuse_a_deployarr_folder_that_is_a_junction() {
+    let dir = TestDir::create("deployment-paths");
+    let outside = dir.file("outside");
+    std::fs::create_dir(&outside).expect("make the outside folder");
+    std::fs::write(outside.join("keep.txt"), "keep").expect("write the outside file");
+    let paths = Paths::in_folder(dir.path());
+    junction(&paths.root, &outside);
+
+    let error = remove(&paths).expect_err("remove refuses the junction");
+    let text = error.to_string();
+    assert!(text.contains("junction or a symbolic link"), "{text}");
+    assert!(text.contains(&*paths.root.to_string_lossy()), "{text}");
+    assert_eq!(names(&outside), ["keep.txt"]);
+}
+
+/// The install command works after a finished run and after remove, and the
+/// folder that it makes again passes the folder check, so it has the
+/// protected DACL.
+#[test]
+fn install_works_after_a_finished_run_and_after_remove() {
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    let paths = Paths::in_folder(dir.path());
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    run(
+        content.dir(),
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+    )
+    .expect("the run finishes");
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+
+    create(&steps.file("sequence.json"), &paths).expect("install after the finished run");
+    folder::ensure(&paths.root).expect("the new folder passes the check");
+    remove(&paths).expect("remove deletes the deployment");
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+
+    create(&steps.file("sequence.json"), &paths).expect("install after remove");
+    folder::ensure(&paths.root).expect("the new folder passes the check");
 }
 
 #[test]

@@ -411,10 +411,10 @@ impl BuiltinAction {
 macro_rules! action_kinds {
     (
         $(#[$meta:meta])*
-        pub enum $name:ident { $($kind:ident,)* }
+        pub enum $name:ident { $($(#[$kind_meta:meta])* $kind:ident,)* }
     ) => {
         $(#[$meta])*
-        pub enum $name { $($kind,)* }
+        pub enum $name { $($(#[$kind_meta])* $kind,)* }
 
         impl $name {
             /// Every kind, once each, in the order of declaration.
@@ -429,9 +429,15 @@ action_kinds! {
     ///
     /// Planning asks which actions an unexpanded deferred step might hold, and
     /// it has no value of each action at hand. A kind answers such questions.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    ///
+    /// It is written as the action's tag in the task sequence JSON, such as
+    /// `"run_powershell"`, so an event's step start names the action as the
+    /// sequence does.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
     pub enum ActionKind {
         RunCommand,
+        #[serde(rename = "run_powershell")]
         RunPowerShell,
         SetVariable,
         Restart,
@@ -442,7 +448,9 @@ action_kinds! {
         InstallApplications,
         InstallUpdates,
         VerifyDrivers,
+        #[serde(rename = "enable_bitlocker")]
         EnableBitLocker,
+        #[serde(rename = "suspend_bitlocker")]
         SuspendBitLocker,
         CheckReadiness,
         ActivateWindows,
@@ -1399,7 +1407,8 @@ pub struct ProcessorCheck {
 }
 
 /// The readiness check defaults of one image kind: every check set.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KindDefaults {
     pub memory: MemoryCheck,
     pub disk: DiskCheck,
@@ -1432,7 +1441,8 @@ impl KindDefaults {
 /// minimum inside each kind, with the UEFI and TPM checks set to warn. The
 /// Secure Boot check warns for every kind, because Windows 11 requires
 /// firmware that can run Secure Boot, not Secure Boot turned on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReadinessDefaults {
     pub windows_11: KindDefaults,
     pub windows_10: KindDefaults,

@@ -54,7 +54,7 @@ DeployShared has no file hash. The value in its row is a git commit ID, not a SH
 
 ## ConfigMgr 2509
 
-`tools/re/configmgr-osd/reproduce.sh` downloads the installer, checks its SHA-256, and unpacks it and every MSI and CAB inside it. It then writes the MDT search results, an inventory of `OSD/bin/x64`, and a catalog of every step's executable and variables. It needs `7z` (`apt-get install -y p7zip-full`), `msiextract`, and a Python with `pefile`:
+`tools/re/configmgr-osd/reproduce.sh` downloads the installer, checks its SHA-256, and unpacks it and every MSI and CAB inside it. It then writes the MDT search results, an inventory of `OSD/bin/x64`, and a catalog of every step's executable and variables. It needs `7z` (`apt-get install -y 7zip`), `msiextract`, and a Python with `pefile`:
 
 ```bash
 python3 -m venv "$SCRATCH/venv" && "$SCRATCH/venv/bin/pip" install pefile dnfile dncil
@@ -140,7 +140,7 @@ For a later add-on, pass the new link and SHA-256 as the second and third argume
 
 The script downloads each catalog CAB to the folder you pass and unpacks it there with `7z`. It reads every `en-us` x64 ESD that the catalog lists. Each catalog lists two, a `CLIENTCONSUMER_RET` ESD and a `CLIENTBUSINESS_VOL` ESD. It requests each ESD at the `http://` URL that the catalog gives. It reads `sources/install.wim` and `sources/boot.wim` in each ISO. It finds them through the ISO's UDF file system with pycdlib, and maps each file's extents to offsets in the ISO. From each ESD and WIM, it requests only the 256 KiB blocks that hold the 208-byte header and the XML data, through HTTP range requests. For an ISO, it also requests the blocks that hold the UDF structures pycdlib reads and the file entry of each WIM. It writes nothing outside the folder you pass.
 
-It needs Python 3.10 or later, pycdlib 1.14.0, and `7z` (`apt-get install -y p7zip-full`):
+It needs Python 3.10 or later, pycdlib 1.14.0, and `7z` (`apt-get install -y 7zip`):
 
 ```bash
 python3 -m venv "$SCRATCH/venv" && "$SCRATCH/venv/bin/pip" install pycdlib==1.14.0

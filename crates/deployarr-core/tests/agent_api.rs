@@ -1,16 +1,18 @@
 //! The serde forms of the agent API: the registration, its answer, the
-//! content manifest, the credential, and the agent config file.
+//! content manifest, the credential, the events and the result, and the
+//! agent config file.
 
-use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::action::{ActionKind, ReadinessDefaults};
 use deployarr_core::agent_api::{
-    AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, FailedDeployment,
-    ManifestEntry, RegisterAnswer, Registered, Registration, ServerUrl, ServerUrlError, Sha256,
-    Sha256Error,
+    AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, DeploymentResult,
+    Event, EventBatch, FailedDeployment, ManifestEntry, NumberedEvent, RegisterAnswer, Registered,
+    Registration, ServerUrl, ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
 };
+use deployarr_core::deployment::DeploymentId;
 use deployarr_core::image::Images;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, Resolver};
 use deployarr_core::plan::{Expansions, plan};
-use deployarr_core::sequence::AuthoredSequence;
+use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use serde_json::json;
 use uuid::Uuid;
@@ -110,7 +112,7 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
         )
         .unwrap();
     let answer = RegisterAnswer::Registered(Registered {
-        deployment_id: Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef),
+        deployment_id: DeploymentId(Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef)),
         program,
         variables,
         manifest: vec![ManifestEntry {
@@ -142,7 +144,7 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
 
 #[test]
 fn the_other_answers_have_their_own_forms() {
-    let id = Uuid::from_u128(1);
+    let id = DeploymentId(Uuid::from_u128(1));
     for (answer, written) in [
         (RegisterAnswer::NoMatch, json!("no_match")),
         (
@@ -178,6 +180,229 @@ fn the_other_answers_have_their_own_forms() {
             serde_json::from_value::<RegisterAnswer>(written).unwrap(),
             answer
         );
+    }
+}
+
+#[test]
+fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
+    let node = NodeId(Uuid::from_u128(2));
+    let written = json!({ "events": [
+        { "number": 0, "event": { "step_start": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "kind": "run_powershell",
+            "templates": ["%ComputerName%"],
+        } } },
+        { "number": 1, "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "warning",
+            "text": "a line",
+        } } },
+        { "number": 2, "event": { "step_end": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "end": { "failed": { "reason": "the step failed with code 5" } },
+        } } },
+        { "number": 3, "event": { "step_end": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "end": { "reboot": { "rerun": true } },
+        } } },
+        { "number": 4, "event": { "step_end": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "end": "succeeded",
+        } } },
+    ] });
+    let batch = EventBatch {
+        events: vec![
+            NumberedEvent {
+                number: 0,
+                event: Event::StepStart {
+                    node,
+                    kind: ActionKind::RunPowerShell,
+                    templates: vec!["%ComputerName%".into()],
+                },
+            },
+            NumberedEvent {
+                number: 1,
+                event: Event::Log {
+                    node,
+                    severity: Severity::Warning,
+                    text: "a line".into(),
+                },
+            },
+            NumberedEvent {
+                number: 2,
+                event: Event::StepEnd {
+                    node,
+                    end: StepEnd::Failed {
+                        reason: "the step failed with code 5".into(),
+                    },
+                },
+            },
+            NumberedEvent {
+                number: 3,
+                event: Event::StepEnd {
+                    node,
+                    end: StepEnd::Reboot { rerun: true },
+                },
+            },
+            NumberedEvent {
+                number: 4,
+                event: Event::StepEnd {
+                    node,
+                    end: StepEnd::Succeeded,
+                },
+            },
+        ],
+    };
+    assert_eq!(serde_json::to_value(&batch).unwrap(), written);
+    assert_eq!(
+        serde_json::from_value::<EventBatch>(written).unwrap(),
+        batch
+    );
+    // An event without its number, or with a field it does not have, is
+    // refused.
+    for bad in [
+        json!({ "events": [{ "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "info",
+            "text": "a line",
+        } } }] }),
+        json!({ "events": [{ "number": 0, "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "info",
+            "text": "a line",
+            "extra": 1,
+        } } }] }),
+        json!({ "events": [{ "number": -1, "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "debug",
+            "text": "a line",
+        } } }] }),
+    ] {
+        assert!(
+            serde_json::from_value::<EventBatch>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn an_action_kind_is_written_as_its_actions_tag() {
+    for (kind, tag) in [
+        (ActionKind::RunCommand, "run_command"),
+        (ActionKind::RunPowerShell, "run_powershell"),
+        (ActionKind::ApplyOsImage, "apply_os_image"),
+        (ActionKind::EnableBitLocker, "enable_bitlocker"),
+        (ActionKind::SuspendBitLocker, "suspend_bitlocker"),
+        (
+            ActionKind::AddProvisioningPackage,
+            "add_provisioning_package",
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(tag));
+    }
+    for kind in ActionKind::ALL {
+        let written = serde_json::to_value(kind).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ActionKind>(written).unwrap(),
+            *kind
+        );
+    }
+}
+
+#[test]
+fn a_deployment_id_reads_only_the_guid_forms_of_a_task_sequence() {
+    let id = DeploymentId(Uuid::from_u128(0xe2b6a5f1_4c3d_4b2a_9f8e_7d6c5b4a3f21));
+    let failed = |text: &str| json!({ "failed": { "deployment_id": text, "error": "e" } });
+    let running = |text: &str| json!({ "running": { "deployment_id": text } });
+    for text in [
+        "e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21",
+        "E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21",
+        "{e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21}",
+        "{E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21}",
+    ] {
+        assert_eq!(
+            serde_json::from_value::<RegisterAnswer>(failed(text)).unwrap(),
+            RegisterAnswer::Failed(FailedDeployment {
+                deployment_id: id,
+                error: "e".into(),
+            }),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_value::<RegisterAnswer>(running(text)).unwrap(),
+            RegisterAnswer::Running { deployment_id: id },
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_value::<DeploymentId>(json!(text)).unwrap(),
+            id
+        );
+    }
+    for text in [
+        "urn:uuid:e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21",
+        "e2b6a5f14c3d4b2a9f8e7d6c5b4a3f21",
+    ] {
+        for written in [failed(text), running(text)] {
+            assert!(
+                serde_json::from_value::<RegisterAnswer>(written.clone()).is_err(),
+                "{written}"
+            );
+        }
+        assert!(serde_json::from_value::<DeploymentId>(json!(text)).is_err());
+    }
+}
+
+#[test]
+fn a_deployment_result_is_succeeded_or_failed_with_a_reason() {
+    for (result, written) in [
+        (DeploymentResult::Succeeded, json!("succeeded")),
+        (
+            DeploymentResult::Failed {
+                reason: "step 3 failed".into(),
+            },
+            json!({ "failed": { "reason": "step 3 failed" } }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&result).unwrap(), written);
+        assert_eq!(
+            serde_json::from_value::<DeploymentResult>(written).unwrap(),
+            result
+        );
+    }
+    assert!(serde_json::from_value::<DeploymentResult>(json!("running")).is_err());
+}
+
+#[test]
+fn a_registered_answer_refuses_a_deployment_id_in_the_urn_or_simple_form() {
+    let program = plan(
+        &AuthoredSequence::from_json(M1_SAMPLE).unwrap(),
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .unwrap();
+    let answer = RegisterAnswer::Registered(Registered {
+        deployment_id: DeploymentId(Uuid::from_u128(0xe2b6a5f1_4c3d_4b2a_9f8e_7d6c5b4a3f21)),
+        program,
+        variables: Vars::new(),
+        manifest: vec![],
+        credential: Credential::from_random_bytes([1; 32]),
+    });
+    let written = serde_json::to_value(&answer).unwrap();
+    for (text, reads) in [
+        ("{E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21}", true),
+        ("E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21", true),
+        ("urn:uuid:e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21", false),
+        ("e2b6a5f14c3d4b2a9f8e7d6c5b4a3f21", false),
+    ] {
+        let mut changed = written.clone();
+        changed["registered"]["deployment_id"] = json!(text);
+        let read = serde_json::from_value::<RegisterAnswer>(changed);
+        if reads {
+            assert_eq!(read.unwrap(), answer, "{text}");
+        } else {
+            assert!(read.is_err(), "{text}");
+        }
     }
 }
 
