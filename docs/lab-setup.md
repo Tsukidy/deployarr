@@ -839,7 +839,7 @@ tzutil /s "UTC"
 
 Microsoft's [tzutil](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tzutil) page gives `tzutil [/?] [/g] [/s <timezoneID>[_dstoff]] [/l]`, where `/g` "Displays the current time zone ID". It says of the ID, "Your value must be surrounded by quotes" (checked on 2026-12-23). `tzutil /g` then prints `UTC`.
 
-Windows keeps its own UTC until the next start of the VM. Until then, its clock runs ahead by the offset of the zone that Setup chose, 8 hours for `Pacific Standard Time` (inferred, not run). After [Start the VM after the install](#start-the-vm-after-the-install), run these two commands in a Command Prompt to check the zone and the clock:
+Windows keeps its own UTC until the next start of the VM. Until then, its clock runs ahead by the offset of the zone that Setup chose. In the lab run for [#809](https://github.com/Tsukidy/deployarr/issues/809) on 2026-12-23, Setup had chosen `Pacific Standard Time`, and Windows' UTC was 8 hours ahead of `date -u` on the lab host. Right after `tzutil /s "UTC"`, `tzutil /g` printed `UTC`, and Windows' UTC and its local time were both still 8 hours ahead. Windows also wrote that local time to the real-time clock, and QEMU reported an `RTC_CHANGE` event with an offset of 28799 seconds. So a restart of Windows in the same QEMU process likely keeps the gap (inferred, not run). A new start of the VM ends it, because QEMU starts the clock afresh at the host's UTC. After [Start the VM after the install](#start-the-vm-after-the-install), run these two commands in a Command Prompt to check the zone and the clock:
 
 ```bat
 tzutil /g
@@ -849,7 +849,7 @@ tzutil /g
 powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('o')"
 ```
 
-The first prints `UTC`. The second prints Windows' UTC, which matches `date -u` on the lab host within a few seconds (inferred, not run).
+The first prints `UTC`. The second prints Windows' UTC, which matches `date -u` on the lab host within a few seconds. In the lab run for #809, Windows' UTC was within 2 seconds of the host's UTC at the press of Enter, at a new start of the VM and again after a restart of Windows. The gap includes the time that PowerShell takes to start.
 
 ### Install NetKVM
 
