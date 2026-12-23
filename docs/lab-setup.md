@@ -831,6 +831,30 @@ Windows is then not in audit mode. At each start, it signs in the user with no p
 
 The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. The M1 check needs no answer on audit mode, because the VM runs Windows with the local account, and the [lab run of #658](research/m1-check-windows-11-26300.9457.md#result) did the M1 check in it. Whether the M2 check can run in audit mode, and how the VM leaves it without a network, stay unknown, because the M2 check has not run.
 
+### Set the time zone to UTC
+
+Set Windows' time zone to UTC, because the VM's real-time clock holds the host's UTC and Windows reads that clock as local time. `vm.sh` passes QEMU no `-rtc` option, and QEMU 10.2.1 starts the clock at UTC by default ([`system/rtc.c`](https://github.com/qemu/qemu/blob/v10.2.1/system/rtc.c#L37-L41)). With UTC as its zone, Windows' local time and its UTC both match the host's UTC.
+
+Open Command Prompt as administrator, and run this command:
+
+```bat
+tzutil /s "UTC"
+```
+
+Microsoft's [tzutil](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tzutil) page gives `tzutil [/?] [/g] [/s <timezoneID>[_dstoff]] [/l]`, where `/g` "Displays the current time zone ID". It says of the ID, "Your value must be surrounded by quotes" (checked on 2026-12-23). `tzutil /g` then prints `UTC`.
+
+After the change, Windows keeps its own UTC, still ahead by the offset of the zone that Setup chose, likely until the next start of the VM. The #633 run did not run this step. The lab run for [#809](https://github.com/Tsukidy/deployarr/issues/809) on 2026-12-23 ran it in the kept M1 VM, after the rest of this how-to and the M1 check, not right after the out-of-box experience. Its evidence is in [#825](https://github.com/Tsukidy/deployarr/pull/825), and "inferred, not run" in this step refers to that run. In that run, Setup had chosen `Pacific Standard Time`, and Windows' UTC was 8 hours ahead of `date -u` on the lab host. Right after `tzutil /s "UTC"`, `tzutil /g` printed `UTC`, and Windows' UTC and its local time were both still 8 hours ahead. Windows also wrote that local time to the real-time clock, and QEMU reported an `RTC_CHANGE` event with an offset of 28799 seconds. So a restart of Windows in the same QEMU process likely keeps the gap (inferred, not run). A new start of the VM ends it, because QEMU starts the clock afresh at the host's UTC. After [Start the VM after the install](#start-the-vm-after-the-install), run these two commands in a Command Prompt to check the zone and the clock:
+
+```bat
+tzutil /g
+```
+
+```bat
+powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('o')"
+```
+
+The first prints `UTC`. The second prints Windows' UTC, which matches `date -u` on the lab host within a few seconds. In the lab run for #809, Windows' UTC was within 2 seconds of the host's UTC at the press of Enter, at a new start of the VM and again after a restart of Windows. The gap includes the time that PowerShell takes to start.
+
 ### Install NetKVM
 
 Once Windows shows a desktop, install the `NetKVM` driver, so that the M2 agent reaches the server. Open Command Prompt as administrator, and run this command with the virtio-win CD's drive letter in place of `E:`. In the lab run of #633, the CD was `E:`.
