@@ -1,0 +1,31 @@
+### D631 BEGIN 22-ipconfig Thu 12/17/2026  2:57:52.12 
+
+Windows IP Configuration
+
+   Host Name . . . . . . . . . . . . : minint-nf2ouu1
+   Primary Dns Suffix  . . . . . . . : 
+   Node Type . . . . . . . . . . . . : Hybrid
+   IP Routing Enabled. . . . . . . . : No
+   WINS Proxy Enabled. . . . . . . . : No
+
+Ethernet adapter Ethernet:
+
+   Connection-specific DNS Suffix  . : 
+   Description . . . . . . . . . . . : Red Hat VirtIO Ethernet Adapter
+   Physical Address. . . . . . . . . : 52-54-00-43-00-11
+   DHCP Enabled. . . . . . . . . . . : Yes
+   Autoconfiguration Enabled . . . . : Yes
+   Link-local IPv6 Address . . . . . : fe80::e962:ddf1:2db0:a4ae%3(Preferred) 
+   IPv4 Address. . . . . . . . . . . : 10.43.0.186(Preferred) 
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Lease Obtained. . . . . . . . . . : Thursday, December 17, 2026 2:57:30 AM
+   Lease Expires . . . . . . . . . . : Thursday, December 17, 2026 2:57:30 PM
+   Default Gateway . . . . . . . . . : 10.43.0.1
+   DHCP Server . . . . . . . . . . . : 10.43.0.2
+   DHCPv6 IAID . . . . . . . . . . . : 55727104
+   DHCPv6 Client DUID. . . . . . . . : 00-01-00-01-32-B5-78-71-52-54-00-43-00-11
+   DNS Servers . . . . . . . . . . . : fec0:0:0:ffff::1%1
+                                       fec0:0:0:ffff::2%1
+                                       fec0:0:0:ffff::3%1
+   NetBIOS over Tcpip. . . . . . . . : Enabled
+### D631 END Thu 12/17/2026  2:57:52.19 

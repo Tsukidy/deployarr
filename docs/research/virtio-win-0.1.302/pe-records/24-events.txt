@@ -1,0 +1,12 @@
+### D631 BEGIN 24-events Thu 12/17/2026  2:57:52.32 
+### Microsoft-Windows-CodeIntegrity/Operational 
+The system cannot find the file specified.
+
+Failed to open event query.
+The system cannot find the file specified.
+### System, newest 100 
+The system cannot find the file specified.
+
+Failed to open event query.
+The system cannot find the file specified.
+### D631 END Thu 12/17/2026  2:57:52.41 

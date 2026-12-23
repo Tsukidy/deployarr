@@ -1,0 +1,18 @@
+### D631 BEGIN 21-disks Thu 12/17/2026  2:57:50.66 
+
+Microsoft DiskPart version 10.0.26100.1
+
+Copyright (C) Microsoft Corporation.
+On computer: MININT-NF2OUU1
+
+  Disk ###  Status         Size     Free     Dyn  Gpt
+  --------  -------------  -------  -------  ---  ---
+  Disk 0    Online          256 MB   960 KB         
+  Disk 1    Online           64 GB    64 GB         
+
+  Volume ###  Ltr  Label        Fs     Type        Size     Status     Info
+  ----------  ---  -----------  -----  ----------  -------  ---------  --------
+  Volume 0     D   D631PE       CDFS   CD-ROM       369 MB  Healthy            
+  Volume 1     E   virtio-win-  CDFS   CD-ROM       836 MB  Healthy            
+  Volume 2     C   D631EVID     FAT32  Partition    255 MB  Healthy            
+### D631 END Thu 12/17/2026  2:57:52.08 

@@ -1,0 +1,6 @@
+# Sizes in bytes and SHA-256 of the #631 inputs, read on 2026-12-22T22:05:32Z on the lab host.
+# Format: <bytes> <sha256> <path>
+6014152704 d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d /home/user/Downloads/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso
+877373440 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d /home/user/Downloads/virtio-win-0.1.302.iso
+340134390 fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197 /home/user/deployarr-lab/runs/631/inputs/winpe.wim
+1951784 d4de67acc83de253ccc941dd0590808d83726bdd8ea768a374a7beaff7949d6a /home/user/deployarr-lab/runs/631/downloads/adk/dl/adkwinpesetup.exe

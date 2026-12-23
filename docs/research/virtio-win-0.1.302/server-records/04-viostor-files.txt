@@ -1,0 +1,39 @@
+### D631 BEGIN 04-viostor-files 2026-12-22T20:43:23Z
+Get-AuthenticodeSignature : File C:\Windows\System32\drivers\viostor.sys was not found.
+At F:\d631\server.ps1:76 char:5
++     Get-AuthenticodeSignature C:\Windows\System32\drivers\viostor.sys ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (:) [Get-AuthenticodeSignature], FileNotFoundException
+    + FullyQualifiedErrorId : SignatureCommandsBaseFileNotFound,Microsoft.PowerShell.Commands.GetAuthenticodeSignature    Command
+ 
+
+
+Version          : 100.103.104.30200
+Driver           : oem0.inf
+OriginalFileName : C:\Windows\System32\DriverStore\FileRepository\viostor.inf_amd64_2fc8a27a8c1b757c\viostor.inf
+Inbox            : False
+CatalogFile      : viostor.cat
+ClassName        : SCSIAdapter
+ClassGuid        : {4D36E97B-E325-11CE-BFC1-08002BE10318}
+ClassDescription : Storage controllers
+BootCritical     : True
+DriverSignature  : Signed
+ProviderName     : Red Hat, Inc.
+Date             : 7/22/2026 12:00:00 AM
+MajorVersion     : 100
+MinorVersion     : 103
+Build            : 104
+Revision         : 30200
+Path             : 
+Online           : True
+WinPath          : 
+SysDrivePath     : 
+RestartNeeded    : False
+LogPath          : C:\WINDOWS\Logs\DISM\dism.log
+ScratchDirectory : 
+LogLevel         : WarningsInfo
+
+
+
+### D631 END 04-viostor-files 2026-12-22T20:43:26Z
+

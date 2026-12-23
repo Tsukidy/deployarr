@@ -1,0 +1,3 @@
+1797476234.971	2026-12-17T02:57:14Z	recv	{"timestamp": {"seconds": 1797476234, "microseconds": 971041}, "event": "RTC_CHANGE", "data": {"offset": 0, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1797476251.136	2026-12-17T02:57:31Z	recv	{"timestamp": {"seconds": 1797476251, "microseconds": 132963}, "event": "NIC_RX_FILTER_CHANGED", "data": {"path": "/machine/peripheral-anon/device[2]/virtio-backend"}}
+1797476274.072	2026-12-17T02:57:54Z	recv	{"timestamp": {"seconds": 1797476274, "microseconds": 72167}, "event": "SHUTDOWN", "data": {"guest": true, "reason": "guest-shutdown"}}

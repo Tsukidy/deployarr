@@ -1,0 +1,43 @@
+### D631 BEGIN 13-network 2026-12-22T20:43:59Z
+
+
+Name                 : Ethernet
+InterfaceDescription : Red Hat VirtIO Ethernet Adapter
+Status               : Up
+MacAddress           : 52-54-00-43-00-11
+DriverVersion        : 100.103.104.30200
+DriverProvider       : Red Hat, Inc.
+
+
+
+
+Windows IP Configuration
+
+   Host Name . . . . . . . . . . . . : D631-SRV
+   Primary Dns Suffix  . . . . . . . : 
+   Node Type . . . . . . . . . . . . : Hybrid
+   IP Routing Enabled. . . . . . . . : No
+   WINS Proxy Enabled. . . . . . . . : No
+
+Ethernet adapter Ethernet:
+
+   Connection-specific DNS Suffix  . : 
+   Description . . . . . . . . . . . : Red Hat VirtIO Ethernet Adapter
+   Physical Address. . . . . . . . . : 52-54-00-43-00-11
+   DHCP Enabled. . . . . . . . . . . : Yes
+   Autoconfiguration Enabled . . . . : Yes
+   Link-local IPv6 Address . . . . . : fe80::447b:f5a7:f49d:c47%6(Preferred) 
+   IPv4 Address. . . . . . . . . . . : 10.43.0.186(Preferred) 
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Lease Obtained. . . . . . . . . . : Tuesday, December 22, 2026 8:43:28 PM
+   Lease Expires . . . . . . . . . . : Wednesday, December 23, 2026 8:43:27 AM
+   Default Gateway . . . . . . . . . : 10.43.0.1
+   DHCP Server . . . . . . . . . . . : 10.43.0.2
+   DHCPv6 IAID . . . . . . . . . . . : 106058752
+   DHCPv6 Client DUID. . . . . . . . : 00-01-00-01-32-BC-99-47-52-54-00-43-00-11
+   DNS Servers . . . . . . . . . . . : fec0:0:0:ffff::1%1
+                                       fec0:0:0:ffff::2%1
+                                       fec0:0:0:ffff::3%1
+   NetBIOS over Tcpip. . . . . . . . : Enabled
+### D631 END 13-network 2026-12-22T20:44:00Z
+
