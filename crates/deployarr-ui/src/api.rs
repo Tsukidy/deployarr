@@ -8,15 +8,22 @@
 
 use core::future::Future;
 
-use deployarr_core::save::{SaveAnswer, SequenceSummary};
+use deployarr_core::save::{CheckInputs, SaveAnswer, SequenceSummary};
 use deployarr_core::sequence::TaskSequenceId;
 
-use crate::editor::{self, ApiError, SEQUENCES_URL};
+use crate::editor::{self, ApiError, CHECK_INPUTS_URL, SEQUENCES_URL};
 
 /// Lists each stored sequence with its latest version.
 pub async fn list() -> Result<Vec<SequenceSummary>, ApiError> {
     let (status, body) = imp::get(SEQUENCES_URL).await?;
     editor::read_list(status, &body)
+}
+
+/// The catalog, images, and readiness defaults that the server's save check
+/// reads.
+pub async fn check_inputs() -> Result<CheckInputs, ApiError> {
+    let (status, body) = imp::get(CHECK_INPUTS_URL).await?;
+    editor::read_check_inputs(status, &body)
 }
 
 /// The JSON of one version, indented for the editor.

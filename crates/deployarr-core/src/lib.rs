@@ -15,6 +15,7 @@ pub mod addon;
 pub mod agent_api;
 pub mod catalog;
 pub mod condition;
+pub mod deployment;
 pub mod end_state;
 pub mod evaluate;
 pub mod form;

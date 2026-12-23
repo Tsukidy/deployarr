@@ -18,11 +18,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum_server::tls_rustls::RustlsConfig;
-use deployarr_core::action::{ContentRef, ReadinessDefaults};
+use deployarr_core::action::ContentRef;
 use deployarr_core::agent_api::{Credential, RegisterAnswer, Registration};
-use deployarr_core::catalog::Catalog;
-use deployarr_core::image::Images;
-use deployarr_core::save::{self, Checked, SaveAnswer};
+use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
 use rustls::ServerConfig;
 use serde::Serialize;
@@ -54,6 +52,10 @@ pub struct AppState {
     /// The folder of the web UI's files.
     pub ui_dir: PathBuf,
     pub content: content::Store,
+    /// The one source of the save check's inputs: the catalog, the images,
+    /// and the readiness defaults. The save route, the planning of a
+    /// deployment, and `GET /check-inputs` all read them here.
+    pub check_inputs: Arc<CheckInputs>,
 }
 
 /// The routes that the server answers. Serve them with
@@ -62,6 +64,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     let admin = Router::new()
         .route("/task-sequences", get(list_sequences).post(save_sequence))
+        .route("/check-inputs", get(get_check_inputs))
         .route(
             "/task-sequences/{id}/versions/{version}",
             get(get_sequence_version),
@@ -179,14 +182,8 @@ async fn save_sequence(
         )
             .into_response();
     }
-    // The save check reads no catalog and no images until the tickets that
-    // store them, and the readiness defaults are the built-in ones.
-    let checked = save::check(
-        &body,
-        &Catalog::default(),
-        &Images::new(),
-        &ReadinessDefaults::default(),
-    );
+    let inputs = &state.check_inputs;
+    let checked = save::check(&body, &inputs.catalog, &inputs.images, &inputs.readiness);
     let Checked { sequence, warnings } = match checked {
         Ok(checked) => checked,
         Err(answer) => return json(StatusCode::UNPROCESSABLE_ENTITY, &answer),
@@ -203,6 +200,13 @@ async fn save_sequence(
         ),
         Err(error) => internal(&error),
     }
+}
+
+/// `GET /check-inputs`: the catalog, the images, and the readiness defaults
+/// that the save check reads, as [`CheckInputs`]. The web UI's editor checks
+/// a sequence in the browser with them.
+async fn get_check_inputs(State(state): State<AppState>) -> Response {
+    json(StatusCode::OK, &*state.check_inputs)
 }
 
 /// `GET /task-sequences/{id}/versions/{version}`: the JSON of one version,
@@ -274,9 +278,11 @@ async fn upload_content(
 /// facts the body holds, as [`deployments::register`] says. Answers 201
 /// with a new deployment, 200 with the PC's running deployment and a new
 /// credential while its agent has made no call, 409 with the running
-/// deployment's ID and no credential after that call, 404 with no match,
-/// 409 when records match more than one MAC address or the PCs of more than
-/// one running deployment reported the matched one, or 422 when the body
+/// deployment's ID and no credential after that call, 201 with a new Failed
+/// deployment, 200 with the PC's latest Failed deployment when the plan
+/// failed the same way from the same inputs, 404 with no match, 409 when
+/// records match more than one MAC address or the PCs of more than one
+/// running deployment reported the matched one, or 422 when the body
 /// does not parse.
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
@@ -310,6 +316,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     };
     let outcome = deployments::register(
         &state.pool,
+        &state.check_inputs,
         &registration.identity,
         OffsetDateTime::now_utc(),
     )
@@ -326,6 +333,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
             RegisterAnswer::Running { deployment_id },
         ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::FailedAgain(failed)) => (StatusCode::OK, RegisterAnswer::Failed(failed)),
         Ok(Outcome::NoMatch) => (StatusCode::NOT_FOUND, RegisterAnswer::NoMatch),
         Ok(Outcome::Ambiguous(macs)) => (
             StatusCode::CONFLICT,
@@ -497,6 +505,15 @@ mod tests {
 
     impl Api {
         async fn new(label: &str, admin_allow_remote: bool) -> Self {
+            Self::with_inputs(label, admin_allow_remote, CheckInputs::default()).await
+        }
+
+        /// An API whose save check and planning read `check_inputs`.
+        async fn with_inputs(
+            label: &str,
+            admin_allow_remote: bool,
+            check_inputs: CheckInputs,
+        ) -> Self {
             let dir = TestDir::create(label);
             let pool = db::open(dir.path()).await.unwrap();
             let store = content::Store::open(dir.path()).unwrap();
@@ -506,6 +523,7 @@ mod tests {
                 // The folder does not exist. These tests read the admin API.
                 ui_dir: dir.path().join("ui"),
                 content: store.clone(),
+                check_inputs: Arc::new(check_inputs),
             });
             Self {
                 _dir: dir,
@@ -687,9 +705,48 @@ mod tests {
         assert_eq!(answer["unreadable"]["path"], "root.children[0].step.run_in");
     }
 
+    /// Inputs with the image that `with_restart_in_win_pe` names.
+    fn inputs_with_one_image() -> CheckInputs {
+        let mut inputs = CheckInputs::default();
+        inputs.images.insert(
+            "win11-24h2-pro-x64".parse().unwrap(),
+            deployarr_core::image::ImageFacts {
+                installation_type: deployarr_core::image::InstallationType::Client,
+                build: 26100,
+            },
+        );
+        inputs
+    }
+
+    #[tokio::test]
+    async fn the_check_inputs_route_answers_the_server_s_inputs() {
+        let api = Api::with_inputs("http-check-inputs", false, inputs_with_one_image()).await;
+
+        let (status, body) = api.get("/check-inputs").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<CheckInputs>(&body).unwrap(),
+            inputs_with_one_image()
+        );
+        let written: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            written["images"],
+            json!({ "win11-24h2-pro-x64": { "installation_type": "client", "build": 26100 } })
+        );
+        for from in [REMOTE_V4, REMOTE_V6] {
+            let (status, _) = api.send(Method::GET, "/check-inputs", "", from).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{from}");
+        }
+    }
+
     #[tokio::test]
     async fn the_browser_and_the_server_report_the_same_findings() {
-        let api = Api::new("http-same-findings", false).await;
+        let api = Api::with_inputs("http-same-findings", false, inputs_with_one_image()).await;
+        // The browser checks with the inputs that the route answers.
+        let (status, body) = api.get("/check-inputs").await;
+        let inputs = deployarr_ui::editor::read_check_inputs(status.as_u16(), &body).unwrap();
+        assert_eq!(inputs, inputs_with_one_image());
         let mut with_warning: Value = serde_json::from_str(&with_restart_in_win_pe(
             &sequence_json("W11", "Windows 11", 1),
         ))
@@ -721,16 +778,16 @@ mod tests {
         ];
 
         let mut severities = Vec::new();
-        for sample in samples {
+        for sample in &samples {
             let (status, body) = api
-                .send(Method::POST, "/task-sequences", &sample, LOOPBACK_V4)
+                .send(Method::POST, "/task-sequences", sample, LOOPBACK_V4)
                 .await;
             let from_server = deployarr_ui::editor::read_save(status.as_u16(), &body).unwrap();
-            let in_browser = deployarr_ui::editor::check(&sample).unwrap_err();
+            let in_browser = deployarr_ui::editor::check(sample, &inputs).unwrap_err();
 
             assert_eq!(in_browser, from_server, "{sample}");
             assert_eq!(
-                deployarr_ui::editor::check_findings(&sample),
+                deployarr_ui::editor::check_findings(sample, &inputs),
                 deployarr_ui::editor::shown(&from_server),
                 "{sample}"
             );
@@ -741,13 +798,17 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
         }
+        // The server holds the image that the last step names, so only the
+        // restart before the partition is an error.
         assert_eq!(
             severities,
-            [
-                vec!["error", "error"],
-                vec!["error", "error", "warning"],
-                vec!["error"],
-            ]
+            [vec!["error"], vec!["error", "warning"], vec!["error"]]
+        );
+        // With empty inputs, the image is unknown too, so a browser that
+        // checked with empty literals would report other findings.
+        assert_ne!(
+            deployarr_ui::editor::check_findings(&samples[0], &CheckInputs::default()),
+            deployarr_ui::editor::check_findings(&samples[0], &inputs),
         );
         assert_eq!(api.get("/task-sequences").await.1, "[]");
     }
@@ -914,6 +975,7 @@ mod tests {
                 admin_allow_remote,
                 content: content::Store::open(dir.path()).unwrap(),
                 ui_dir,
+                check_inputs: Arc::new(CheckInputs::default()),
             });
             Self { _dir: dir, router }
         }
@@ -1534,11 +1596,189 @@ mod tests {
             (state.as_str(), error.as_str(), program),
             ("failed", expected, None)
         );
-        // A failed deployment is not running, so the next registration makes
-        // a new one, which fails too.
+        // Registrations that fail the same way from the same inputs answer
+        // that deployment and store nothing.
+        for _ in 0..4 {
+            let (status, again) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again["failed"], *failed);
+        }
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "failed".to_owned())]
+        );
+    }
+
+    /// The error of a registration whose sequence names `name`, which the
+    /// content library does not hold.
+    fn missing(name: &str) -> String {
+        format!("the content library holds no file named `{name}`, which a step names")
+    }
+
+    impl Api {
+        /// Registers, expects a new Failed deployment, and returns the
+        /// `failed` answer.
+        async fn failed(&self, macs: &[&str]) -> Value {
+            let (status, answer) = self.register(macs).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            answer["failed"].clone()
+        }
+
+        /// Each stored deployment as `(id, sequence_id, sequence_version,
+        /// state)`.
+        async fn pinned(&self) -> Vec<(String, String, i64, String)> {
+            sqlx::query_as(
+                "SELECT id, sequence_id, sequence_version, state FROM deployments \
+                 ORDER BY rowid",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repeated_failing_registration_stores_one_failed_deployment() {
+        let api = Api::new("http-register-failed-again", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+
+        let failed = api.failed(&[PC_MAC]).await;
+        assert_eq!(failed["error"], missing("scripts/append.ps1"));
+        for _ in 0..4 {
+            let (status, again) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again, json!({ "failed": failed }));
+        }
+        let id = failed["deployment_id"].as_str().unwrap();
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "failed".to_owned())]
+        );
+
+        // The upload of the missing content takes effect at once.
+        api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        assert_ne!(registered["deployment_id"], failed["deployment_id"]);
+        assert_eq!(api.deployments().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_sequence_version_that_still_fails_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-version", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let first = api.failed(&[PC_MAC]).await;
+
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let second = api.failed(&[PC_MAC]).await;
+
+        assert_ne!(second["deployment_id"], first["deployment_id"]);
+        assert_eq!(second["error"], first["error"]);
+        let pinned: Vec<(String, i64)> = api
+            .pinned()
+            .await
+            .into_iter()
+            .map(|(id, _, version, _)| (id, version))
+            .collect();
+        assert_eq!(
+            pinned,
+            [
+                (first["deployment_id"].as_str().unwrap().to_owned(), 1),
+                (second["deployment_id"].as_str().unwrap().to_owned(), 2),
+            ]
+        );
+        // The next registration answers the deployment that pins version 2.
         let (status, again) = api.register(&[PC_MAC]).await;
-        assert_eq!(status, StatusCode::CREATED);
-        assert_ne!(again["failed"]["deployment_id"], failed["deployment_id"]);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["failed"], second);
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_another_error_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-error", false).await;
+        // The sequence names two scripts, and the content library holds
+        // neither, so the error names the first.
+        let mut document: Value = serde_json::from_str(&script_sequence_json("W11", "[]")).unwrap();
+        let mut second = document["root"]["children"][0].clone();
+        second["step"]["meta"]["id"] = json!("00000000-0000-4000-8000-000000000003");
+        second["step"]["action"]["run_powershell"]["script"] = json!("scripts/second.ps1");
+        document["root"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let (status, answer) = api.save(&document.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let first = api.failed(&[PC_MAC]).await;
+        assert_eq!(first["error"], missing("scripts/append.ps1"));
+
+        api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+        let again = api.failed(&[PC_MAC]).await;
+
+        assert_eq!(again["error"], missing("scripts/second.ps1"));
+        assert_ne!(again["deployment_id"], first["deployment_id"]);
+        assert_eq!(api.deployments().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_record_made_again_with_other_inputs_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-record", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        api.save(&script_sequence_json("W10", "[]")).await;
+        let record = |sequence: &str, name: &str| {
+            json!({
+                "mac": PC_MAC,
+                "task_sequence": sequence,
+                "variables": [{ "name": "ComputerName", "value": { "scalar": name } }],
+            })
+            .to_string()
+        };
+        let delete = async || {
+            let (status, _) = api
+                .send(
+                    Method::DELETE,
+                    &format!("/pre-staged-records/{PC_MAC}"),
+                    "",
+                    LOOPBACK_V4,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        };
+        api.create_record(&record("W11", "PC-042")).await;
+        let first = api.failed(&[PC_MAC]).await;
+
+        // A changed variable.
+        delete().await;
+        api.create_record(&record("W11", "PC-043")).await;
+        let changed = api.failed(&[PC_MAC]).await;
+
+        // Another task sequence that fails with the same error, at the same
+        // version.
+        delete().await;
+        api.create_record(&record("W10", "PC-043")).await;
+        let other = api.failed(&[PC_MAC]).await;
+
+        assert_eq!(first["error"], changed["error"]);
+        assert_eq!(changed["error"], other["error"]);
+        let ids: std::collections::BTreeSet<&str> = [&first, &changed, &other]
+            .into_iter()
+            .map(|failed| failed["deployment_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        let sequences: Vec<(String, i64)> = api
+            .pinned()
+            .await
+            .into_iter()
+            .map(|(_, sequence, version, _)| (sequence, version))
+            .collect();
+        assert_eq!(
+            sequences,
+            [("W11".into(), 1), ("W11".into(), 1), ("W10".into(), 1)]
+        );
     }
 
     #[tokio::test]

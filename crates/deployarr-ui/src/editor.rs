@@ -6,35 +6,30 @@
 
 use core::fmt;
 
-use deployarr_core::action::ReadinessDefaults;
-use deployarr_core::catalog::Catalog;
-use deployarr_core::image::Images;
 use deployarr_core::plan::Severity;
-use deployarr_core::save::{self, Checked, SaveAnswer, SaveFinding, SequenceSummary};
+use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer, SaveFinding, SequenceSummary};
 use deployarr_core::sequence::{AuthoredSequence, TaskSequenceId};
 
 /// The admin API route that lists the sequences and saves one.
 pub const SEQUENCES_URL: &str = "/api/v1/admin/task-sequences";
+
+/// The admin API route that answers the save check's inputs.
+pub const CHECK_INPUTS_URL: &str = "/api/v1/admin/check-inputs";
 
 /// The admin API route of one version of a sequence.
 pub fn version_url(id: &TaskSequenceId, version: u32) -> String {
     format!("{SEQUENCES_URL}/{}/versions/{version}", id.as_str())
 }
 
-/// Runs the save check that the server runs on `json`, with the same
-/// catalog, images, and readiness defaults. The server reads no catalog and
-/// no images yet, so both are empty here too.
+/// Runs the save check that the server runs on `json`, with `inputs`, the
+/// catalog, images, and readiness defaults that [`read_check_inputs`] read
+/// from the server.
 ///
 /// # Errors
 ///
 /// The answer that the server gives when it refuses the same JSON.
-pub fn check(json: &str) -> Result<Checked, SaveAnswer> {
-    save::check(
-        json,
-        &Catalog::default(),
-        &Images::new(),
-        &ReadinessDefaults::default(),
-    )
+pub fn check(json: &str, inputs: &CheckInputs) -> Result<Checked, SaveAnswer> {
+    save::check(json, &inputs.catalog, &inputs.images, &inputs.readiness)
 }
 
 /// A finding as the editor lists it: the severity, the path, and the
@@ -81,16 +76,39 @@ pub fn shown(answer: &SaveAnswer) -> Vec<Shown> {
     }
 }
 
-/// Each finding of [`check`] on `json`, in document order. Text with
-/// nothing but white space has no findings, because the editor holds no
-/// sequence yet.
-pub fn check_findings(json: &str) -> Vec<Shown> {
+/// Each finding of [`check`] on `json` with `inputs`, in document order.
+/// Text with nothing but white space has no findings, because the editor
+/// holds no sequence yet.
+pub fn check_findings(json: &str, inputs: &CheckInputs) -> Vec<Shown> {
     if json.trim().is_empty() {
         return Vec::new();
     }
-    match check(json) {
+    match check(json, inputs) {
         Ok(checked) => checked.warnings.iter().map(Shown::from_finding).collect(),
         Err(answer) => shown(&answer),
+    }
+}
+
+/// What the editor shows for the check in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserCheck {
+    /// The save check's inputs have not loaded, so the browser does not
+    /// check yet.
+    Loading,
+    /// The save check's inputs did not load, so the browser cannot check.
+    Unavailable(ApiError),
+    /// Each finding of the check, in document order.
+    Findings(Vec<Shown>),
+}
+
+/// The check in the browser of `json`. It runs only with the inputs that
+/// the server answered, never with empty ones in their place, so the
+/// browser shows no finding that the server would not give.
+pub fn browser_check(json: &str, inputs: Option<&Result<CheckInputs, ApiError>>) -> BrowserCheck {
+    match inputs {
+        None => BrowserCheck::Loading,
+        Some(Err(error)) => BrowserCheck::Unavailable(error.clone()),
+        Some(Ok(inputs)) => BrowserCheck::Findings(check_findings(json, inputs)),
     }
 }
 
@@ -133,6 +151,19 @@ pub fn read_list(status: u16, body: &str) -> Result<Vec<SequenceSummary>, ApiErr
     }
     serde_json::from_str(body)
         .map_err(|error| ApiError::new(format!("the server's list of sequences: {error}")))
+}
+
+/// Reads the answer to `GET` [`CHECK_INPUTS_URL`].
+///
+/// # Errors
+///
+/// A status other than 200, or a body that is not [`CheckInputs`].
+pub fn read_check_inputs(status: u16, body: &str) -> Result<CheckInputs, ApiError> {
+    if status != 200 {
+        return Err(unexpected(status, body));
+    }
+    serde_json::from_str(body)
+        .map_err(|error| ApiError::new(format!("the server's save check inputs: {error}")))
 }
 
 /// Reads the answer to `GET` [`version_url`], and writes the sequence
@@ -207,13 +238,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_valid_sequence_has_no_findings() {
-        assert_eq!(check_findings(SEQUENCE), []);
-        assert_eq!(check_findings("  \n"), []);
+        assert_eq!(check_findings(SEQUENCE, &CheckInputs::default()), []);
+        assert_eq!(check_findings("  \n", &CheckInputs::default()), []);
     }
 
     #[test]
     fn json_that_does_not_parse_shows_one_error_at_its_path() {
-        let findings = check_findings(&SEQUENCE.replace("\"win_pe\"", "\"nowhere\""));
+        let findings = check_findings(
+            &SEQUENCE.replace("\"win_pe\"", "\"nowhere\""),
+            &CheckInputs::default(),
+        );
 
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].path, "root.children[0].step.run_in");
@@ -227,7 +261,7 @@ pub(crate) mod tests {
             r#"{ "apply_os_image": { "image": "win11-24h2-pro-x64" } }"#,
         );
 
-        let findings = check_findings(&document);
+        let findings = check_findings(&document, &CheckInputs::default());
 
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].path, "root.children[0]");
@@ -236,6 +270,38 @@ pub(crate) mod tests {
             findings[0].message.contains("win11-24h2-pro-x64"),
             "{findings:?}"
         );
+    }
+
+    #[test]
+    fn the_browser_checks_only_with_the_inputs_that_the_server_answered() {
+        let document = SEQUENCE.replace(
+            r#"{ "partition_disk": { "layout": "uefi-gpt" } }"#,
+            r#"{ "apply_os_image": { "image": "win11-24h2-pro-x64" } }"#,
+        );
+        let body = r#"{
+            "catalog": {},
+            "images": { "win11-24h2-pro-x64": { "installation_type": "client", "build": 26100 } },
+            "readiness": REPLACE
+        }"#
+        .replace(
+            "REPLACE",
+            &serde_json::to_string(&CheckInputs::default().readiness).unwrap(),
+        );
+        let inputs = read_check_inputs(200, &body).unwrap();
+
+        assert_eq!(browser_check(&document, None), BrowserCheck::Loading);
+        assert_eq!(
+            browser_check(&document, Some(&Ok(inputs))),
+            BrowserCheck::Findings(vec![])
+        );
+        let failed = read_check_inputs(403, "the admin API answers only 127.0.0.1 and ::1");
+        assert_eq!(
+            browser_check(&document, Some(&failed)),
+            BrowserCheck::Unavailable(ApiError::new(
+                "the server answered 403: the admin API answers only 127.0.0.1 and ::1"
+            ))
+        );
+        assert!(read_check_inputs(200, "{}").is_err());
     }
 
     #[test]
@@ -249,7 +315,7 @@ pub(crate) mod tests {
             text.starts_with("{\n  \"schema_version\": 1,\n  \"id\": \"W11\""),
             "{text}"
         );
-        assert_eq!(check_findings(&text), []);
+        assert_eq!(check_findings(&text, &CheckInputs::default()), []);
         assert_eq!(
             read_version(404, ""),
             Err(ApiError::new("the server answered 404"))

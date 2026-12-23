@@ -2656,6 +2656,45 @@ fn a_load_error_holds_no_text_from_the_state_file() {
     assert!(!error.to_string().contains("hunter2"), "{error}");
 }
 
+#[test]
+fn a_state_file_reads_the_deployment_id_only_in_the_guid_forms_of_a_task_sequence() {
+    let id = Uuid::from_u128(0xe2b6a5f1_4c3d_4b2a_9f8e_7d6c5b4a3f21);
+    let state = RunState::new(DeploymentId(id), program(vec![command(2)]), Vars::new());
+    // The text that `uuid`'s own serializer wrote before `DeploymentId`
+    // moved into `deployarr-core`.
+    let old = format!(r#""deployment":{}"#, serde_json::to_string(&id).unwrap());
+    assert_eq!(
+        old,
+        r#""deployment":"e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21""#
+    );
+    let mut storage = FakeStorage::new();
+    save(&mut storage, &state).unwrap();
+    let text = String::from_utf8(storage.state().unwrap().to_vec()).unwrap();
+    assert!(text.contains(&old), "{text}");
+
+    for (written, reads) in [
+        ("e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21", true),
+        ("E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21", true),
+        ("{e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21}", true),
+        ("urn:uuid:e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21", false),
+        ("e2b6a5f14c3d4b2a9f8e7d6c5b4a3f21", false),
+    ] {
+        let changed = text.replace(&old, &format!(r#""deployment":"{written}""#));
+        let mut storage = FakeStorage::new();
+        storage.write_temp(changed.as_bytes()).unwrap();
+        storage.replace_state().unwrap();
+        let loaded = load(&mut storage);
+        if reads {
+            assert_eq!(loaded, Ok(Some(state.clone())), "{written}");
+        } else {
+            assert!(
+                matches!(loaded, Err(LoadError::Decode { .. })),
+                "{written}: {loaded:?}"
+            );
+        }
+    }
+}
+
 /// A folder of its own under the system's temporary folder.
 fn temp_dir(test: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("deployarr-engine-{test}-{}", std::process::id()));

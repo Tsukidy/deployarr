@@ -19,9 +19,9 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 use core::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use uuid::Uuid;
 
 use crate::action::ContentRef;
+use crate::deployment::DeploymentId;
 use crate::lookup::IdentityFact;
 use crate::program::Program;
 use crate::store::Vars;
@@ -192,7 +192,9 @@ pub enum RegisterAnswer {
     /// The PC has a running deployment. The agent runs its program.
     Registered(Registered),
     /// The server created the deployment and stored it as Failed before the
-    /// PC's disk changed, such as when a sequence default fails.
+    /// PC's disk changed, such as when a sequence default fails. A
+    /// registration that fails the same way from the same inputs gets the
+    /// same deployment again.
     Failed(FailedDeployment),
     /// No pre-staged record matches a usable fact, and the server created no
     /// deployment.
@@ -206,10 +208,7 @@ pub enum RegisterAnswer {
     /// The PC has a running deployment whose agent has already made a call
     /// with its credential. The server sends no new credential, so the
     /// agent keeps the one it stored.
-    Running {
-        #[serde(deserialize_with = "crate::guid::deserialize")]
-        deployment_id: Uuid,
-    },
+    Running { deployment_id: DeploymentId },
     /// The registration's JSON does not parse. `path` names the field.
     Unreadable { path: String, message: String },
 }
@@ -219,8 +218,7 @@ pub enum RegisterAnswer {
 #[serde(deny_unknown_fields)]
 pub struct Registered {
     /// The ID that the server gave the deployment, a version 4 UUID.
-    #[serde(deserialize_with = "crate::guid::deserialize")]
-    pub deployment_id: Uuid,
+    pub deployment_id: DeploymentId,
     /// The compiled program of the task sequence version that the server
     /// pinned.
     pub program: Program,
@@ -237,8 +235,7 @@ pub struct Registered {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FailedDeployment {
-    #[serde(deserialize_with = "crate::guid::deserialize")]
-    pub deployment_id: Uuid,
+    pub deployment_id: DeploymentId,
     /// Why it failed. It holds no variable's value.
     pub error: String,
 }
