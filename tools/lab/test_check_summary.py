@@ -226,13 +226,24 @@ NET1 = {
     "uefi2023": ("52:54:00:42:00:12", "4c414200-0000-4000-8000-000000010012", "7"),
     "bios": ("52:54:00:42:00:21", "4c414200-0000-4000-8000-000000010021", "0"),
 }
+# The four VMs of the default lab network, as lab.conf gives them, in the
+# order of VMS.
+DEFAULT4 = {
+    "uefi": ("52:54:00:41:00:11", "4c414200-0000-4000-8000-000000000011", "7"),
+    "uefi2023": ("52:54:00:41:00:12", "4c414200-0000-4000-8000-000000000012", "7"),
+    "bios": ("52:54:00:41:00:21", "4c414200-0000-4000-8000-000000000021", "0"),
+    "uefi2": ("52:54:00:41:00:13", "4c414200-0000-4000-8000-000000000013", "7"),
+}
 
 
 class VmsTsvTest(unittest.TestCase):
     """A check of some VMs, or of another lab network, names them in vms.tsv."""
 
-    def run_summary(self, vms, write_tsv=True, qemu_logs=None, booted=None):
-        """booted names the VMs that ran and sent packets, all of vms by default."""
+    def run_summary(self, vms, write_tsv=True, qemu_logs=None, booted=None, serials=None):
+        """booted names the VMs that ran and sent packets, all of vms by default.
+
+        serials maps a UEFI VM's name to its serial log, DENIED by default.
+        """
         fields, log = [], []
         for number, (vm, (mac, uuid, arch)) in enumerate(vms.items()):
             if booted is not None and vm not in booted:
@@ -251,7 +262,7 @@ class VmsTsvTest(unittest.TestCase):
             (out / "prototype.log").write_text("\n".join(log) + "\n")
             for vm, (_, _, arch) in vms.items():
                 if arch == "7":
-                    (out / f"serial-{vm}.log").write_text(DENIED)
+                    (out / f"serial-{vm}.log").write_text((serials or {}).get(vm, DENIED))
             for vm, text in (qemu_logs or {}).items():
                 (out / f"qemu-{vm}.log").write_text(text)
             if write_tsv:
@@ -308,6 +319,49 @@ class VmsTsvTest(unittest.TestCase):
         code, lines = self.run_summary(NET1, qemu_logs={vm: notice for vm in NET1})
         self.assertEqual(code, 0)
         self.assertEqual(lines[-1], "RESULT PASS")
+
+    def test_a_run_of_the_four_default_vms_passes(self):
+        code, lines = self.run_summary(DEFAULT4)
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[-1], "RESULT PASS")
+        # The host CPU, the packages, four tests for each UEFI VM, and three
+        # for bios.
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 17)
+        mac, uuid, _ = DEFAULT4["uefi2"]
+        self.assertIn(f"PASS uefi2: PXE DISCOVER from {mac} carries option 93 = 7 and option 97 = {uuid}", lines)
+        self.assertIn("PASS uefi2: dnsmasq gave an address (10.42.0.153)", lines)
+        self.assertIn("PASS uefi2: the PXE prototype answered on port 4011", lines)
+        self.assertIn("PASS uefi2: Secure Boot refused the unsigned boot program", lines)
+
+    def test_the_fourth_vm_without_secure_boot_fails(self):
+        code, lines = self.run_summary(DEFAULT4, serials={"uefi2": STARTED})
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL uefi2: Secure Boot refused the unsigned boot program", lines)
+        self.assertIn("PASS uefi: Secure Boot refused the unsigned boot program", lines)
+        self.assertEqual(lines[-1], "RESULT FAIL (1 checks failed)")
+
+    def test_a_fourth_vm_that_did_not_boot_fails(self):
+        # A VM that did not boot sent no packet and wrote no serial text.
+        code, lines = self.run_summary(DEFAULT4, booted=("uefi", "uefi2023", "bios"), serials={"uefi2": ""})
+        self.assertEqual(code, 1)
+        self.assertEqual(len([line for line in lines if line.startswith("FAIL uefi2: ")]), 4)
+        self.assertEqual(len([line for line in lines if line.startswith("FAIL")]), 4)
+        self.assertEqual(lines[-1], "RESULT FAIL (4 checks failed)")
+
+    def test_a_fourth_vm_that_vm_sh_refused_names_the_reason(self):
+        # The text that lab_room prints, as test_lab_networks.py checks.
+        refusal = (
+            "Not starting uefi2 in lab network 0: this host gives lab VMs 13380 MiB of memory and 6 cores. "
+            "3 lab VMs run, so 7236 MiB and 3 cores are free, and the start needs 8192 MiB and 1 core."
+        )
+        log = "LAB_MEM_MIB=8192, so uefi2 runs with 8192 MiB of memory.\n"
+        code, lines = self.run_summary(DEFAULT4, qemu_logs={"uefi2": refusal + "\n"}, booted=("uefi", "uefi2023", "bios"))
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[-2:], [f"FAIL uefi2: vm.sh refused to start it, so its tests did not run: {refusal}",
+                                      "RESULT FAIL (1 checks failed)"])
+        # The size lines of a VM that ran change nothing.
+        code, lines = self.run_summary(DEFAULT4, qemu_logs={vm: log for vm in DEFAULT4})
+        self.assertEqual((code, lines[-1]), (0, "RESULT PASS"))
 
     def test_a_folder_without_vms_tsv_checks_the_default_vms(self):
         default = {vm: check_summary.VMS[vm] for vm in ("uefi", "uefi2023", "bios")}

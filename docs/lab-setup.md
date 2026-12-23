@@ -2,13 +2,16 @@
 
 This page builds the lab that the PXE experiments in issues #27 to #32 run in. It is a how-to for the lab host. The [Test lab](roadmap.md#test-lab) section of the roadmap says what the lab must provide. Every step is safe to run again.
 
-The lab has three VMs on an isolated bridge:
+The lab has four VMs on an isolated bridge:
 
 | VM | Firmware | Secure Boot keys | MAC address | SMBIOS UUID | Baseboard serial |
 | --- | --- | --- | --- | --- | --- |
 | `uefi` | OVMF, Secure Boot on, TPM 2.0 | Microsoft's 2011 and 2023 keys | `52:54:00:41:00:11` | `4c414200-0000-4000-8000-000000000011` | `DEPLOYARR-LAB-UEFI` |
 | `uefi2023` | OVMF, Secure Boot on, TPM 2.0 | Only the Windows UEFI CA 2023 in `db` | `52:54:00:41:00:12` | `4c414200-0000-4000-8000-000000000012` | `DEPLOYARR-LAB-UEFI2023` |
 | `bios` | SeaBIOS with QEMU's iPXE ROM | None | `52:54:00:41:00:21` | `4c414200-0000-4000-8000-000000000021` | `DEPLOYARR-LAB-BIOS` |
+| `uefi2` | OVMF, Secure Boot on, TPM 2.0 | Microsoft's 2011 and 2023 keys, as `uefi` | `52:54:00:41:00:13` | `4c414200-0000-4000-8000-000000000013` | `DEPLOYARR-LAB-UEFI2` |
+
+`vm.sh` starts each VM with 4096 MiB of memory and 2 cores, the size of a VM that finishes a deployment. [Memory and cores of a VM](#memory-and-cores-of-a-vm) says how to start one with less.
 
 The scripts in [`tools/lab/`](../tools/lab/) hold these settings in `lab.conf`. The table gives the values of the default lab network. The lab host can run more lab networks beside it, each with its own VMs. [Run several lab networks](#run-several-lab-networks) gives their values.
 
@@ -18,8 +21,8 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 
 - An x86-64 PC or server with hardware virtualization (Intel VT-x or AMD-V) turned on in its firmware settings.
 - A CPU with every processor feature that the [Test lab](roadmap.md#test-lab) section lists, such as SSE4.2 and PrefetchW. The VMs use the host's CPU model, and Windows 11 needs these features. The check in step 5 tests them.
-- 16 GB of memory and 100 GB of free disk. The check runs the three VMs at once, with 4 GB each.
-- 6 logical CPUs, as `nproc` counts them, and 14336 MiB of `MemTotal` in `/proc/meminfo` for the full check. That is 3 VMs of 4096 MiB and 2 cores each, plus 2048 MiB for the host. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
+- 16 GB of memory and 100 GB of free disk. The check runs the four VMs at once. Each one only network-boots, so it gets the size that `WINPE_MEM_MIB=1024` and `WINPE_CORES=1` in `lab.conf` set. A VM that finishes a deployment takes 4096 MiB and 2 cores.
+- For the full check, 4 logical CPUs, as `nproc` counts them, and 6144 MiB of `MemTotal` in `/proc/meminfo`. That is 4 VMs of 1024 MiB and 1 core each, plus 2048 MiB for the host. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
 - Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
 - An account that can run `sudo`.
 - About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO. The [virtio drivers](#the-virtio-drivers) add a 0.9 GB ISO.
@@ -144,7 +147,7 @@ These commands act on the default lab network. `up` refuses to create it when th
 sudo tools/lab/check.sh
 ```
 
-The check takes about a minute. It starts a packet capture and the [PXE prototype](../tools/pxe-prototype/README.md), and boots the three VMs to their network boot with no screen. The prototype serves a 1 KB unsigned test program in place of the Windows boot program. The check then prints one line for each test:
+The check takes about a minute. It starts a packet capture and the [PXE prototype](../tools/pxe-prototype/README.md), and boots the four VMs to their network boot with no screen. Each VM gets the memory and cores that `WINPE_MEM_MIB` and `WINPE_CORES` in `lab.conf` set, 1024 MiB and 1 core. The prototype serves a 1 KB unsigned test program in place of the Windows boot program. The check then prints one line for each test:
 
 - The host's CPU has the eight processor features that the [Test lab](roadmap.md#test-lab) section lists. The check reads the `flags` line of each processor in `/proc/cpuinfo`, and a feature counts only when every line lists it. A `FAIL` line names each missing feature and its flag. The VM tests run either way.
 - Each package that [step 1](#1-install-the-packages) installs is installed. The check asks `dpkg-query` for each package in `tools/lab/packages.txt`, and only the status `installed` counts. `versions.txt` says `missing` for a package that is not installed, and a `FAIL` line names each one. The other tests run either way.
@@ -155,7 +158,15 @@ The check takes about a minute. It starts a packet capture and the [PXE prototyp
 
 The last line is `RESULT PASS`. The check writes a folder and a zip named `lab-check-<time>` in `~/deployarr-lab/checks`. The zip holds the capture, a `tshark -V` decode of the DHCP packets, the `.log` files, `prototype.out` with the PXE prototype's standard output and error, `dhcp-fields.tsv`, `vms.tsv` with the name, MAC address, SMBIOS UUID, and option 93 value of each VM that the check boots, `summary.txt`, `cpu-flags.txt` with the host's `flags` lines, `versions.txt` with the version of each component and of each step 1 package, and `network.txt` with what `sudo tools/lab/network.sh status` prints before the VMs boot. `dhcp-fields.tsv` is a tab-separated table read from the capture, with one row per DHCP packet. Its columns are the client MAC address, the DHCP message type, the client system architecture (option 93), the client UUID (option 97), and the `yiaddr` field, and each holds the field's first occurrence in the packet. The check reads it for the DHCP tests. `summary.txt` holds the lines the check prints, one `PASS` or `FAIL` line per test and the `RESULT` line. The capture filter drops TFTP data, so the zip holds no file contents. The folder and any zip belong to you, also when the check fails. A check that stops early, such as when `dumpcap` or the PXE prototype fails to start, writes the folder and no zip.
 
-To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all three. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, or `bios`, or a name given twice, prints the usage and stops.
+To check some of the VMs only, name them, such as `sudo tools/lab/check.sh bios`. Without names, the check boots all four. The check then tests only the VMs it boots. A name other than `uefi`, `uefi2023`, `bios`, or `uefi2`, or a name given twice, prints the usage and stops.
+
+To check the VMs at another size, give `LAB_MEM_MIB` and `LAB_CORES` after `sudo env`:
+
+```bash
+sudo env LAB_MEM_MIB=4096 LAB_CORES=2 tools/lab/check.sh uefi
+```
+
+The check prints the size on its `Booting` line, and each `qemu-<vm>.log` in the evidence folder holds the size lines of [Memory and cores of a VM](#memory-and-cores-of-a-vm). A value out of range stops the check before it starts anything.
 
 The check refuses to start when the host has no room for the VMs it boots, or while another lab network holds the host for a timing run. It then starts no VM and writes no folder. [Run several lab networks](#run-several-lab-networks) says how to check another lab network.
 
@@ -311,7 +322,7 @@ Never attach the Windows files or a capture that holds file data.
 
 An experiment runs the PXE prototype, a capture, and a VM, each in its own terminal. Start them in that order. On the lab host, the `uefi` VM sent its first DHCP Discover 1.4 seconds after `vm.sh` started, so the prototype and the capture must already run.
 
-The commands in this section use the default lab network. To run an experiment beside another one, give it a lab network of its own, as [Run several lab networks](#run-several-lab-networks) says. Its VM folders are `~/deployarr-lab/lab<n>/<vm>`, and its VNC displays are `<n>1` to `<n>3`, such as `11` to `13` for lab network 1. A run whose result is a time or a rate takes the host for itself, as [Take the host for a timing run](#take-the-host-for-a-timing-run) says.
+The commands in this section use the default lab network. To run an experiment beside another one, give it a lab network of its own, as [Run several lab networks](#run-several-lab-networks) says. Its VM folders are `~/deployarr-lab/lab<n>/<vm>`, and its VNC displays are `<n>1` to `<n>4`, such as `11` to `14` for lab network 1. A run whose result is a time or a rate takes the host for itself, as [Take the host for a timing run](#take-the-host-for-a-timing-run) says.
 
 Run the PXE prototype with one of the TFTP folders. Its [README](../tools/pxe-prototype/README.md) gives the command for each experiment. In the lab, the address is `10.41.0.1`, the interface is `br-lab`, and the root is `~/deployarr-lab/tftp/2011` or `~/deployarr-lab/tftp/2023`. For example:
 
@@ -341,7 +352,7 @@ Start a VM:
 tools/lab/vm.sh uefi
 ```
 
-Use `uefi2023` or `bios` for the other VMs. On a desktop, the VM opens a window. On a server, the script prints a VNC address on `127.0.0.1`. Reach it through SSH, for example with `ssh -L 5901:127.0.0.1:5901 <host>`, and a VNC viewer. The firmware's console text goes to `~/deployarr-lab/<vm>/serial.log`. Close the window or press Ctrl-C to stop the VM.
+Use `uefi2023`, `bios`, or `uefi2` for the other VMs. On a desktop, the VM opens a window. On a server, the script prints a VNC address on `127.0.0.1`. Reach it through SSH, for example with `ssh -L 5901:127.0.0.1:5901 <host>`, and a VNC viewer. The firmware's console text goes to `~/deployarr-lab/<vm>/serial.log`. Close the window or press Ctrl-C to stop the VM.
 
 The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture/pxe.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
 
@@ -387,7 +398,7 @@ To start a UEFI VM without its TPM, set `LAB_NO_TPM=1`:
 LAB_NO_TPM=1 tools/lab/vm.sh uefi
 ```
 
-The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi` and `uefi2023`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
+The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi`, `uefi2023`, and `uefi2`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
 
 `vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture/readiness-check.md#readiness-check)'s unit of 10^9 bytes:
 
@@ -444,7 +455,7 @@ Each `[run <run>]` section sets one run. A run name holds lowercase letters, dig
 
 | Parameter | What it sets |
 | --- | --- |
-| `vm` | The VM, `uefi`, `uefi2023`, or `bios`, as `lab.conf` names them |
+| `vm` | The VM, `uefi`, `uefi2023`, `bios`, or `uefi2`, as `lab.conf` names them |
 | `chain` | The prototype's `--chain`, `single` or `two-stage` |
 | `base` and `store` | The lab root under `~/deployarr-lab/tftp/`, such as `2023`, and the run's store. The `root` command builds the run's TFTP root from them. |
 | `root` | Instead of `base` and `store`, a TFTP root that the ticket built itself in the run folder |
@@ -518,6 +529,39 @@ The run's folder holds these files. The harness writes the full capture there as
 | `derived/` | From `derive`: `requests.txt`, `rrq-seq.txt`, `capture-checks.txt`, `tftp-rrq.tsv`, `dhcp-client.tsv`, `winpe-dhcp.txt`, `frames.txt`, `selected.txt`, `pngcheck.txt`, `early-end.txt`, `secure-boot.txt` for a UEFI VM, `root-files.sha256`, `commit-checks.txt`, `summary.txt`, and `derive-ok` when every check passed |
 
 `python3 -I tools/lab/experiment.py judge <run folder>` applies the early-end rule to one run. `python3 -I tools/lab/experiment.py same <run folder> <repeat run folder>` compares a run with its repeat. `tools/lab/frames.py` prints the screendumps' text bands and compares two frames.
+
+## Memory and cores of a VM
+
+`vm.sh` starts a VM with 4096 MiB of memory and 2 cores, the values of `VM_MEM_MIB` and `VM_CORES` in `lab.conf`. That is the size of a VM that finishes a deployment, as the [Test lab](roadmap.md#test-lab) section asks, so keep it for such a VM. A VM that only boots WinPE needs less. To start a VM with another size, set `LAB_MEM_MIB` to its memory in MiB and `LAB_CORES` to its core count:
+
+```bash
+LAB_MEM_MIB=2048 LAB_CORES=1 tools/lab/vm.sh uefi2
+```
+
+Each variable works alone, and for every VM and lab network. Unset or empty, it leaves the default. `LAB_MEM_MIB` takes a whole number from 512 to 65536, and `LAB_CORES` one from 1 to 16, with no leading zero and no unit. Any other value stops the script with exit code 2 before it creates anything, with one line for each bad value:
+
+```text
+LAB_MEM_MIB must be a whole number of MiB from 512 to 65536, not '4G'.
+LAB_CORES must be a whole number from 1 to 16, not '0'.
+```
+
+When a variable is set, the script prints the size it uses, such as `LAB_MEM_MIB=2048, so uefi2 runs with 2048 MiB of memory.` and `LAB_CORES=1, so uefi2 runs with 1 core.` The range catches typos only. Whether the host has room for the VM is [The limit on lab VMs](#the-limit-on-lab-vms).
+
+The lab check starts its VMs with `WINPE_MEM_MIB` and `WINPE_CORES` from `lab.conf` instead, because they only network-boot. [5. Check the lab](#5-check-the-lab) says how to give it another size.
+
+### Memory for WinPE-only runs
+
+The lab measured the smallest memory with which each VM type boots WinPE over the network. Each VM ran with 1 core and PXE-booted the lab's `boot.wim` from `~/deployarr-lab/tftp/2023`, 572,691,590 bytes, through the single-stage chain, to the WinPE shell. `uefi2` has the same firmware and keys as `uefi`, so it counts as the `uefi` type.
+
+The lab tried 2048, 1536, 1024, and 768 MiB, from large to small, and booted the three types at once at each size. Each run was set to end after 420 seconds. At 768 MiB the UEFI VMs powered themselves off after about 70 seconds, as the table says.
+
+| VM type | 2048 MiB | 1536 MiB | 1024 MiB | 768 MiB |
+| --- | --- | --- | --- | --- |
+| `uefi` | WinPE shell | WinPE shell | WinPE shell | Boot manager error `0xc0000017`, "There isn't enough memory available to create a ramdisk device". The VM powers itself off about 60 seconds later. |
+| `uefi2023` | WinPE shell | WinPE shell | WinPE shell | The same as `uefi` |
+| `bios` | WinPE shell | WinPE shell | WinPE shell | `boot.wim` loads, then WinPE stops with the stop code `WIN32K_CRITICAL_FAILURE (0x164)`. The VM restarts and boots from the network again, in a loop. |
+
+The smallest size that reached the WinPE shell is 1024 MiB for each type, so `lab.conf` sets `WINPE_MEM_MIB=1024`. No size below 768 MiB was tried. Then the four VMs PXE-booted at once, each with 1024 MiB and 1 core, and all four showed the WinPE shell at the same time. The lab host ran the measurement on 2026-12-22, with 6 CPUs, 15428 MiB of `MemTotal`, and QEMU 10.2.1. The UEFI error names the RAM disk that holds `boot.wim`, so measure again after a change to `boot.wim`.
 
 ## Turn on the uplink
 
@@ -595,10 +639,10 @@ Each lab network has its own names, addresses, and folders. `lab.conf` derives t
 | dnsmasq's namespace and address | `deployarr-lab-dhcp`, `10.41.0.2` | `deployarr-lab1-dhcp`, `10.42.0.2` | `deployarr-lab<n>-dhcp`, `10.<o>.0.2` |
 | Folder of the dnsmasq log and leases | `/run/deployarr-lab` | `/run/deployarr-lab1` | `/run/deployarr-lab<n>` |
 | nftables table | `ip deployarr_lab_isolate` | `netdev deployarr_lab1_isolate` | `netdev deployarr_lab<n>_isolate` |
-| Tap devices | `tap-uefi`, `tap-uefi2023`, `tap-bios` | `tap1-uefi`, `tap1-uefi2023`, `tap1-bios` | `tap<n>-<vm>` |
-| MAC addresses of `uefi`, `uefi2023`, `bios` | `52:54:00:41:00:11`, `:12`, `:21` | `52:54:00:42:00:11`, `:12`, `:21` | `52:54:00:4<n+1>:00:11`, `:12`, `:21` |
-| SMBIOS UUIDs of `uefi`, `uefi2023`, `bios` | `4c414200-0000-4000-8000-000000000011`, `...0012`, `...0021` | `4c414200-0000-4000-8000-000000010011`, `...0012`, `...0021` | `4c414200-0000-4000-8000-0000000<n>0011`, `...0012`, `...0021` |
-| VNC displays and ports | `1` to `3`, ports `5901` to `5903` | `11` to `13`, ports `5911` to `5913` | `<n>1` to `<n>3` |
+| Tap devices | `tap-uefi`, `tap-uefi2023`, `tap-bios`, `tap-uefi2` | `tap1-uefi`, `tap1-uefi2023`, `tap1-bios`, `tap1-uefi2` | `tap<n>-<vm>` |
+| MAC addresses of `uefi`, `uefi2023`, `bios`, `uefi2` | `52:54:00:41:00:11`, `:12`, `:21`, `:13` | `52:54:00:42:00:11`, `:12`, `:21`, `:13` | `52:54:00:4<n+1>:00:11`, `:12`, `:21`, `:13` |
+| SMBIOS UUIDs of `uefi`, `uefi2023`, `bios`, `uefi2` | `4c414200-0000-4000-8000-000000000011`, `...0012`, `...0021`, `...0013` | `4c414200-0000-4000-8000-000000010011`, `...0012`, `...0021`, `...0013` | `4c414200-0000-4000-8000-0000000<n>0011`, `...0012`, `...0021`, `...0013` |
+| VNC displays and ports | `1` to `4`, ports `5901` to `5904` | `11` to `14`, ports `5911` to `5914` | `<n>1` to `<n>4` |
 | VM folders | `~/deployarr-lab/<vm>` | `~/deployarr-lab/lab1/<vm>` | `~/deployarr-lab/lab<n>/<vm>` |
 | QEMU's name for a VM | `deployarr-lab-<vm>` | `deployarr-lab1-<vm>` | `deployarr-lab<n>-<vm>` |
 | Check evidence | `~/deployarr-lab/checks/lab-check-<time>` | `~/deployarr-lab/checks/lab1-check-<time>` | `~/deployarr-lab/checks/lab<n>-check-<time>` |
@@ -653,7 +697,7 @@ LAB_NET=1 tools/lab/vm.sh uefi
 
 On a server, its screen is on VNC at `127.0.0.1:5911`. Its console text goes to `~/deployarr-lab/lab1/uefi/serial.log`.
 
-Check the lab network, with all three VMs or with the ones you name:
+Check the lab network, with all four VMs or with the ones you name:
 
 ```bash
 sudo env LAB_NET=1 tools/lab/check.sh uefi
@@ -675,12 +719,12 @@ A capture on a bridge records every frame of its lab network and none of another
 
 ### The limit on lab VMs
 
-The scripts refuse a start that would overcommit the host's memory or cores. They count the lab VMs of every lab network. A lab VM is a QEMU process that `vm.sh` started, which QEMU names `deployarr-lab<n>-<vm>`. Each one takes 4096 MiB and 2 cores, the values of `VM_MEM_MIB` and `VM_CORES` in `lab.conf` that `vm.sh` starts it with. The memory for lab VMs is `MemTotal` in `/proc/meminfo` minus `HOST_RESERVE_MIB=2048` MiB, and the cores are what `nproc` prints. A start of `k` VMs fits when both of these hold:
+The scripts refuse a start that would overcommit the host's memory or cores. They count the lab VMs of every lab network. A lab VM is a QEMU process that `vm.sh` started, which QEMU names `deployarr-lab<n>-<vm>`. Each one takes the memory and cores on its QEMU command line, the values of `-m` and `-smp` that `vm.sh` gave it. When an option repeats, the largest value that the scripts can read counts. They skip a value they cannot read, such as `-m 12.5G`. Only an option with no value they can read counts as `VM_MEM_MIB=4096` or `VM_CORES=2` from `lab.conf`. The memory for lab VMs is `MemTotal` in `/proc/meminfo` minus `HOST_RESERVE_MIB=2048` MiB, and the cores are what `nproc` prints. A start fits when both of these hold:
 
-- `(running + k) * 4096` is at most `MemTotal - 2048` MiB.
-- `(running + k) * 2` is at most the number of cores.
+- The memory of the running lab VMs plus the memory that the start needs is at most `MemTotal - 2048` MiB.
+- The cores of the running lab VMs plus the cores that the start needs are at most the number of cores.
 
-On the lab host, with 15428 MiB and 6 cores, 3 lab VMs fit at once and a fourth does not.
+On the lab host, with 15428 MiB and 6 cores, 3 lab VMs of the default size fit at once and a fourth does not. Up to 6 VMs of `WINPE_MEM_MIB=1024` MiB and 1 core fit, or 4 of them beside 1 VM of the default size.
 
 - `vm.sh` checks room for its VM before it creates any file.
 - `network.sh up` checks room for one VM when it creates a lab network. An `up` of a lab network that runs already, such as to turn the uplink on or off, does not check.
@@ -698,7 +742,10 @@ Not starting bios in lab network 2: this host gives lab VMs 13380 MiB of memory 
 
 The lock file `/run/lock/deployarr-lab.lock` makes each count and the start that follows it one step. So two starts at the same moment cannot both pass the count. A script waits up to 60 seconds for the lock. Then it stops with `Another lab script held the lab lock /run/lock/deployarr-lab.lock for 60 seconds.`
 
-The count misses a QEMU process that `vm.sh` did not start, and the extra memory of a VM started with QEMU arguments such as `-m 8192`.
+The count misses a QEMU process that `vm.sh` did not start. It also misses memory and cores that extra QEMU arguments give a VM in two cases:
+
+- A start of `vm.sh` checks room for `LAB_MEM_MIB` and `LAB_CORES` only. It does not read the `-m` or `-smp` among its own extra arguments, such as `tools/lab/vm.sh uefi2 -m 12288`, which come after its own `-m` and `-smp` on the QEMU command line. The next start counts that VM's larger size.
+- For a VM that runs, the count skips an `-m` or `-smp` value that it cannot read, such as `-m 12.5G`.
 
 ### Take the host for a timing run
 
@@ -916,12 +963,13 @@ Run both steps again after you change the sequence or download a new agent. In t
 | The check fails on `the PXE prototype answered on port 4011` for every VM | A firewall on the lab host drops the requests to the prototype. If `sudo ufw status` says `active`, run `sudo ufw allow in on br-lab`. |
 | The check fails on `host CPU` | The line names each processor feature that the host's CPU lacks. The VMs use the host's CPU model, so Windows 11 in a lab VM lacks the same features. Use a host whose CPU has every feature in the [Test lab](roadmap.md#test-lab) section. |
 | The check fails on option 97 for `bios` | The DISCOVER from `bios` carried no option 97, or a UUID other than `4c414200-0000-4000-8000-000000000021`. On the lab's versions, the iPXE ROM sends option 97 with or without the SMBIOS setting, so a missing setting is not the cause ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The ROM sends the guest's SMBIOS UUID, and without `-uuid`, QEMU gives the guest an all-zero UUID. Check that `tools/lab/vm.sh` and the `VM_UUID` entry for `bios` in `tools/lab/lab.conf` are unchanged. |
-| The check fails on `Access Denied` | Secure Boot is off in that VM. Delete `~/deployarr-lab/uefi/vars.fd` or `~/deployarr-lab/uefi2023/vars.fd`, and redo step 3 for `uefi2023`. |
+| The check fails on `Access Denied` | Secure Boot is off in that VM. Delete `~/deployarr-lab/uefi/vars.fd`, `~/deployarr-lab/uefi2023/vars.fd`, or `~/deployarr-lab/uefi2/vars.fd`, and redo step 3 for `uefi2023`. |
 | `media.sh` says the ISO has no `sources/boot.wim` | The file is not a Windows installation ISO. Download it again. |
 | `network.sh up` says `The host has no IPv4 default route, so the lab has no uplink.` | The uplink forwards out of the interface of the host's IPv4 default route. `ip -4 route show default` names no interface, or it names `br-lab`. Connect the host to a network that gives it a default route, then run the command again. Or run `up` without `LAB_UPLINK=1`. If the uplink was on before this `up`, it is still on, with its old rules, and `status` says `The uplink is on`. `up` without `LAB_UPLINK=1` or `down` turns it off. |
 | With the uplink on, a VM gets no answer from the internet | Check first that the lab host itself reaches the internet. If it does, a host firewall may drop the forwarded traffic. Allow it as [Turn on the uplink](#turn-on-the-uplink) says. Or the VM took its lease before the uplink was on, so it has no DNS server. Restart the VM. |
 | A script stops with `Not starting ...: this host gives lab VMs ...` | Lab VMs of all lab networks already take the memory or cores that the start needs. `pgrep -a -f '^qemu-system-x86_64 '` lists the QEMU processes. Stop a VM, then start again. [The limit on lab VMs](#the-limit-on-lab-vms) gives the rule. |
 | A script stops with `The lab host is held for a timing run by lab network <n>.` | A timing run holds the host. Wait for it to end. If no run uses the host, end the hold with the `down` command that the message names. See [Take the host for a timing run](#take-the-host-for-a-timing-run). |
 | A script stops with `LAB_NET must be empty or a number from 0 to 8` or `LAB_EXCLUSIVE must be 0 or 1.` | Give the variable a value that the message allows, or leave it out. |
+| A script stops with `LAB_MEM_MIB must be a whole number of MiB` or `LAB_CORES must be a whole number` | Give a value in the range that the message names, or leave the variable out. See [Memory and cores of a VM](#memory-and-cores-of-a-vm). |
 | `network.sh up` stops with `The uplink works only on the default lab network, 0.` | Turn on the uplink without `LAB_NET`, as [Turn on the uplink](#turn-on-the-uplink) says. |
 | A script stops with `Another lab script held the lab lock` | Another `network.sh`, `vm.sh`, or `check.sh` held `/run/lock/deployarr-lab.lock` for 60 seconds. `sudo lslocks -o PID,COMMAND,PATH` shows which process holds it. Wait for it, then run the command again. |
