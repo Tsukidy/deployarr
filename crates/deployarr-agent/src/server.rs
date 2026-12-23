@@ -5,13 +5,16 @@
 //!
 //! `docs/architecture/agent.md#agent` holds the rules. The client uses
 //! `rustls` with the `aws-lc-rs` provider, as the server does, and trusts
-//! only the CA certificate of the [`AgentConfig`] file.
+//! only the CA certificate of the [`AgentConfig`] file. Every request has the
+//! timeouts of [`Timeouts::AGENT`], and a content read retries a download
+//! that timed out or lost its connection, as [`Retry::CONTENT`] says.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use deployarr_core::action::ContentRef;
 use deployarr_core::agent_api::{AgentConfig, CaCertificate, Credential, ManifestEntry, Sha256};
@@ -25,6 +28,107 @@ use uuid::Uuid;
 
 /// The path of the agent API under the server URL.
 pub const AGENT_API: &str = "/api/v1/agent";
+
+/// The longest wait to connect to the server, from the TCP connection
+/// through the TLS handshake.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest wait for the whole head of the server's answer, from the end
+/// of the request.
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest wait for any one read from the connection, so a server that
+/// stops sending in the middle of a body fails within this time.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The part of a download's body budget that does not depend on the blob's
+/// size.
+pub const BODY_BUDGET_BASE: Duration = Duration::from_secs(60);
+
+/// The slowest download rate, in bytes per second, that a download's body
+/// budget allows for the blob's size from the manifest.
+pub const BODY_BUDGET_RATE: u64 = 1024 * 1024;
+
+/// How many times a content read downloads a blob, the first try included,
+/// before it gives up on a server that times out or drops the connection.
+pub const CONTENT_ATTEMPTS: u32 = 4;
+
+/// The wait before the first retry of a content read. Each later wait is
+/// twice the one before it.
+pub const CONTENT_FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// The timeouts of the agent's HTTPS client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// The longest wait to connect, through the TLS handshake.
+    pub connect: Duration,
+    /// The longest wait for the head of an answer.
+    pub response: Duration,
+    /// The longest wait for any one read from the connection.
+    pub read: Duration,
+    /// The part of a download's body budget that does not depend on size.
+    pub body_base: Duration,
+    /// The slowest rate, in bytes per second, that a body budget allows.
+    pub body_rate: u64,
+}
+
+impl Timeouts {
+    /// The agent's timeouts, from the constants above.
+    pub const AGENT: Self = Self {
+        connect: CONNECT_TIMEOUT,
+        response: RESPONSE_TIMEOUT,
+        read: READ_TIMEOUT,
+        body_base: BODY_BUDGET_BASE,
+        body_rate: BODY_BUDGET_RATE,
+    };
+
+    /// The longest time to receive a body of `size` bytes, from the end of
+    /// the answer's head: the base plus `size` at the slowest rate, rounded
+    /// up to a whole second.
+    pub fn body_budget(&self, size: u64) -> Duration {
+        let rate = self.body_rate.max(1);
+        self.body_base
+            .saturating_add(Duration::from_secs(size.div_ceil(rate)))
+    }
+}
+
+/// How a content read retries a download that timed out or lost its
+/// connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retry {
+    /// How many times to download, the first try included.
+    pub attempts: u32,
+    /// The wait before the first retry. Each later wait doubles it.
+    pub first_delay: Duration,
+}
+
+impl Retry {
+    /// The retry of a content read, from the constants above.
+    pub const CONTENT: Self = Self {
+        attempts: CONTENT_ATTEMPTS,
+        first_delay: CONTENT_FIRST_RETRY_DELAY,
+    };
+
+    /// The wait before retry `retry`, where the first retry is 1.
+    pub fn delay(&self, retry: u32) -> Duration {
+        let factor = 2_u32.saturating_pow(retry.saturating_sub(1));
+        self.first_delay.saturating_mul(factor)
+    }
+
+    /// The longest time that a read of a blob of `size` bytes can take
+    /// before it fails: every attempt with all of its timeouts, and every
+    /// wait between them. It leaves out the lookup of the server's name and
+    /// the send of the request's head, which have no timeout of their own.
+    pub fn worst_case(&self, timeouts: &Timeouts, size: u64) -> Duration {
+        let attempt = timeouts
+            .connect
+            .saturating_add(timeouts.response)
+            .saturating_add(timeouts.body_budget(size));
+        (1..self.attempts).fold(attempt.saturating_mul(self.attempts), |total, retry| {
+            total.saturating_add(self.delay(retry))
+        })
+    }
+}
 
 /// Reads the agent config file at `path`.
 ///
@@ -64,24 +168,32 @@ impl std::error::Error for ConfigError {
 
 /// The HTTPS client of the agent API. It trusts the CA certificate of the
 /// agent config file and no other root, so a server whose certificate
-/// another CA signed is refused.
+/// another CA signed is refused. Each request has the timeouts of
+/// [`Timeouts::AGENT`].
 #[derive(Debug, Clone)]
 pub struct ServerClient {
     agent: ureq::Agent,
     server_url: String,
+    timeouts: Timeouts,
 }
 
 impl ServerClient {
     /// A client for the server that `config` names, which trusts only the
     /// config's CA certificate.
     ///
-    /// The client uses no proxy, so it reaches the server directly.
+    /// The client uses no proxy, so it reaches the server directly. It has
+    /// the timeouts of [`Timeouts::AGENT`].
     ///
     /// # Errors
     ///
     /// [`CaError`] when the CA certificate is not an X.509 certificate that
     /// `rustls` can use as a root.
     pub fn new(config: &AgentConfig) -> Result<Self, CaError> {
+        Self::with_timeouts(config, Timeouts::AGENT)
+    }
+
+    /// The client of [`Self::new`] with `timeouts`, so a test can wait less.
+    fn with_timeouts(config: &AgentConfig, timeouts: Timeouts) -> Result<Self, CaError> {
         let ca = ca_der(&config.ca_certificate)?;
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
@@ -97,23 +209,32 @@ impl ServerClient {
                 .tls_config(tls)
                 .proxy(None)
                 .http_status_as_error(false)
+                .timeout_connect(Some(timeouts.connect))
+                .timeout_recv_response(Some(timeouts.response))
+                .timeout_per_read(Some(timeouts.read))
                 .build(),
         );
         Ok(Self {
             agent,
             server_url: config.server_url.as_str().to_owned(),
+            timeouts,
         })
     }
 
     /// Sends `GET` for `path` under the agent API, with `credential` in the
-    /// `Authorization` header.
+    /// `Authorization` header. The answer's body must arrive within
+    /// `body_budget` of its head.
     fn get(
         &self,
         path: &str,
         credential: &Credential,
+        body_budget: Duration,
     ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         self.agent
             .get(format!("{}{AGENT_API}{path}", self.server_url))
+            .config()
+            .timeout_recv_body(Some(body_budget))
+            .build()
             .header("Authorization", format!("Bearer {}", credential.expose()))
             .call()
     }
@@ -151,12 +272,15 @@ impl std::error::Error for CaError {}
 /// It reads a [`ContentRef`] through the manifest that the server froze when
 /// it planned the deployment, downloads the blob with the deployment's
 /// credential, and checks the blob's size and SHA-256 against the manifest.
+/// A download that times out or loses its connection is tried again, as
+/// [`Retry::CONTENT`] says.
 #[derive(Debug, Clone)]
 pub struct ServerContent {
     client: ServerClient,
     deployment_id: Uuid,
     credential: Credential,
     manifest: HashMap<ContentRef, ManifestEntry>,
+    retry: Retry,
 }
 
 impl ServerContent {
@@ -175,14 +299,39 @@ impl ServerContent {
             deployment_id,
             credential,
             manifest,
+            retry: Retry::CONTENT,
+        }
+    }
+
+    /// Downloads `entry`'s blob, and downloads it again after a wait when
+    /// the download times out or loses its connection, up to
+    /// [`Retry::attempts`] times. Every other failure ends the read at once.
+    /// A download sends no change to the server, so it is safe to repeat.
+    fn download_with_retry(&self, entry: &ManifestEntry) -> Result<Vec<u8>, ContentFailure> {
+        let mut attempt = 1;
+        loop {
+            match self.download(entry) {
+                Err(ContentFailure::Download(error)) if is_transient(&error) => {
+                    if attempt >= self.retry.attempts {
+                        return Err(ContentFailure::Retries {
+                            attempts: attempt,
+                            last: error,
+                        });
+                    }
+                    std::thread::sleep(self.retry.delay(attempt));
+                    attempt += 1;
+                }
+                result => return result,
+            }
         }
     }
 
     fn download(&self, entry: &ManifestEntry) -> Result<Vec<u8>, ContentFailure> {
         let path = format!("/deployments/{}/blobs/{}", self.deployment_id, entry.sha256);
+        let body_budget = self.client.timeouts.body_budget(entry.size);
         let mut response = self
             .client
-            .get(&path, &self.credential)
+            .get(&path, &self.credential, body_budget)
             .map_err(ContentFailure::Download)?;
         let status = response.status();
         if status != ureq::http::StatusCode::OK {
@@ -213,11 +362,13 @@ impl ContentSource for ServerContent {
     /// A `ContentRef` that the manifest does not hold fails with
     /// [`io::ErrorKind::NotFound`] and sends nothing. A blob whose SHA-256
     /// differs from the manifest fails with [`io::ErrorKind::InvalidData`].
-    /// Each error is a [`ContentError`] that names the `ContentRef`.
+    /// A download that times out or loses its connection on every attempt
+    /// fails with [`io::ErrorKind::TimedOut`] when the last attempt timed
+    /// out. Each error is a [`ContentError`] that names the `ContentRef`.
     fn read(&self, content: &ContentRef) -> io::Result<Vec<u8>> {
         let failure = match self.manifest.get(content) {
             None => ContentFailure::NotInManifest,
-            Some(entry) => match self.download(entry) {
+            Some(entry) => match self.download_with_retry(entry) {
                 Ok(bytes) => return Ok(bytes),
                 Err(failure) => failure,
             },
@@ -225,7 +376,13 @@ impl ContentSource for ServerContent {
         let kind = match failure {
             ContentFailure::NotInManifest => io::ErrorKind::NotFound,
             ContentFailure::Hash { .. } => io::ErrorKind::InvalidData,
-            ContentFailure::Status(_) | ContentFailure::Download(_) => io::ErrorKind::Other,
+            ContentFailure::Retries {
+                last: ureq::Error::Timeout(_),
+                ..
+            } => io::ErrorKind::TimedOut,
+            ContentFailure::Status(_)
+            | ContentFailure::Download(_)
+            | ContentFailure::Retries { .. } => io::ErrorKind::Other,
         };
         Err(io::Error::new(
             kind,
@@ -252,9 +409,13 @@ pub enum ContentFailure {
     NotInManifest,
     /// The server answered with this status, not 200.
     Status(u16),
-    /// The connection, the TLS handshake, or the body's download failed. A
-    /// body longer than the manifest's size fails here too.
+    /// The connection, the TLS handshake, or the body's download failed in a
+    /// way that a retry does not help, such as a certificate that the CA did
+    /// not sign. A body longer than the manifest's size fails here too.
     Download(ureq::Error),
+    /// Every one of `attempts` downloads timed out or lost its connection.
+    /// `last` is the error of the last one.
+    Retries { attempts: u32, last: ureq::Error },
     /// The downloaded blob's SHA-256 differs from the manifest's.
     Hash { expected: Sha256, actual: Sha256 },
 }
@@ -273,6 +434,11 @@ impl fmt::Display for ContentError {
             ContentFailure::Download(error) => {
                 write!(f, "the download of `{content}` failed: {error}")
             }
+            ContentFailure::Retries { attempts, last } => write!(
+                f,
+                "the download of `{content}` timed out or lost its connection \
+                 {attempts} times, the last time with: {last}"
+            ),
             ContentFailure::Hash { expected, actual } => write!(
                 f,
                 "the blob downloaded for `{content}` has SHA-256 {actual}, \
@@ -285,9 +451,31 @@ impl fmt::Display for ContentError {
 impl std::error::Error for ContentError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.failure {
-            ContentFailure::Download(error) => Some(error),
+            ContentFailure::Download(error) | ContentFailure::Retries { last: error, .. } => {
+                Some(error)
+            }
             _ => None,
         }
+    }
+}
+
+/// Whether `error` is a timeout or a lost connection, which a later
+/// download can get past. A TLS failure, such as a certificate that the CA
+/// did not sign, is not, because the next try meets the same certificate.
+fn is_transient(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Io(error) => matches!(
+            error.kind(),
+            io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::UnexpectedEof
+        ),
+        _ => false,
     }
 }
 
