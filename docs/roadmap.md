@@ -92,7 +92,7 @@ Scope:
 Check:
 - A test crashes the engine at every step boundary of a 20-step sequence. Each resumed run ends in the same state as a run with no crash.
 - A test kills the agent in the middle of a state save. The next start reads either the old state or the new state.
-- In a Windows 11 VM, a sequence with three reboots finishes, and its log shows each step exactly once.
+- In a Windows 11 VM, a sequence with three reboots finishes, and its log shows each step exactly once. The [lab run of #658](research/m1-check-windows-11-26300.9457.md#result) passed it on 2026-12-22, with the agent built from `09bc8b7`.
 - A step that exceeds `max_runtime_secs` fails, and no process from its tree is still running.
 - A `ServerCall` that names a variable marked secret fails its step and sends nothing (item 9).
 - The crash test at every step boundary includes a `ServerCall` step and a step with files. Each resumed run ends in the same state, and the fake server sees one effective call per node.

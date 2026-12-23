@@ -951,6 +951,96 @@ Run both steps again after you change the sequence or download a new agent. In t
 
 `C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says. In the lab run for #658, the sample sequence then finished, and its log shows each step once ([Result](research/m1-check-windows-11-26300.9457.md#result)).
 
+## Carry files out of the M1 VM
+
+These steps bring files, such as the agent's log, out of the `uefi` VM on a small disk image. They do not use the VM's network. Windows begins to encrypt the disk in the boot that attaches it, so the steps turn BitLocker off on it before the VM shuts down. The lab run for #658 carried its files out this way on 2026-12-22, but it turned BitLocker off in a second boot. [BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk) says what the run did. A step marked "inferred, not run" is one that the run did not run as written.
+
+You need:
+
+- Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm), and the lab network, as [Put the agent and its task sequence on the M1 VM](#put-the-agent-and-its-task-sequence-on-the-m1-vm) says.
+- The `fdisk` package, which holds `sfdisk`, and the `dosfstools` package, which holds `mkfs.fat`. Neither is in the package list of [step 1](#1-install-the-packages):
+
+	```bash
+	sudo apt-get install -y fdisk dosfstools
+	```
+
+### Make the transfer disk
+
+Make a 64 MiB raw disk image with an MBR and one FAT partition labeled `M1XFER`. The command uses `~/deployarr-m1-xfer.img`. Use a new image for each run:
+
+```bash
+truncate -s 64M ~/deployarr-m1-xfer.img
+printf 'label: dos\nstart=2048, type=e\n' | /usr/sbin/sfdisk --no-reread --no-tell-kernel -q ~/deployarr-m1-xfer.img
+/usr/sbin/mkfs.fat -F 16 --offset 2048 -n M1XFER ~/deployarr-m1-xfer.img 64512
+```
+
+The run's own tool made its transfer disk with these commands. The partition starts at sector 2048 and fills the 64,512 KiB after it.
+
+### Attach the transfer disk
+
+1. Start the `uefi` VM with the transfer disk on `ide.1`, with the same `LAB_DIR` as the install. To bring the media CD of [Attach the media and copy the files](#attach-the-media-and-copy-the-files) in the same boot, keep its two arguments too:
+
+	```bash
+	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0 \
+	    -drive if=none,id=xfer0,format=raw,file="$HOME/deployarr-m1-xfer.img" \
+	    -device ide-hd,drive=xfer0,bus=ide.1
+	```
+
+	The run used these arguments, with its own paths, and also three `-qmp` sockets ([Commands](research/m1-check-windows-11-26300.9457.md#commands)).
+
+2. In Windows, open Command Prompt as administrator, and find the transfer disk's drive letter by its label, `M1XFER`:
+
+	```bat
+	powershell -NoProfile -Command "Get-Volume | Format-Table DriveLetter,FileSystemLabel,FileSystem,Size"
+	```
+
+	Do not assume a letter. In the run, with the media CD attached, the transfer disk was `D:` and the CD was `E:`. The commands below use `<letter>`.
+
+### Copy the files and turn BitLocker off
+
+1. Copy the files to the transfer disk, for example the agent's log and the check file:
+
+	```bat
+	copy /y C:\Windows\Temp\Deployarr\deployarr-agent.log <letter>:\
+	copy /y C:\Windows\Temp\Deployarr\m1-check.txt <letter>:\
+	```
+
+2. Turn BitLocker off on the transfer disk, after the copies and before the VM shuts down:
+
+	```bat
+	manage-bde -off <letter>:
+	```
+
+	Windows encrypts a data disk that is attached later. In the run, `manage-bde -status` showed the transfer disk at `Encryption in Progress`, with `XTS-AES 128` and `Protection Off`. The host's `cryptsetup` cannot open a volume that is still encrypting. It failed with `BITLK devices with type 'encrypt-on-write' cannot be activated.` ([BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk)). The run ran `manage-bde -off` in a second boot, so in the boot that copies the files it is inferred, not run.
+
+3. Check the state, and run the command again until it shows `Fully Decrypted`:
+
+	```bat
+	manage-bde -status <letter>:
+	```
+
+	In the run, on the 64 MiB volume, `manage-bde -off` printed `Decryption is now in progress.`, and the status read `Fully Decrypted` and `0.0%` right after it.
+
+4. Shut down the VM:
+
+	```bat
+	shutdown /s /t 0
+	```
+
+### Read the files on the host
+
+Extract the partition from the image, then the files from the partition (inferred, not run). `7z` comes from the `7zip` package of step 1:
+
+```bash
+mkdir -p ~/deployarr-m1-xfer
+7z x -tmbr ~/deployarr-m1-xfer.img -o"$HOME/deployarr-m1-xfer"
+7z x -tfat ~/deployarr-m1-xfer/0.fat -o"$HOME/deployarr-m1-xfer/files"
+```
+
+The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. A `7z` that fails with `Can't open as archive` on the partition means that BitLocker was still on.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
