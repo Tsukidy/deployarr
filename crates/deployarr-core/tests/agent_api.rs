@@ -1,16 +1,17 @@
 //! The serde forms of the agent API: the registration, its answer, the
-//! content manifest, the credential, and the agent config file.
+//! content manifest, the credential, the events and the result, and the
+//! agent config file.
 
-use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::action::{ActionKind, ReadinessDefaults};
 use deployarr_core::agent_api::{
-    AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, FailedDeployment,
-    ManifestEntry, RegisterAnswer, Registered, Registration, ServerUrl, ServerUrlError, Sha256,
-    Sha256Error,
+    AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, DeploymentResult,
+    Event, EventBatch, FailedDeployment, ManifestEntry, NumberedEvent, RegisterAnswer, Registered,
+    Registration, ServerUrl, ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
 };
 use deployarr_core::image::Images;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, Resolver};
 use deployarr_core::plan::{Expansions, plan};
-use deployarr_core::sequence::AuthoredSequence;
+use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use serde_json::json;
 use uuid::Uuid;
@@ -179,6 +180,152 @@ fn the_other_answers_have_their_own_forms() {
             answer
         );
     }
+}
+
+#[test]
+fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
+    let node = NodeId(Uuid::from_u128(2));
+    let written = json!({ "events": [
+        { "number": 0, "event": { "step_start": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "kind": "run_powershell",
+            "templates": ["%ComputerName%"],
+        } } },
+        { "number": 1, "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "warning",
+            "text": "a line",
+        } } },
+        { "number": 2, "event": { "step_end": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "end": { "failed": { "reason": "the step failed with code 5" } },
+        } } },
+        { "number": 3, "event": { "step_end": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "end": { "reboot": { "rerun": true } },
+        } } },
+        { "number": 4, "event": { "step_end": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "end": "succeeded",
+        } } },
+    ] });
+    let batch = EventBatch {
+        events: vec![
+            NumberedEvent {
+                number: 0,
+                event: Event::StepStart {
+                    node,
+                    kind: ActionKind::RunPowerShell,
+                    templates: vec!["%ComputerName%".into()],
+                },
+            },
+            NumberedEvent {
+                number: 1,
+                event: Event::Log {
+                    node,
+                    severity: Severity::Warning,
+                    text: "a line".into(),
+                },
+            },
+            NumberedEvent {
+                number: 2,
+                event: Event::StepEnd {
+                    node,
+                    end: StepEnd::Failed {
+                        reason: "the step failed with code 5".into(),
+                    },
+                },
+            },
+            NumberedEvent {
+                number: 3,
+                event: Event::StepEnd {
+                    node,
+                    end: StepEnd::Reboot { rerun: true },
+                },
+            },
+            NumberedEvent {
+                number: 4,
+                event: Event::StepEnd {
+                    node,
+                    end: StepEnd::Succeeded,
+                },
+            },
+        ],
+    };
+    assert_eq!(serde_json::to_value(&batch).unwrap(), written);
+    assert_eq!(
+        serde_json::from_value::<EventBatch>(written).unwrap(),
+        batch
+    );
+    // An event without its number, or with a field it does not have, is
+    // refused.
+    for bad in [
+        json!({ "events": [{ "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "info",
+            "text": "a line",
+        } } }] }),
+        json!({ "events": [{ "number": 0, "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "info",
+            "text": "a line",
+            "extra": 1,
+        } } }] }),
+        json!({ "events": [{ "number": -1, "event": { "log": {
+            "node": "00000000-0000-0000-0000-000000000002",
+            "severity": "debug",
+            "text": "a line",
+        } } }] }),
+    ] {
+        assert!(
+            serde_json::from_value::<EventBatch>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn an_action_kind_is_written_as_its_actions_tag() {
+    for (kind, tag) in [
+        (ActionKind::RunCommand, "run_command"),
+        (ActionKind::RunPowerShell, "run_powershell"),
+        (ActionKind::ApplyOsImage, "apply_os_image"),
+        (ActionKind::EnableBitLocker, "enable_bitlocker"),
+        (ActionKind::SuspendBitLocker, "suspend_bitlocker"),
+        (
+            ActionKind::AddProvisioningPackage,
+            "add_provisioning_package",
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(tag));
+    }
+    for kind in ActionKind::ALL {
+        let written = serde_json::to_value(kind).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ActionKind>(written).unwrap(),
+            *kind
+        );
+    }
+}
+
+#[test]
+fn a_deployment_result_is_succeeded_or_failed_with_a_reason() {
+    for (result, written) in [
+        (DeploymentResult::Succeeded, json!("succeeded")),
+        (
+            DeploymentResult::Failed {
+                reason: "step 3 failed".into(),
+            },
+            json!({ "failed": { "reason": "step 3 failed" } }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&result).unwrap(), written);
+        assert_eq!(
+            serde_json::from_value::<DeploymentResult>(written).unwrap(),
+            result
+        );
+    }
+    assert!(serde_json::from_value::<DeploymentResult>(json!("running")).is_err());
 }
 
 /// A PEM block in the form that the server's CA writes.

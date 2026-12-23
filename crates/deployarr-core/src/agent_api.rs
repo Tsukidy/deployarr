@@ -1,12 +1,17 @@
 //! The serde forms of the agent API, which the server writes and the agent
 //! reads, so both share these types: the registration and its answer, the
-//! content manifest, the deployment's credential, and the agent config file.
+//! content manifest, the deployment's credential, its events and result,
+//! and the agent config file.
 //!
 //! The agent registers with a [`Registration`], which holds the PC's
 //! identity facts. The server answers with a [`RegisterAnswer`]. A
 //! [`Registered`] answer holds the deployment's ID, its program, its
 //! variables, its content [`ManifestEntry`]s, and its [`Credential`], which
 //! the agent sends with each later call on the agent API.
+//!
+//! While the deployment runs, the agent sends its events in an
+//! [`EventBatch`], a heartbeat every [`HEARTBEAT_INTERVAL_SECS`], and at the
+//! end its [`DeploymentResult`].
 //!
 //! The agent reads its [`AgentConfig`] file, which holds the [`ServerUrl`]
 //! and the [`CaCertificate`] that it trusts.
@@ -21,9 +26,10 @@ use core::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::action::ContentRef;
+use crate::action::{ActionKind, ContentRef};
 use crate::lookup::IdentityFact;
 use crate::program::Program;
+use crate::sequence::NodeId;
 use crate::store::Vars;
 
 /// A SHA-256 hash. It is written as 64 lowercase hex digits, the name of its
@@ -241,6 +247,100 @@ pub struct FailedDeployment {
     pub deployment_id: Uuid,
     /// Why it failed. It holds no variable's value.
     pub error: String,
+}
+
+/// How often the agent sends a heartbeat while it runs a deployment, in
+/// seconds. The server records the time of the last one.
+pub const HEARTBEAT_INTERVAL_SECS: u64 = 60;
+
+/// A batch of a deployment's events, as the agent sends them.
+///
+/// It is written as `{"events": [{"number": 1, "event": {...}}]}`. Each
+/// event carries the number that the agent gave it, so the server stores a
+/// batch that the agent sends twice once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventBatch {
+    pub events: Vec<NumberedEvent>,
+}
+
+/// An event with the number that the agent gave it. No two events of one
+/// deployment have the same number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NumberedEvent {
+    pub number: u64,
+    pub event: Event,
+}
+
+/// Something that happened in a deployment: a step start, a step end, or a
+/// log line, as the engine reports them.
+///
+/// It is written in serde's externally tagged form, such as
+/// `{"step_start": {"node", "kind", "templates"}}`, `{"step_end": {"node",
+/// "end"}}`, or `{"log": {"node", "severity", "text"}}`. The engine redacts
+/// every text before the agent sends it, so no event holds a secret value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Event {
+    /// A step whose condition holds starts. A second start for a node is
+    /// the same step starting again, such as after a crash.
+    StepStart {
+        node: NodeId,
+        kind: ActionKind,
+        /// The step's templates before substitution.
+        templates: Vec<String>,
+    },
+    /// A step ends.
+    StepEnd { node: NodeId, end: StepEnd },
+    /// A line of text about a step or a group.
+    Log {
+        node: NodeId,
+        severity: Severity,
+        text: String,
+    },
+}
+
+/// How a step ended. It is written as `"succeeded"`, `{"failed":
+/// {"reason"}}`, or `{"reboot": {"rerun"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StepEnd {
+    Succeeded,
+    /// The step failed. `reason` is the failure's message.
+    Failed {
+        reason: String,
+    },
+    /// The step asked for a reboot. With `rerun` false the step succeeded.
+    /// With `rerun` true it runs again after the reboot.
+    Reboot {
+        rerun: bool,
+    },
+}
+
+/// How serious a log line is: CMTrace's line types 1, 2, and 3. It is
+/// written as `"info"`, `"warning"`, or `"error"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// How a deployment ended, as the agent reports it. Both are final, so the
+/// server keeps the first result that it records.
+///
+/// It is written as `"succeeded"` or `{"failed": {"reason"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeploymentResult {
+    Succeeded,
+    /// The deployment failed. `reason` says why, redacted as the events
+    /// are.
+    Failed {
+        reason: String,
+    },
 }
 
 /// The agent config file: how the agent reaches the server, and the CA

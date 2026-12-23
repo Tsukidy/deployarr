@@ -19,13 +19,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum_server::tls_rustls::RustlsConfig;
 use deployarr_core::action::{ContentRef, ReadinessDefaults};
-use deployarr_core::agent_api::{Credential, RegisterAnswer, Registration};
+use deployarr_core::agent_api::{
+    Credential, DeploymentResult, EventBatch, RegisterAnswer, Registration,
+};
 use deployarr_core::catalog::Catalog;
 use deployarr_core::image::Images;
 use deployarr_core::save::{self, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 use rustls::ServerConfig;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tower_http::services::{ServeDir, ServeFile};
@@ -35,6 +39,7 @@ use crate::content::{self, Sha256};
 use crate::deployments::{self, Outcome};
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, MacAddress, Refusal};
+use crate::reports::{self, Ended};
 use crate::sequences;
 
 /// The prefix of every admin API route. The `v1` changes only when a route
@@ -43,6 +48,10 @@ pub const ADMIN_API: &str = "/api/v1/admin";
 
 /// The prefix of every agent API route, versioned as [`ADMIN_API`] is.
 pub const AGENT_API: &str = "/api/v1/agent";
+
+/// The largest final log that the agent API takes, in bytes. A larger one
+/// gets 413.
+pub const LOG_LIMIT: usize = 32 * 1024 * 1024;
 
 /// What the routes share.
 #[derive(Clone)]
@@ -80,6 +89,10 @@ pub fn router(state: AppState) -> Router {
     let agent = Router::new()
         .route("/registrations", post(register))
         .route("/deployments/{id}/blobs/{sha256}", get(get_blob))
+        .route("/deployments/{id}/events", post(post_events))
+        .route("/deployments/{id}/heartbeat", post(post_heartbeat))
+        .route("/deployments/{id}/result", put(put_result))
+        .route("/deployments/{id}/log", put(put_log))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(state.clone());
     // A path that names no file, such as `/deployments`, gets the page, so
@@ -289,16 +302,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         )
             .into_response();
     }
-    let mut deserializer = serde_json::Deserializer::from_str(&body);
-    let parsed = serde_path_to_error::deserialize(&mut deserializer)
-        .map_err(|error| (error.path().to_string(), error.inner().to_string()))
-        .and_then(|registration: Registration| {
-            deserializer
-                .end()
-                .map(|()| registration)
-                .map_err(|error| (".".to_owned(), error.to_string()))
-        });
-    let registration = match parsed {
+    let registration = match parse_json::<Registration>(&body) {
         Ok(registration) => registration,
         Err((path, message)) => {
             return json(
@@ -337,6 +341,20 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     json(status, &answer)
 }
 
+/// Parses the JSON `body` as a `T`. An error gives the path of the field
+/// that does not parse, such as `identity[0].kind`, and the message.
+fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, (String, String)> {
+    let mut deserializer = serde_json::Deserializer::from_str(body);
+    serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|error| (error.path().to_string(), error.inner().to_string()))
+        .and_then(|value: T| {
+            deserializer
+                .end()
+                .map(|()| value)
+                .map_err(|error| (".".to_owned(), error.to_string()))
+        })
+}
+
 /// The credential in an `Authorization: Bearer <credential>` header, or
 /// `None` when the request has no such header.
 fn bearer(headers: &HeaderMap) -> Option<Credential> {
@@ -358,6 +376,24 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+/// The deployment whose ID is `id`, when the request holds its credential.
+/// Otherwise the response to send: 401, whether or not the server holds the
+/// deployment.
+async fn authorized(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<uuid::Uuid, Response> {
+    let (Some(credential), Ok(id)) = (bearer(headers), uuid::Uuid::try_parse(id)) else {
+        return Err(unauthorized());
+    };
+    match deployments::authorize(&state.pool, id, &credential).await {
+        Ok(true) => Ok(id),
+        Ok(false) => Err(unauthorized()),
+        Err(error) => Err(internal(&error)),
+    }
+}
+
 /// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
 /// bytes. Answers 401 without the deployment's credential, whether the
 /// deployment exists or not. Answers 404 when the deployment's manifest
@@ -368,14 +404,10 @@ async fn get_blob(
     Path((id, sha256)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let (Some(credential), Ok(id)) = (bearer(request.headers()), uuid::Uuid::try_parse(&id)) else {
-        return unauthorized();
+    let id = match authorized(&state, request.headers(), &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
     };
-    match deployments::authorize(&state.pool, id, &credential).await {
-        Ok(true) => {}
-        Ok(false) => return unauthorized(),
-        Err(error) => return internal(&error),
-    }
     let Ok(sha256) = sha256.parse::<Sha256>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -390,6 +422,145 @@ async fn get_blob(
     {
         Ok(response) => response.into_response(),
         Err(error) => internal(&anyhow::Error::from(error).context("serve a blob")),
+    }
+}
+
+/// A body that does not parse, written as `{"unreadable": {"path",
+/// "message"}}`, with status 422.
+fn unreadable(path: String, message: String) -> Response {
+    #[derive(Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Answer {
+        Unreadable { path: String, message: String },
+    }
+    json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &Answer::Unreadable { path, message },
+    )
+}
+
+/// The answer to a body that is not marked `application/json`.
+fn not_json(what: &str) -> Response {
+    (
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        format!("{what} is sent with `Content-Type: application/json`"),
+    )
+        .into_response()
+}
+
+/// `POST /deployments/{id}/events` on the agent API: stores each event of
+/// the [`EventBatch`] in the body whose number the deployment has not
+/// stored yet. Answers 204, 401 without the deployment's credential, 415
+/// when the body is not marked `application/json`, or 422 when it does not
+/// parse or a number is above `i64::MAX`.
+async fn post_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let id = match authorized(&state, &headers, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    if !is_json(&headers) {
+        return not_json("an event batch");
+    }
+    let batch = match parse_json::<EventBatch>(&body) {
+        Ok(batch) => batch,
+        Err((path, message)) => return unreadable(path, message),
+    };
+    if let Some(index) = batch
+        .events
+        .iter()
+        .position(|event| i64::try_from(event.number).is_err())
+    {
+        return unreadable(
+            format!("events[{index}].number"),
+            format!("an event's number is at most {}", i64::MAX),
+        );
+    }
+    match reports::record_events(&state.pool, id, &batch.events, OffsetDateTime::now_utc()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `POST /deployments/{id}/heartbeat` on the agent API: records the time of
+/// the deployment's last heartbeat. Answers 204, or 401 without the
+/// deployment's credential.
+async fn post_heartbeat(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let id = match authorized(&state, &headers, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match reports::heartbeat(&state.pool, id, OffsetDateTime::now_utc()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /deployments/{id}/result` on the agent API: records the
+/// [`DeploymentResult`] in the body as the deployment's final state.
+/// Answers 204 when the deployment was running or had already ended with
+/// the same result, and 409 with the stored result when it had ended with
+/// another, which stays. Answers 401 without the deployment's credential,
+/// 415 when the body is not marked `application/json`, or 422 when it does
+/// not parse.
+async fn put_result(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let id = match authorized(&state, &headers, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    if !is_json(&headers) {
+        return not_json("a result");
+    }
+    let result = match parse_json::<DeploymentResult>(&body) {
+        Ok(result) => result,
+        Err((path, message)) => return unreadable(path, message),
+    };
+    match reports::end(&state.pool, id, &result).await {
+        Ok(Ended::Now | Ended::Already) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ended::Otherwise(stored)) => json(StatusCode::CONFLICT, &stored),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /deployments/{id}/log` on the agent API: stores the body as the
+/// deployment's final CMTrace log, in place of any earlier one. Answers 204,
+/// 401 without the deployment's credential, or 413 when the body is larger
+/// than [`LOG_LIMIT`].
+///
+/// It checks the credential before it reads the body, so a client without
+/// the credential cannot make the server hold a log in memory.
+async fn put_log(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let id = match authorized(&state, request.headers(), &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let log = match Limited::new(request.into_body(), LOG_LIMIT).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(error) if error.is::<LengthLimitError>() => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    match reports::store_log(&state.pool, id, &log, OffsetDateTime::now_utc()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(&error),
     }
 }
 
@@ -1709,5 +1880,411 @@ mod tests {
             .call(Method::GET, &format!("{AGENT_API}/nothing"), b"", REMOTE_V4)
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// An event batch with a log line under each of `numbers`, whose text
+    /// is `text` and the number.
+    fn log_batch(numbers: &[u64], text: &str) -> String {
+        let events: Vec<Value> = numbers
+            .iter()
+            .map(|number| {
+                json!({ "number": number, "event": { "log": {
+                    "node": "00000000-0000-4000-8000-000000000002",
+                    "severity": "info",
+                    "text": format!("{text} {number}"),
+                } } })
+            })
+            .collect();
+        json!({ "events": events }).to_string()
+    }
+
+    impl Api {
+        /// Sends `body` to the route `route` under the deployment, such as
+        /// `events`, from a remote address.
+        async fn report(
+            &self,
+            method: Method,
+            deployment: &Value,
+            route: &str,
+            body: &[u8],
+            content_type: Option<&str>,
+            authorization: Option<&str>,
+        ) -> (StatusCode, Vec<u8>) {
+            let id = deployment.as_str().unwrap();
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("{AGENT_API}/deployments/{id}/{route}"));
+            if let Some(content_type) = content_type {
+                request = request.header(header::CONTENT_TYPE, content_type);
+            }
+            if let Some(authorization) = authorization {
+                request = request.header(header::AUTHORIZATION, authorization);
+            }
+            self.agent(request.body(Body::from(body.to_vec())).unwrap())
+                .await
+        }
+
+        async fn send_events(&self, registered: &Value, batch: &str) -> StatusCode {
+            let (status, _) = self
+                .report(
+                    Method::POST,
+                    &registered["deployment_id"],
+                    "events",
+                    batch.as_bytes(),
+                    Some("application/json"),
+                    Some(&bearer_of(registered)),
+                )
+                .await;
+            status
+        }
+
+        async fn send_result(&self, registered: &Value, result: &Value) -> (StatusCode, Vec<u8>) {
+            self.report(
+                Method::PUT,
+                &registered["deployment_id"],
+                "result",
+                result.to_string().as_bytes(),
+                Some("application/json"),
+                Some(&bearer_of(registered)),
+            )
+            .await
+        }
+
+        /// The stored events of a deployment as `(number, event)`.
+        async fn events_of(&self, registered: &Value) -> Vec<(i64, Value)> {
+            let rows: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT number, event FROM deployment_events WHERE deployment_id = ? \
+                 ORDER BY number",
+            )
+            .bind(registered["deployment_id"].as_str().unwrap())
+            .fetch_all(&self.pool)
+            .await
+            .unwrap();
+            rows.into_iter()
+                .map(|(number, event)| (number, serde_json::from_str(&event).unwrap()))
+                .collect()
+        }
+
+        /// A deployment's state, error, last heartbeat, and final log.
+        async fn reported(
+            &self,
+            registered: &Value,
+        ) -> (String, Option<String>, Option<i64>, Option<Vec<u8>>) {
+            let id = registered["deployment_id"].as_str().unwrap();
+            let (state, error, heartbeat): (String, Option<String>, Option<i64>) = sqlx::query_as(
+                "SELECT state, error, last_heartbeat_at FROM deployments WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            let log = sqlx::query_scalar("SELECT log FROM deployment_logs WHERE deployment_id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .unwrap();
+            (state, error, heartbeat, log)
+        }
+    }
+
+    #[tokio::test]
+    async fn each_report_route_needs_the_deployments_own_credential() {
+        let api = Api::with_record("http-report-credential", "[]", json!([])).await;
+        let record = json!({ "mac": OTHER_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let mine = api.registered(&[PC_MAC]).await;
+        let other = api.registered(&[OTHER_MAC]).await;
+        let batch = log_batch(&[0], "line");
+        let result = json!("succeeded").to_string();
+        let routes = [
+            (Method::POST, "events", batch.as_bytes()),
+            (Method::POST, "heartbeat", b"".as_slice()),
+            (Method::PUT, "result", result.as_bytes()),
+            (Method::PUT, "log", b"a log".as_slice()),
+        ];
+        let other_bearer = bearer_of(&other);
+        let mine_bearer = bearer_of(&mine);
+        let unknown = json!(uuid::Uuid::nil().to_string());
+
+        for (method, route, body) in &routes {
+            for (deployment, authorization) in [
+                (&mine["deployment_id"], None),
+                (&mine["deployment_id"], Some(other_bearer.as_str())),
+                (&mine["deployment_id"], Some("Bearer not-a-credential")),
+                (&unknown, Some(mine_bearer.as_str())),
+            ] {
+                let (status, _) = api
+                    .report(
+                        method.clone(),
+                        deployment,
+                        route,
+                        body,
+                        Some("application/json"),
+                        authorization,
+                    )
+                    .await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {route} {authorization:?}"
+                );
+            }
+        }
+        assert_eq!(api.events_of(&mine).await, []);
+        assert_eq!(
+            api.reported(&mine).await,
+            ("running".to_owned(), None, None, None)
+        );
+
+        // Each route takes the deployment's own credential.
+        for (method, route, body) in &routes {
+            let (status, _) = api
+                .report(
+                    method.clone(),
+                    &mine["deployment_id"],
+                    route,
+                    body,
+                    Some("application/json"),
+                    Some(&mine_bearer),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{method} {route}");
+        }
+        assert_eq!(api.events_of(&mine).await.len(), 1);
+        let (state, error, heartbeat, log) = api.reported(&mine).await;
+        assert_eq!((state.as_str(), error), ("succeeded", None));
+        assert!(heartbeat.is_some());
+        assert_eq!(log.as_deref(), Some(b"a log".as_slice()));
+        // The other deployment got nothing.
+        assert_eq!(api.events_of(&other).await, []);
+        assert_eq!(
+            api.reported(&other).await,
+            ("running".to_owned(), None, None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_batch_sent_twice_stores_each_event_once() {
+        let api = Api::with_record("http-report-events", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let first = log_batch(&[0, 1], "first");
+
+        assert_eq!(
+            api.send_events(&registered, &first).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            api.send_events(&registered, &first).await,
+            StatusCode::NO_CONTENT
+        );
+        // A batch that repeats a number keeps the event stored under it.
+        assert_eq!(
+            api.send_events(&registered, &log_batch(&[1, 2], "second"))
+                .await,
+            StatusCode::NO_CONTENT
+        );
+
+        let stored = api.events_of(&registered).await;
+        let texts: Vec<(i64, &str)> = stored
+            .iter()
+            .map(|(number, event)| (*number, event["log"]["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(texts, [(0, "first 0"), (1, "first 1"), (2, "second 2")]);
+        // The server stores each event as the agent API writes it.
+        assert_eq!(
+            stored[0].1,
+            json!({ "log": {
+                "node": "00000000-0000-4000-8000-000000000002",
+                "severity": "info",
+                "text": "first 0",
+            } })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_records_its_time() {
+        let api = Api::with_record("http-report-heartbeat", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let before = OffsetDateTime::now_utc().unix_timestamp();
+
+        let (status, _) = api
+            .report(
+                Method::POST,
+                &registered["deployment_id"],
+                "heartbeat",
+                b"",
+                None,
+                Some(&bearer_of(&registered)),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (state, _, heartbeat, _) = api.reported(&registered).await;
+        assert_eq!(state, "running");
+        let heartbeat = heartbeat.unwrap();
+        assert!(
+            (before..=OffsetDateTime::now_utc().unix_timestamp()).contains(&heartbeat),
+            "{heartbeat}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_final_state_stays_after_a_later_event_or_result() {
+        let succeeded = json!("succeeded");
+        let failed = json!({ "failed": { "reason": "step 2 failed" } });
+        for (label, first, later, state, error) in [
+            (
+                "http-report-succeeded",
+                &succeeded,
+                &failed,
+                "succeeded",
+                None,
+            ),
+            (
+                "http-report-failed",
+                &failed,
+                &succeeded,
+                "failed",
+                Some("step 2 failed"),
+            ),
+        ] {
+            let api = Api::with_record(label, "[]", json!([])).await;
+            let registered = api.registered(&[PC_MAC]).await;
+            let error = error.map(str::to_owned);
+
+            assert_eq!(
+                api.send_result(&registered, first).await,
+                (StatusCode::NO_CONTENT, vec![])
+            );
+            // The same result again changes nothing.
+            assert_eq!(
+                api.send_result(&registered, first).await,
+                (StatusCode::NO_CONTENT, vec![])
+            );
+            // Another result is refused with the stored one.
+            let (status, body) = api.send_result(&registered, later).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{label}");
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), *first);
+            // A later event is stored and leaves the state.
+            assert_eq!(
+                api.send_events(&registered, &log_batch(&[7], "late")).await,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(api.events_of(&registered).await.len(), 1);
+            let (stored_state, stored_error, _, _) = api.reported(&registered).await;
+            assert_eq!((stored_state.as_str(), stored_error), (state, error));
+            // The PC is no longer running a deployment, so its next
+            // registration creates a new one.
+            let next = api.registered(&[PC_MAC]).await;
+            assert_ne!(next["deployment_id"], registered["deployment_id"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_final_log_is_stored_and_a_later_upload_replaces_it() {
+        let api = Api::with_record("http-report-log", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let bearer = bearer_of(&registered);
+        let line = "<![LOG[step 1]LOG]!><time=\"10:00:00.000+000\" date=\"12-23-2026\" \
+                    component=\"deployarr-agent\" context=\"\" type=\"1\" thread=\"1\" \
+                    file=\"\">\r\n";
+
+        let (status, _) = api
+            .report(Method::PUT, id, "log", line.as_bytes(), None, Some(&bearer))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            api.reported(&registered).await.3.as_deref(),
+            Some(line.as_bytes())
+        );
+        // The agent uploads its log after it reports its result.
+        api.send_result(&registered, &json!("succeeded")).await;
+        let (status, _) = api
+            .report(
+                Method::PUT,
+                id,
+                "log",
+                b"the whole log",
+                None,
+                Some(&bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            api.reported(&registered).await.3.as_deref(),
+            Some(b"the whole log".as_slice())
+        );
+        // A log over the limit is refused, and the stored one stays.
+        let large = vec![b'x'; LOG_LIMIT + 1];
+        let (status, _) = api
+            .report(Method::PUT, id, "log", &large, None, Some(&bearer))
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            api.reported(&registered).await.3.as_deref(),
+            Some(b"the whole log".as_slice())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_batch_or_result_that_does_not_parse_is_refused() {
+        let api = Api::with_record("http-report-unreadable", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let bearer = bearer_of(&registered);
+
+        let too_large = log_batch(&[0, u64::MAX], "line");
+        let (status, body) = api
+            .report(
+                Method::POST,
+                id,
+                "events",
+                too_large.as_bytes(),
+                Some("application/json"),
+                Some(&bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["unreadable"]["path"], "events[1].number");
+
+        let (status, body) = api
+            .report(
+                Method::POST,
+                id,
+                "events",
+                br#"{"events": [{"number": 0, "event": {"log": {"node": "x"}}}]}"#,
+                Some("application/json"),
+                Some(&bearer),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["unreadable"]["path"], "events[0].event.log.node");
+
+        let (status, body) = api.send_result(&registered, &json!("running")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["unreadable"]["path"], ".");
+
+        for (method, route, body) in [
+            (Method::POST, "events", log_batch(&[0], "line")),
+            (Method::PUT, "result", json!("succeeded").to_string()),
+        ] {
+            let (status, _) = api
+                .report(
+                    method,
+                    id,
+                    route,
+                    body.as_bytes(),
+                    Some("text/plain"),
+                    Some(&bearer),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{route}");
+        }
+        assert_eq!(api.events_of(&registered).await, []);
+        assert_eq!(api.reported(&registered).await.0, "running");
     }
 }
