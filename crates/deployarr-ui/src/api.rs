@@ -1,6 +1,7 @@
 //! Calls to the admin API. In the browser they use `fetch`. On any other
-//! target the UI only renders for tests, so each call fails and
-//! [`spawn`] drops the task.
+//! target the UI only renders for tests, so each call fails, and the
+//! crate's tests answer calls from a fake server instead. There [`spawn`]
+//! polls the task once and drops it if it has not finished.
 //!
 //! Each call reads the answer into typed values with the functions in
 //! [`crate::editor`].
@@ -82,6 +83,8 @@ mod imp {
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Waker};
 
     use crate::editor::ApiError;
 
@@ -89,15 +92,77 @@ mod imp {
         ApiError::new("the UI calls the admin API only in a browser")
     }
 
-    pub async fn get(_url: &str) -> Result<(u16, String), ApiError> {
+    #[cfg(not(test))]
+    fn answer(_method: &str, _url: &str, _body: Option<String>) -> Result<(u16, String), ApiError> {
         Err(no_browser())
     }
 
-    pub async fn post_json(_url: &str, _body: String) -> Result<(u16, String), ApiError> {
-        Err(no_browser())
+    #[cfg(test)]
+    fn answer(method: &str, url: &str, body: Option<String>) -> Result<(u16, String), ApiError> {
+        super::fake::take(method, url, body).ok_or_else(no_browser)
     }
 
+    pub async fn get(url: &str) -> Result<(u16, String), ApiError> {
+        answer("GET", url, None)
+    }
+
+    pub async fn post_json(url: &str, body: String) -> Result<(u16, String), ApiError> {
+        answer("POST", url, Some(body))
+    }
+
+    /// Each call above answers at once, so one poll finishes a task that
+    /// makes only those calls.
     pub fn spawn(task: impl Future<Output = ()> + 'static) {
-        drop(task);
+        let task = pin!(task);
+        let _ = task.poll(&mut Context::from_waker(Waker::noop()));
+    }
+}
+
+/// A fake admin API for the crate's tests. Each test runs on its own
+/// thread, so each has its own answers.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod fake {
+    use std::cell::RefCell;
+
+    struct Answer {
+        method: &'static str,
+        url: String,
+        status: u16,
+        body: String,
+    }
+
+    std::thread_local! {
+        static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
+        static POSTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Answers the next `method` request to `url` with `status` and `body`.
+    pub fn answer(method: &'static str, url: &str, status: u16, body: &str) {
+        ANSWERS.with_borrow_mut(|answers| {
+            answers.push(Answer {
+                method,
+                url: url.to_owned(),
+                status,
+                body: body.to_owned(),
+            });
+        });
+    }
+
+    /// The body of each `POST`, in the order the UI sent them.
+    pub fn posted() -> Vec<String> {
+        POSTED.with_borrow(Clone::clone)
+    }
+
+    pub(super) fn take(method: &str, url: &str, body: Option<String>) -> Option<(u16, String)> {
+        if let Some(body) = body {
+            POSTED.with_borrow_mut(|posted| posted.push(body));
+        }
+        ANSWERS.with_borrow_mut(|answers| {
+            let at = answers
+                .iter()
+                .position(|answer| answer.method == method && answer.url == url)?;
+            let answer = answers.remove(at);
+            Some((answer.status, answer.body))
+        })
     }
 }

@@ -54,11 +54,11 @@ fn current_path() -> String {
     }
 }
 
-/// The shell, and the screen at `path`. A path that names no screen shows
-/// the shell alone.
+/// The shell, and the screen at `path`. A trailing `/` names the same
+/// screen. A path that names no screen shows the shell alone.
 #[component]
 pub fn Page(path: String) -> impl IntoView {
-    let screen = (path == TASK_SEQUENCES).then(|| view! { <TaskSequences/> });
+    let screen = (path.trim_end_matches('/') == TASK_SEQUENCES).then(|| view! { <TaskSequences/> });
     view! {
         <Shell/>
         <main>{screen}</main>
@@ -83,48 +83,144 @@ pub fn Shell() -> impl IntoView {
     }
 }
 
+/// The Task sequences screen's state, and the requests that change it.
+///
+/// Each open and each save takes a number. An answer changes the editor
+/// only while its number is the latest, so a late answer never replaces
+/// what a later click asked for.
+#[derive(Clone, Copy)]
+struct SequenceEditor {
+    /// `None` until the list loads.
+    sequences: RwSignal<Option<Result<Vec<SequenceSummary>, ApiError>>>,
+    /// The text in the editor.
+    text: RwSignal<String>,
+    /// The text as the last open or save left it.
+    kept: RwSignal<String>,
+    /// The server's answer to the last open or save.
+    server: RwSignal<Option<Result<SaveAnswer, ApiError>>>,
+    /// Whether a save waits for its answer.
+    saving: RwSignal<bool>,
+    /// The number of the latest open or save.
+    latest: StoredValue<u64>,
+}
+
+impl SequenceEditor {
+    fn new() -> Self {
+        Self {
+            sequences: RwSignal::new(None),
+            text: RwSignal::new(String::new()),
+            kept: RwSignal::new(String::new()),
+            server: RwSignal::new(None),
+            saving: RwSignal::new(false),
+            latest: StoredValue::new(0),
+        }
+    }
+
+    fn next_request(self) -> u64 {
+        self.latest.update_value(|latest| *latest += 1);
+        self.latest.get_value()
+    }
+
+    fn is_latest(self, request: u64) -> bool {
+        self.latest.get_value() == request
+    }
+
+    /// Whether the text differs from the one that the last open or save
+    /// left.
+    fn has_unsaved_edits(self) -> bool {
+        self.text
+            .with_untracked(|text| self.kept.with_untracked(|kept| text != kept))
+    }
+
+    fn reload(self) {
+        api::spawn(async move {
+            self.sequences.set(Some(api::list().await));
+        });
+    }
+
+    fn open(self, id: TaskSequenceId, version: u32) {
+        let request = self.next_request();
+        api::spawn(async move {
+            let answer = api::version(&id, version).await;
+            self.opened(request, answer);
+        });
+    }
+
+    fn opened(self, request: u64, answer: Result<String, ApiError>) {
+        if !self.is_latest(request) {
+            return;
+        }
+        match answer {
+            Ok(json) => {
+                self.text.set(json.clone());
+                self.kept.set(json);
+                self.server.set(None);
+            }
+            Err(error) => self.server.set(Some(Err(error))),
+        }
+    }
+
+    /// Posts the text, unless a save already waits for its answer.
+    fn save(self) {
+        if self.saving.get_untracked() {
+            return;
+        }
+        self.saving.set(true);
+        let json = self.text.get_untracked();
+        let request = self.next_request();
+        api::spawn(async move {
+            let answer = api::save(json.clone()).await;
+            self.saved(request, json, answer);
+        });
+    }
+
+    fn saved(self, request: u64, json: String, answer: Result<SaveAnswer, ApiError>) {
+        self.saving.set(false);
+        let stored = matches!(answer, Ok(SaveAnswer::Saved { .. }));
+        if stored {
+            self.reload();
+        }
+        if !self.is_latest(request) {
+            return;
+        }
+        if stored {
+            self.kept.set(json);
+        }
+        self.server.set(Some(answer));
+    }
+}
+
+/// Asks the user whether an open may discard the edits in the editor.
+fn confirm_discard() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        window()
+            .confirm_with_message("Discard the edits that are not saved?")
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 /// The Task sequences screen: the list of sequences, and an editor that
 /// opens a version as JSON, checks it as the server does, and saves it.
 #[component]
 pub fn TaskSequences() -> impl IntoView {
-    // `None` until the list loads.
-    let sequences = RwSignal::new(None::<Result<Vec<SequenceSummary>, ApiError>>);
-    let text = RwSignal::new(String::new());
-    // The server's answer to the last open or save.
-    let server = RwSignal::new(None::<Result<SaveAnswer, ApiError>>);
+    let editor = SequenceEditor::new();
+    let text = editor.text;
     let findings = Memo::new(move |_| text.with(|text| editor::check_findings(text)));
-
-    let reload = move || {
-        api::spawn(async move {
-            sequences.set(Some(api::list().await));
-        });
-    };
-    reload();
+    editor.reload();
 
     let open = move |id: TaskSequenceId, version: u32| {
-        api::spawn(async move {
-            match api::version(&id, version).await {
-                Ok(json) => {
-                    text.set(json);
-                    server.set(None);
-                }
-                Err(error) => server.set(Some(Err(error))),
-            }
-        });
+        if editor.has_unsaved_edits() && !confirm_discard() {
+            return;
+        }
+        editor.open(id, version);
     };
 
-    let save = move |_| {
-        let json = text.get_untracked();
-        api::spawn(async move {
-            let answer = api::save(json).await;
-            if matches!(answer, Ok(SaveAnswer::Saved { .. })) {
-                reload();
-            }
-            server.set(Some(answer));
-        });
-    };
-
-    let list = move || match sequences.get() {
+    let list = move || match editor.sequences.get() {
         None => view! { <p>"Loading the task sequences."</p> }.into_any(),
         Some(Err(error)) => view! { <p class="error">{error.to_string()}</p> }.into_any(),
         Some(Ok(list)) if list.is_empty() => {
@@ -165,8 +261,10 @@ pub fn TaskSequences() -> impl IntoView {
             ></textarea>
             <h3>"Findings in this browser"</h3>
             {move || view! { <Findings findings=findings.get()/> }}
-            <button on:click=save>"Save"</button>
-            {move || server.get().map(|answer| view! { <ServerAnswer answer/> })}
+            <button on:click=move |_| editor.save() disabled=move || editor.saving.get()>
+                "Save"
+            </button>
+            {move || editor.server.get().map(|answer| view! { <ServerAnswer answer/> })}
         </section>
     }
 }
@@ -235,6 +333,7 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::fake;
     use deployarr_core::plan::Severity;
 
     #[test]
@@ -258,8 +357,115 @@ mod tests {
         assert!(html.contains("<textarea"), "{html}");
         assert!(html.contains(">Save</button>"), "{html}");
 
+        let html = view! { <Page path="/task-sequences/".to_owned()/> }.to_html();
+        assert!(html.contains("<textarea"), "{html}");
+
         let html = view! { <Page path="/deployments".to_owned()/> }.to_html();
         assert!(!html.contains("<textarea"), "{html}");
+    }
+
+    const LIST: &str = r#"[{ "id": "W11", "name": "Windows 11", "latest_version": 1 }]"#;
+    const SAVED: &str = r#"{"saved": {"id": "W11", "version": 2, "findings": []}}"#;
+
+    fn w11() -> TaskSequenceId {
+        editor::read_list(200, LIST).unwrap().remove(0).id
+    }
+
+    #[test]
+    fn the_screen_lists_opens_and_saves_through_the_admin_api() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let screen = SequenceEditor::new();
+            let version_url = editor::version_url(&w11(), 1);
+            fake::answer("GET", editor::SEQUENCES_URL, 200, LIST);
+            fake::answer("GET", &version_url, 200, editor::tests::SEQUENCE);
+
+            screen.reload();
+            let list = screen.sequences.get_untracked().unwrap().unwrap();
+            assert_eq!(list[0].latest_version, 1);
+
+            screen.open(w11(), 1);
+            let opened = screen.text.get_untracked();
+            assert_eq!(
+                opened,
+                editor::read_version(200, editor::tests::SEQUENCE).unwrap()
+            );
+            assert!(!screen.has_unsaved_edits());
+
+            let edited = opened.replace("\"Windows 11\"", "\"Windows 11 Pro\"");
+            screen.text.set(edited.clone());
+            assert!(screen.has_unsaved_edits());
+
+            fake::answer("POST", editor::SEQUENCES_URL, 201, SAVED);
+            fake::answer("GET", editor::SEQUENCES_URL, 200, LIST);
+            screen.save();
+
+            assert_eq!(fake::posted(), [edited]);
+            assert!(matches!(
+                screen.server.get_untracked(),
+                Some(Ok(SaveAnswer::Saved { version: 2, .. }))
+            ));
+            assert!(!screen.saving.get_untracked());
+            assert!(!screen.has_unsaved_edits());
+        });
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_text_and_shows_the_error() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let screen = SequenceEditor::new();
+            screen.text.set("{ edits".to_owned());
+            fake::answer("GET", &editor::version_url(&w11(), 1), 404, "");
+
+            screen.open(w11(), 1);
+
+            assert_eq!(screen.text.get_untracked(), "{ edits");
+            assert_eq!(
+                screen.server.get_untracked(),
+                Some(Err(ApiError::new("the server answered 404")))
+            );
+        });
+    }
+
+    #[test]
+    fn a_late_answer_does_not_replace_a_later_click() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let screen = SequenceEditor::new();
+            let first = screen.next_request();
+            let second = screen.next_request();
+
+            screen.opened(second, Ok("B".to_owned()));
+            screen.opened(first, Ok("A".to_owned()));
+            assert_eq!(screen.text.get_untracked(), "B");
+
+            screen.saving.set(true);
+            let save = screen.next_request();
+            let open = screen.next_request();
+            screen.opened(open, Ok("C".to_owned()));
+            fake::answer("GET", editor::SEQUENCES_URL, 200, LIST);
+            screen.saved(save, "B".to_owned(), editor::read_save(201, SAVED));
+
+            assert_eq!(screen.text.get_untracked(), "C");
+            assert_eq!(screen.server.get_untracked(), None);
+            assert!(!screen.saving.get_untracked());
+            assert!(!screen.has_unsaved_edits());
+        });
+    }
+
+    #[test]
+    fn a_save_that_waits_for_its_answer_blocks_another() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let screen = SequenceEditor::new();
+            screen.text.set("{}".to_owned());
+            screen.saving.set(true);
+
+            screen.save();
+
+            assert_eq!(fake::posted(), Vec::<String>::new());
+        });
     }
 
     #[test]

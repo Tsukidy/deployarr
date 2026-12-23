@@ -183,10 +183,11 @@ pub fn read_save(status: u16, body: &str) -> Result<SaveAnswer, ApiError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SEQUENCE: &str = r#"{
+    /// A valid sequence, as a user writes it.
+    pub(crate) const SEQUENCE: &str = r#"{
   "schema_version": 1,
   "id": "W11",
   "version": 1,
