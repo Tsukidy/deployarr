@@ -293,8 +293,9 @@ async fn upload_content(
 /// credential while its agent has made no call, 409 with the running
 /// deployment's ID and no credential after that call, 201 with a new Failed
 /// deployment, 200 with the PC's latest Failed deployment when the plan
-/// failed the same way from the same inputs, 404 with no match,
-/// 409 when records match more than one MAC address, or 422 when the body
+/// failed the same way from the same inputs, 404 with no match, 409 when
+/// records match more than one MAC address or the PCs of more than one
+/// running deployment reported the matched one, or 422 when the body
 /// does not parse.
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
@@ -2128,8 +2129,124 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    /// An event batch with a log line under each of `numbers`, whose text
-    /// is `text` and the number.
+    const D_MAC: &str = "00:15:5D:0D:0D:0D";
+    const E_MAC: &str = "00:15:5D:0E:0E:0E";
+
+    impl Api {
+        async fn delete_record(&self, mac: &str) {
+            let (status, _) = self
+                .send(
+                    Method::DELETE,
+                    &format!("/pre-staged-records/{mac}"),
+                    "",
+                    LOOPBACK_V4,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+
+        async fn create_record_for(&self, mac: &str) {
+            let record = json!({ "mac": mac, "task_sequence": "W11" });
+            let (status, answer) = self.create_record(&record.to_string()).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+        }
+
+        /// Each stored deployment as `(id, state, credential_sha256,
+        /// credential_used)`.
+        async fn credentials(&self) -> Vec<(String, String, String, bool)> {
+            sqlx::query_as(
+                "SELECT id, state, credential_sha256, credential_used FROM deployments \
+                 ORDER BY id",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pc_whose_record_moved_to_its_other_mac_address_keeps_its_deployment() {
+        let api = Api::with_record("http-register-moved", "[]", json!([])).await;
+        let first = api.registered(&[PC_MAC, OTHER_MAC]).await;
+        let id = &first["deployment_id"];
+        api.delete_record(PC_MAC).await;
+        api.create_record_for(OTHER_MAC).await;
+
+        // Before the agent's first call, the registration answers the first
+        // deployment with a new credential.
+        let (status, answer) = api.register(&[PC_MAC, OTHER_MAC]).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let second = &answer["registered"];
+        assert_eq!(second["deployment_id"], *id);
+        assert_ne!(second["credential"], first["credential"]);
+        let id_text = id.as_str().unwrap().to_owned();
+        assert_eq!(
+            api.deployments().await,
+            [(id_text.clone(), PC_MAC.to_owned(), "running".to_owned())]
+        );
+
+        // After the agent's first call, it answers that the deployment runs.
+        let sha256 = content::sha256_of(APPEND).to_string();
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer_of(second))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, answer) = api.register(&[PC_MAC, OTHER_MAC]).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(answer, json!({ "running": { "deployment_id": id } }));
+        assert_eq!(
+            api.deployments().await,
+            [(id_text, PC_MAC.to_owned(), "running".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_fact_matches_a_record_in_another_case_and_separator() {
+        let api = Api::with_record("http-register-moved-case", "[]", json!([])).await;
+        let reported = ["00-15-5d-01-02-03", "00-15-5d-0a-0b-0c"];
+        let first = api.registered(&reported).await;
+        api.delete_record(PC_MAC).await;
+        // The record writes the MAC address in upper case split by `:`.
+        api.create_record_for(OTHER_MAC).await;
+
+        let (status, answer) = api.register(&reported).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["registered"]["deployment_id"],
+            first["deployment_id"]
+        );
+        assert_eq!(api.deployments().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pc_that_shares_an_adapter_gets_its_own_deployment_until_the_adapter_is_pre_staged() {
+        let api = Api::with_record("http-register-shared", "[]", json!([])).await;
+        api.create_record_for(E_MAC).await;
+        let pc1 = api.registered(&[PC_MAC, D_MAC]).await;
+        let before = api.credentials().await;
+
+        let pc2 = api.registered(&[E_MAC, D_MAC]).await;
+
+        assert_ne!(pc2["deployment_id"], pc1["deployment_id"]);
+        let after = api.credentials().await;
+        let pc1_row = |rows: &[(String, String, String, bool)]| {
+            rows.iter()
+                .find(|row| row.0 == pc1["deployment_id"].as_str().unwrap())
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(pc1_row(&after), pc1_row(&before));
+        assert_eq!(after.len(), 2);
+
+        // Both deploying PCs reported D, so a registration through a record
+        // for D cannot tell which PC it is.
+        api.create_record_for(D_MAC).await;
+        let (status, answer) = api.register(&[D_MAC]).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(answer, json!({ "ambiguous": { "macs": [D_MAC] } }));
+        assert_eq!(api.credentials().await, after);
+    }
+
     fn log_batch(numbers: &[u64], text: &str) -> String {
         let events: Vec<Value> = numbers
             .iter()

@@ -12,12 +12,17 @@
 //! the same way from the same inputs, the server stores nothing and answers
 //! that deployment.
 //!
-//! A PC has at most one running deployment. A registration that finds one,
+//! A PC has at most one running deployment. A registration looks for a
+//! running deployment whose PC reported the matched record's MAC address,
+//! so it finds the PC's deployment also after an admin moved the PC's
+//! record to another of its MAC addresses. A registration that finds one,
 //! such as one that the agent sent again after a crash, answers that
 //! deployment with a new credential while the agent has made no call with
 //! the old one, and the old credential stops working. After the agent's
 //! first call it answers that the deployment is running, with no
-//! credential.
+//! credential. When the PCs of two running deployments reported that MAC
+//! address, the server cannot tell which PC registers, and answers that the
+//! MAC address is ambiguous.
 //!
 //! Each deployment has a random [`Credential`]. The server stores only its
 //! SHA-256, and [`authorize`] checks a credential against it and records
@@ -69,8 +74,9 @@ pub enum Outcome {
     /// No pre-staged record matches a usable MAC address, and it created no
     /// deployment.
     NoMatch,
-    /// Records match more than one of the PC's MAC addresses, and it created
-    /// no deployment.
+    /// Records match more than one of the PC's MAC addresses, or the PCs of
+    /// more than one running deployment reported the matched record's MAC
+    /// address. It created no deployment and changed none.
     Ambiguous(Vec<MacAddress>),
 }
 
@@ -110,8 +116,15 @@ pub async fn register(
         .context("build the wipe authority of a pre-staged match")?;
 
     for _ in 0..REGISTER_ATTEMPTS {
-        if let Some(running) = resume(pool, record.mac).await? {
-            return Ok(running);
+        match running(pool, record.mac).await?.as_slice() {
+            [] => {}
+            [id] => match resume(pool, id).await? {
+                Some(outcome) => return Ok(outcome),
+                // The deployment ended, or its agent made its first call,
+                // since the read. Look again.
+                None => continue,
+            },
+            _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
         let planned = plan_deployment(pool, inputs, &record).await?;
         if let Err(error) = &planned.result
@@ -323,16 +336,54 @@ async fn insert(
     }))
 }
 
-/// The running deployment of the PC whose record has `mac`. While its agent
-/// has made no call with its credential, it is [`Outcome::Resumed`] with a
-/// new credential that replaces the stored one. After that call it is
-/// [`Outcome::Running`]. `None` when the PC has none.
-async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Outcome>> {
+/// The IDs of the running deployments whose PC reported `mac`, the MAC
+/// address of the record that a registration matched.
+///
+/// A deployment keeps the PC's usable MAC facts in its wipe authority, as
+/// the agent sent them. They compare as [`MacAddress`] values, so case and
+/// separator do not matter. A deployment matched through a record for
+/// `mac` is among them, because its PC reported `mac`. The server reads
+/// every running deployment, and there is one for each PC that deploys at
+/// that moment.
+async fn running(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, authority FROM deployments WHERE state = 'running'")
+            .fetch_all(pool)
+            .await
+            .context("read the running deployments")?;
+    let mut found = Vec::new();
+    for (id, authority) in rows {
+        let authority: serde_json::Value = serde_json::from_str(&authority)
+            .with_context(|| format!("the stored wipe authority of {id}"))?;
+        let facts = authority
+            .pointer("/pre_staged_match/facts")
+            .and_then(serde_json::Value::as_array);
+        let reported = facts.into_iter().flatten().any(|fact| {
+            fact["kind"] == "mac"
+                && fact["value"]
+                    .as_str()
+                    .and_then(|value| value.parse::<MacAddress>().ok())
+                    == Some(mac)
+        });
+        if reported {
+            found.push(id);
+        }
+    }
+    Ok(found)
+}
+
+/// The running deployment `id`. While its agent has made no call with its
+/// credential, it is [`Outcome::Resumed`] with a new credential that
+/// replaces the stored one. After that call it is [`Outcome::Running`].
+/// `None` when it is no longer running, or when its agent made its first
+/// call between the read and the credential's replacement, so the caller
+/// looks again.
+async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> {
     let row: Option<(String, Option<String>, String, bool)> = sqlx::query_as(
         "SELECT id, program, variables, credential_used FROM deployments \
-         WHERE mac = ? AND state = 'running'",
+         WHERE id = ? AND state = 'running'",
     )
-    .bind(mac.to_string())
+    .bind(id)
     .fetch_optional(pool)
     .await
     .context("read the PC's running deployment")?;
