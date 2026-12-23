@@ -9,17 +9,11 @@ use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::run::Failure;
 use crate::server::ServerError;
 
-/// A deployment's stable ID.
-///
-/// It is written as the UUID's text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DeploymentId(pub Uuid);
+pub use deployarr_core::deployment::DeploymentId;
 
 /// Everything a run needs to go on from where it is.
 ///
