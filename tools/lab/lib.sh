@@ -151,6 +151,35 @@ lab_host_room() {
     lab_qemu_lines | lab_vms | lab_room "$1" "$total" "$cpus" "$2" "$3" "$4"
 }
 
+# lab_check_out
+# Prints the folder that check.sh writes its evidence folder and zip to:
+# LAB_CHECK_OUT when it is set and not empty, else $LAB_DIR/checks. A relative
+# LAB_CHECK_OUT prints why on stderr and returns 2, because sudo keeps the
+# caller's working directory, which can be a git worktree. realpath -m gives
+# the real path of an absolute LAB_CHECK_OUT, also when it does not exist yet.
+lab_check_out() {
+    if [[ -z ${LAB_CHECK_OUT:-} ]]; then
+        echo "$LAB_DIR/checks"
+    elif [[ $LAB_CHECK_OUT != /* ]]; then
+        echo "LAB_CHECK_OUT must be an absolute path, not '$LAB_CHECK_OUT'." >&2
+        return 2
+    else
+        realpath -m -- "$LAB_CHECK_OUT"
+    fi
+}
+
+# lab_missing_dirs <path>
+# Prints <path> and each of its parents that does not exist, one per line,
+# from <path> up. A symlink counts as existing, also when its target is
+# missing, so a chown of the printed folders never follows one.
+lab_missing_dirs() {
+    local dir=$1
+    while [[ ! -e $dir && ! -L $dir ]]; do
+        echo "$dir"
+        dir=$(dirname -- "$dir")
+    done
+}
+
 # lab_hold_refusal <holder> <net>
 # Returns 0 when <net> may start: no lab network holds the host, or <net>
 # holds it. Otherwise it prints why on stderr and returns 1.
