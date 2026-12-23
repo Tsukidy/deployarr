@@ -1,0 +1,547 @@
+//! Deployments: a registration matches a PC to its pre-staged record, and
+//! the server creates and plans the deployment that the agent runs.
+//!
+//! A registration takes the PC's identity facts. The server keeps the usable
+//! ones through [`UsableIdentity`], matches their MAC addresses against the
+//! pre-staged records, and builds the wipe authority with
+//! [`WipeAuthority::from_pre_staged_match`]. It pins the latest version of
+//! the record's task sequence, applies the record's variables and then the
+//! sequence's defaults, plans the program with no expansions, and freezes
+//! the content manifest. A default, the plan, or the manifest that fails
+//! stores the deployment as Failed.
+//!
+//! A PC has at most one running deployment. A registration that finds one,
+//! such as one that the agent sent again after a crash, answers that
+//! deployment with a new credential while the agent has made no call with
+//! the old one, and the old credential stops working. After the agent's
+//! first call it answers that the deployment is running, with no
+//! credential.
+//!
+//! Each deployment has a random [`Credential`]. The server stores only its
+//! SHA-256, and [`authorize`] checks a credential against it and records
+//! the agent's first call.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context, bail};
+use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
+use deployarr_core::image::Images;
+use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
+use deployarr_core::plan::{Expansions, plan};
+use deployarr_core::program::Program;
+use deployarr_core::sequence::AuthoredSequence;
+use deployarr_core::store::Vars;
+use serde_json::json;
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::content::{self, ManifestError, sha256_of};
+use crate::pki;
+use crate::pre_staged::{self, MacAddress, Record};
+use crate::sequences;
+
+/// How many times a registration looks for a running deployment again when
+/// another registration of the same PC created or ended one first.
+const REGISTER_ATTEMPTS: usize = 8;
+
+/// What a registration did.
+#[derive(Debug)]
+pub enum Outcome {
+    /// It created a running deployment.
+    Created(Registered),
+    /// The PC already had a running deployment whose agent had made no call
+    /// with its credential. The answer holds it with a new credential.
+    Resumed(Registered),
+    /// The PC already had a running deployment whose agent had made a call
+    /// with its credential. It holds the deployment's ID, and no
+    /// credential.
+    Running(Uuid),
+    /// It created a deployment and stored it as Failed.
+    Failed(FailedDeployment),
+    /// No pre-staged record matches a usable MAC address, and it created no
+    /// deployment.
+    NoMatch,
+    /// Records match more than one of the PC's MAC addresses, and it created
+    /// no deployment.
+    Ambiguous(Vec<MacAddress>),
+}
+
+/// Registers the PC whose identity facts are `facts`.
+pub async fn register(
+    pool: &SqlitePool,
+    facts: &[IdentityFact],
+    now: OffsetDateTime,
+) -> anyhow::Result<Outcome> {
+    // Blank values and placeholders, such as `00:00:00:00:00:00`, never
+    // match, because two PCs could share them.
+    let Some(identity) = UsableIdentity::from_gathered(facts) else {
+        return Ok(Outcome::NoMatch);
+    };
+    let macs: BTreeSet<MacAddress> = identity
+        .of_kind(IdentityKind::Mac)
+        .filter_map(|fact| fact.value.parse().ok())
+        .collect();
+    let mut records = Vec::new();
+    for mac in macs {
+        if let Some(record) = pre_staged::find(pool, mac).await? {
+            records.push(record);
+        }
+    }
+    let record = match records.len() {
+        0 => return Ok(Outcome::NoMatch),
+        1 => records.remove(0),
+        _ => {
+            return Ok(Outcome::Ambiguous(
+                records.into_iter().map(|record| record.mac).collect(),
+            ));
+        }
+    };
+    let authority = WipeAuthority::from_pre_staged_match(&identity, IdentityKind::Mac)
+        .context("build the wipe authority of a pre-staged match")?;
+
+    for _ in 0..REGISTER_ATTEMPTS {
+        if let Some(running) = resume(pool, record.mac).await? {
+            return Ok(running);
+        }
+        let planned = plan_deployment(pool, &record).await?;
+        if let Some(outcome) = insert(pool, &record, &authority, planned, now).await? {
+            return Ok(outcome);
+        }
+        // Another registration of the same PC created a running deployment
+        // between the read and the insert. Answer that one.
+    }
+    bail!("other registrations of the PC kept changing its running deployment")
+}
+
+/// A deployment that the server planned, before it is stored.
+struct Planned {
+    sequence_version: u32,
+    variables: Vars,
+    result: Result<(Program, Vec<ManifestEntry>), String>,
+}
+
+/// Pins the latest version of the record's sequence, applies the record's
+/// variables and then the sequence's defaults, plans the program, and
+/// freezes its manifest. An error that the deployment's inputs cause goes in
+/// `result`. An error that the server causes, such as a database error,
+/// fails the call.
+async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<Planned> {
+    let (sequence_version, document) = sequences::latest(pool, &record.task_sequence)
+        .await?
+        .with_context(|| {
+            format!(
+                "the server stores no task sequence `{}`, which the pre-staged record of {} names",
+                record.task_sequence, record.mac
+            )
+        })?;
+    let sequence = AuthoredSequence::from_json(&document).with_context(|| {
+        format!(
+            "the stored version {sequence_version} of `{}`",
+            record.task_sequence
+        )
+    })?;
+    let mut variables = record
+        .vars()
+        .with_context(|| format!("the stored variables of {}", record.mac))?;
+    if let Err(error) = sequence.default_vars.apply(&mut variables) {
+        return Ok(Planned {
+            sequence_version,
+            variables,
+            result: Err(error.to_string()),
+        });
+    }
+    // The server stores no images, add-ons, or readiness settings yet, so it
+    // plans as the save check does.
+    let program = match plan(
+        &sequence,
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    ) {
+        Ok(program) => program,
+        Err(errors) => {
+            return Ok(Planned {
+                sequence_version,
+                variables,
+                result: Err(format!("the task sequence does not plan: {errors}")),
+            });
+        }
+    };
+    let result = match content::manifest(pool, &program).await {
+        Ok(manifest) => Ok((program, manifest)),
+        Err(error @ ManifestError::Unknown(_)) => Err(error.to_string()),
+        Err(ManifestError::Library(error)) => return Err(error),
+    };
+    Ok(Planned {
+        sequence_version,
+        variables,
+        result,
+    })
+}
+
+/// Stores a planned deployment with a new credential. Returns `None` when
+/// the PC has a running deployment, which the insert would duplicate.
+async fn insert(
+    pool: &SqlitePool,
+    record: &Record,
+    authority: &WipeAuthority,
+    planned: Planned,
+    now: OffsetDateTime,
+) -> anyhow::Result<Option<Outcome>> {
+    let id = new_id()?;
+    let credential = new_credential()?;
+    let (state, error, program, manifest) = match &planned.result {
+        Ok((program, manifest)) => ("running", None, Some(program), manifest.as_slice()),
+        Err(error) => ("failed", Some(error.as_str()), None, &[][..]),
+    };
+    let program_json = program
+        .map(serde_json::to_string)
+        .transpose()
+        .context("write the program")?;
+    let variables = serde_json::to_string(&planned.variables).context("write the variables")?;
+    // One transaction, so a crash leaves the whole deployment or none.
+    let mut write = pool.begin().await.context("begin storing a deployment")?;
+    let inserted = sqlx::query(
+        "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, state, \
+         error, program, variables, credential_sha256, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id.to_string())
+    .bind(record.mac.to_string())
+    .bind(authority_json(authority).to_string())
+    .bind(record.task_sequence.as_str())
+    .bind(i64::from(planned.sequence_version))
+    .bind(state)
+    .bind(error)
+    .bind(program_json)
+    .bind(&variables)
+    .bind(credential_hash(&credential).to_string())
+    .bind(now.unix_timestamp())
+    .execute(&mut *write)
+    .await;
+    match inserted {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => return Ok(None),
+        Err(error) => return Err(error).context("store a deployment"),
+    }
+    for (position, entry) in manifest.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO deployment_content (deployment_id, position, content, sha256, size) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(i64::try_from(position).context("the manifest's length")?)
+        .bind(entry.content.as_str())
+        .bind(entry.sha256.to_string())
+        .bind(i64::try_from(entry.size).context("the size of a manifest entry")?)
+        .execute(&mut *write)
+        .await
+        .context("store a deployment's manifest")?;
+    }
+    write.commit().await.context("store a deployment")?;
+    let Planned {
+        variables, result, ..
+    } = planned;
+    Ok(Some(match result {
+        Ok((program, manifest)) => Outcome::Created(Registered {
+            deployment_id: id,
+            program,
+            variables,
+            manifest,
+            credential,
+        }),
+        Err(error) => Outcome::Failed(FailedDeployment {
+            deployment_id: id,
+            error,
+        }),
+    }))
+}
+
+/// The running deployment of the PC whose record has `mac`. While its agent
+/// has made no call with its credential, it is [`Outcome::Resumed`] with a
+/// new credential that replaces the stored one. After that call it is
+/// [`Outcome::Running`]. `None` when the PC has none.
+async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Outcome>> {
+    let row: Option<(String, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT id, program, variables, credential_used FROM deployments \
+         WHERE mac = ? AND state = 'running'",
+    )
+    .bind(mac.to_string())
+    .fetch_optional(pool)
+    .await
+    .context("read the PC's running deployment")?;
+    let Some((id, program, variables, used)) = row else {
+        return Ok(None);
+    };
+    let deployment_id =
+        Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?;
+    if used {
+        return Ok(Some(Outcome::Running(deployment_id)));
+    }
+    let credential = new_credential()?;
+    let rotated = sqlx::query(
+        "UPDATE deployments SET credential_sha256 = ? \
+         WHERE id = ? AND state = 'running' AND credential_used = 0",
+    )
+    .bind(credential_hash(&credential).to_string())
+    .bind(&id)
+    .execute(pool)
+    .await
+    .context("replace a deployment's credential")?;
+    if rotated.rows_affected() == 0 {
+        // The deployment ended, or its agent made its first call, between
+        // the read and the update. The caller looks again.
+        return Ok(None);
+    }
+    let program = program.with_context(|| format!("the running deployment {id} has no program"))?;
+    Ok(Some(Outcome::Resumed(Registered {
+        deployment_id,
+        program: serde_json::from_str(&program)
+            .with_context(|| format!("the stored program of {id}"))?,
+        variables: serde_json::from_str(&variables)
+            .with_context(|| format!("the stored variables of {id}"))?,
+        manifest: manifest(pool, &id).await?,
+        credential,
+    })))
+}
+
+/// The manifest that the server froze for the deployment `id`.
+async fn manifest(pool: &SqlitePool, id: &str) -> anyhow::Result<Vec<ManifestEntry>> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT content, sha256, size FROM deployment_content WHERE deployment_id = ? \
+         ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .context("read a deployment's manifest")?;
+    rows.into_iter()
+        .map(|(content, sha256, size)| {
+            Ok(ManifestEntry {
+                content: content
+                    .parse()
+                    .with_context(|| format!("the stored content name {content:?} of {id}"))?,
+                sha256: sha256
+                    .parse()
+                    .with_context(|| format!("the stored SHA-256 of `{content}` in {id}"))?,
+                size: u64::try_from(size)
+                    .with_context(|| format!("the stored size of `{content}` in {id}"))?,
+            })
+        })
+        .collect()
+}
+
+/// Whether `credential` is the credential of the deployment `id`. A
+/// deployment that the server does not hold has no credential.
+///
+/// The first call that the credential authorizes marks it used, so a later
+/// registration of the PC cannot replace it.
+pub async fn authorize(
+    pool: &SqlitePool,
+    id: Uuid,
+    credential: &Credential,
+) -> anyhow::Result<bool> {
+    let stored: Option<(String, bool)> =
+        sqlx::query_as("SELECT credential_sha256, credential_used FROM deployments WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(pool)
+            .await
+            .context("read a deployment's credential hash")?;
+    let Some((stored, used)) = stored else {
+        return Ok(false);
+    };
+    let stored: Sha256 = stored
+        .parse()
+        .with_context(|| format!("the stored credential hash of {id}"))?;
+    // Compare every byte, so the time taken does not say how many match.
+    let given = credential_hash(credential);
+    let differ = stored
+        .as_bytes()
+        .iter()
+        .zip(given.as_bytes())
+        .fold(0, |differ, (a, b)| differ | (a ^ b));
+    if differ != 0 {
+        return Ok(false);
+    }
+    if !used {
+        // The update matches the hash too, so a registration that replaced
+        // the credential since the read leaves this call refused.
+        let marked = sqlx::query(
+            "UPDATE deployments SET credential_used = 1 \
+             WHERE id = ? AND credential_sha256 = ?",
+        )
+        .bind(id.to_string())
+        .bind(given.to_string())
+        .execute(pool)
+        .await
+        .context("record a deployment's first call")?;
+        if marked.rows_affected() == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the manifest of the deployment `id` holds a blob with `sha256`.
+pub async fn holds_blob(pool: &SqlitePool, id: Uuid, sha256: &Sha256) -> anyhow::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployment_content WHERE deployment_id = ? AND sha256 = ?)",
+    )
+    .bind(id.to_string())
+    .bind(sha256.to_string())
+    .fetch_one(pool)
+    .await
+    .context("read a deployment's manifest")
+}
+
+/// The hash that the server stores for `credential`: the SHA-256 of its
+/// text.
+fn credential_hash(credential: &Credential) -> Sha256 {
+    sha256_of(credential.expose().as_bytes())
+}
+
+/// The stored form of a wipe authority, such as
+/// `{"pre_staged_match": {"facts": [{"kind": "mac", "value": "..."}]}}`.
+fn authority_json(authority: &WipeAuthority) -> serde_json::Value {
+    match authority {
+        WipeAuthority::PreStagedMatch(matched) => {
+            json!({ "pre_staged_match": { "facts": matched.facts() } })
+        }
+        WipeAuthority::IdentityMatch(matched) => {
+            json!({ "identity_match": { "by": matched.by(), "facts": matched.facts() } })
+        }
+        WipeAuthority::TechnicianEntry(entry) => {
+            json!({ "technician_entry": { "by": entry.by(), "prompt": entry.prompt() } })
+        }
+        WipeAuthority::ManualPick(pick) => {
+            json!({ "manual_pick": { "task_sequence": pick.task_sequence() } })
+        }
+    }
+}
+
+/// A new version 4 UUID.
+fn new_id() -> anyhow::Result<Uuid> {
+    Ok(uuid::Builder::from_random_bytes(random_bytes()?).into_uuid())
+}
+
+fn new_credential() -> anyhow::Result<Credential> {
+    Ok(Credential::from_random_bytes(random_bytes()?))
+}
+
+/// Random bytes from the TLS provider's secure random source.
+fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    pki::provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("the secure random source failed"))?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use crate::testing::{TestDir, script_sequence_json};
+    use axum::body::Body;
+
+    fn mac(value: &str) -> IdentityFact {
+        IdentityFact {
+            kind: IdentityKind::Mac,
+            value: value.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn registrations_at_the_same_time_leave_one_running_deployment() {
+        let dir = TestDir::create("deployments-concurrent");
+        let pool = db::open(dir.path()).await.unwrap();
+        let store = content::Store::open(dir.path()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let sequence = AuthoredSequence::from_json(&script_sequence_json("W11", "[]")).unwrap();
+        sequences::save(&pool, sequence, now).await.unwrap();
+        let name = "scripts/append.ps1".parse().unwrap();
+        content::upload(&pool, &store, &name, Body::from("1"), now)
+            .await
+            .unwrap();
+        let record =
+            pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
+        pre_staged::create(&pool, record).await.unwrap();
+
+        let mut registrations = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let pool = pool.clone();
+            registrations
+                .spawn(async move { register(&pool, &[mac("00:15:5d:01:02:03")], now).await });
+        }
+        let mut ids = BTreeSet::new();
+        let mut created = 0;
+        while let Some(outcome) = registrations.join_next().await {
+            match outcome.unwrap().unwrap() {
+                Outcome::Created(registered) => {
+                    created += 1;
+                    ids.insert(registered.deployment_id);
+                }
+                Outcome::Resumed(registered) => {
+                    ids.insert(registered.deployment_id);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        assert_eq!((created, ids.len()), (1, 1));
+        let stored: Vec<String> = sqlx::query_scalar("SELECT state FROM deployments")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, ["running"]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn only_the_deployments_credential_authorizes_it() {
+        let dir = TestDir::create("deployments-authorize");
+        let pool = db::open(dir.path()).await.unwrap();
+        let store = content::Store::open(dir.path()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let sequence = AuthoredSequence::from_json(&script_sequence_json("W11", "[]")).unwrap();
+        sequences::save(&pool, sequence, now).await.unwrap();
+        let name = "scripts/append.ps1".parse().unwrap();
+        content::upload(&pool, &store, &name, Body::from("1"), now)
+            .await
+            .unwrap();
+        let record =
+            pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
+        pre_staged::create(&pool, record).await.unwrap();
+
+        let Outcome::Created(registered) = register(&pool, &[mac("00:15:5D:01:02:03")], now)
+            .await
+            .unwrap()
+        else {
+            panic!("no deployment");
+        };
+
+        let id = registered.deployment_id;
+        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
+        let other = Credential::from_random_bytes([7; 32]);
+        assert!(!authorize(&pool, id, &other).await.unwrap());
+        assert!(
+            !authorize(&pool, Uuid::nil(), &registered.credential)
+                .await
+                .unwrap()
+        );
+        // The agent has made a call, so a repeated registration gets no new
+        // credential, and the agent's credential keeps working.
+        let again = register(&pool, &[mac("00:15:5D:01:02:03")], now)
+            .await
+            .unwrap();
+        assert!(
+            matches!(again, Outcome::Running(running) if running == id),
+            "{again:?}"
+        );
+        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
+        pool.close().await;
+    }
+}

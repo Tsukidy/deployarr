@@ -3,7 +3,8 @@
 //! The admin API lives under [`ADMIN_API`]. The web UI answers every path
 //! that no other route takes. Both answer only a client at `127.0.0.1` or
 //! `::1`, unless the config's `admin_allow_remote` is on. The agent API lives
-//! under [`AGENT_API`] and answers every address.
+//! under [`AGENT_API`] and answers every address. Its routes under a
+//! deployment need the deployment's credential.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -15,9 +16,10 @@ use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, put};
+use axum::routing::{delete, get, post, put};
 use axum_server::tls_rustls::RustlsConfig;
 use deployarr_core::action::{ContentRef, ReadinessDefaults};
+use deployarr_core::agent_api::{Credential, RegisterAnswer, Registration};
 use deployarr_core::catalog::Catalog;
 use deployarr_core::image::Images;
 use deployarr_core::save::{self, Checked, SaveAnswer};
@@ -30,6 +32,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
 use crate::content::{self, Sha256};
+use crate::deployments::{self, Outcome};
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, MacAddress, Refusal};
 use crate::sequences;
@@ -75,7 +78,8 @@ pub fn router(state: AppState) -> Router {
         ))
         .with_state(state.clone());
     let agent = Router::new()
-        .route("/blobs/{sha256}", get(get_blob))
+        .route("/registrations", post(register))
+        .route("/deployments/{id}/blobs/{sha256}", get(get_blob))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(state.clone());
     // A path that names no file, such as `/deployments`, gets the page, so
@@ -266,17 +270,120 @@ async fn upload_content(
     }
 }
 
-/// `GET /blobs/{sha256}` on the agent API: the blob's bytes. Answers 404
-/// when the store does not hold it, or when `sha256` is not 64 lowercase hex
+/// `POST /registrations` on the agent API: registers the PC whose identity
+/// facts the body holds, as [`deployments::register`] says. Answers 201
+/// with a new deployment, 200 with the PC's running deployment and a new
+/// credential while its agent has made no call, 409 with the running
+/// deployment's ID and no credential after that call, 404 with no match,
+/// 409 when records match more than one MAC address, or 422 when the body
+/// does not parse.
+///
+/// A body that is not marked `application/json` gets 415. A web page on
+/// another origin cannot send that content type without a CORS preflight,
+/// so a page cannot register a PC and replace its credential.
+async fn register(State(state): State<AppState>, headers: HeaderMap, body: String) -> Response {
+    if !is_json(&headers) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "a registration is sent with `Content-Type: application/json`",
+        )
+            .into_response();
+    }
+    let mut deserializer = serde_json::Deserializer::from_str(&body);
+    let parsed = serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|error| (error.path().to_string(), error.inner().to_string()))
+        .and_then(|registration: Registration| {
+            deserializer
+                .end()
+                .map(|()| registration)
+                .map_err(|error| (".".to_owned(), error.to_string()))
+        });
+    let registration = match parsed {
+        Ok(registration) => registration,
+        Err((path, message)) => {
+            return json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &RegisterAnswer::Unreadable { path, message },
+            );
+        }
+    };
+    let outcome = deployments::register(
+        &state.pool,
+        &registration.identity,
+        OffsetDateTime::now_utc(),
+    )
+    .await;
+    let (status, answer) = match outcome {
+        Ok(Outcome::Created(registered)) => {
+            (StatusCode::CREATED, RegisterAnswer::Registered(registered))
+        }
+        Ok(Outcome::Resumed(registered)) => {
+            (StatusCode::OK, RegisterAnswer::Registered(registered))
+        }
+        Ok(Outcome::Running(deployment_id)) => (
+            StatusCode::CONFLICT,
+            RegisterAnswer::Running { deployment_id },
+        ),
+        Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::NoMatch) => (StatusCode::NOT_FOUND, RegisterAnswer::NoMatch),
+        Ok(Outcome::Ambiguous(macs)) => (
+            StatusCode::CONFLICT,
+            RegisterAnswer::Ambiguous {
+                macs: macs.iter().map(ToString::to_string).collect(),
+            },
+        ),
+        Err(error) => return internal(&error),
+    };
+    json(status, &answer)
+}
+
+/// The credential in an `Authorization: Bearer <credential>` header, or
+/// `None` when the request has no such header.
+fn bearer(headers: &HeaderMap) -> Option<Credential> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, credential) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    credential.trim().parse().ok()
+}
+
+/// The answer to a call on a deployment's route without its credential.
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        "the call needs the deployment's credential",
+    )
+        .into_response()
+}
+
+/// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
+/// bytes. Answers 401 without the deployment's credential, whether the
+/// deployment exists or not. Answers 404 when the deployment's manifest
+/// holds no blob with `sha256`, or when `sha256` is not 64 lowercase hex
 /// digits. A `Range` header asks for part of it.
 async fn get_blob(
     State(state): State<AppState>,
-    Path(sha256): Path<String>,
+    Path((id, sha256)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    let (Some(credential), Ok(id)) = (bearer(request.headers()), uuid::Uuid::try_parse(&id)) else {
+        return unauthorized();
+    };
+    match deployments::authorize(&state.pool, id, &credential).await {
+        Ok(true) => {}
+        Ok(false) => return unauthorized(),
+        Err(error) => return internal(&error),
+    }
     let Ok(sha256) = sha256.parse::<Sha256>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    match deployments::holds_blob(&state.pool, id, &sha256).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => return internal(&error),
+    }
     match ServeFile::new(state.content.path(&sha256))
         .try_call(request)
         .await
@@ -365,7 +472,7 @@ pub fn tls_config(pki: &Pki) -> anyhow::Result<RustlsConfig> {
 mod tests {
     use super::*;
     use crate::db;
-    use crate::testing::{TestDir, sequence_json};
+    use crate::testing::{TestDir, script_sequence_json, sequence_json};
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
     use serde_json::{Value, json};
@@ -383,20 +490,28 @@ mod tests {
     struct Api {
         _dir: TestDir,
         router: Router,
+        pool: SqlitePool,
+        store: content::Store,
     }
 
     impl Api {
         async fn new(label: &str, admin_allow_remote: bool) -> Self {
             let dir = TestDir::create(label);
             let pool = db::open(dir.path()).await.unwrap();
+            let store = content::Store::open(dir.path()).unwrap();
             let router = router(AppState {
-                pool,
+                pool: pool.clone(),
                 admin_allow_remote,
                 // The folder does not exist. These tests read the admin API.
                 ui_dir: dir.path().join("ui"),
-                content: content::Store::open(dir.path()).unwrap(),
+                content: store.clone(),
             });
-            Self { _dir: dir, router }
+            Self {
+                _dir: dir,
+                router,
+                pool,
+                store,
+            }
         }
 
         async fn send(
@@ -463,16 +578,6 @@ mod tests {
                 Method::PUT,
                 &format!("{ADMIN_API}/content/{name}"),
                 bytes,
-                from,
-            )
-            .await
-        }
-
-        async fn blob(&self, sha256: &str, from: &str) -> (StatusCode, Vec<u8>) {
-            self.call(
-                Method::GET,
-                &format!("{AGENT_API}/blobs/{sha256}"),
-                b"",
                 from,
             )
             .await
@@ -695,66 +800,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_upload_names_its_blob_and_the_agent_api_serves_it_by_hash() {
+    async fn an_upload_names_its_blob_in_the_content_library() {
         let api = Api::new("http-content", false).await;
         let script = b"Add-Content -Path $args[0] -Value 1";
-        let sha256 = Sha256::of(script).to_string();
+        let sha256 = content::sha256_of(script);
 
         let (status, answer) = api.upload("scripts/append.ps1", script, LOOPBACK_V4).await;
 
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(
             serde_json::from_slice::<Value>(&answer).unwrap(),
-            json!({ "name": "scripts/append.ps1", "sha256": sha256, "size": script.len() })
+            json!({ "name": "scripts/append.ps1", "sha256": sha256.to_string(), "size": script.len() })
         );
-        // The agent API answers every address.
-        for from in [LOOPBACK_V4, REMOTE_V4, REMOTE_V6] {
-            assert_eq!(
-                api.blob(&sha256, from).await,
-                (StatusCode::OK, script.to_vec()),
-                "{from}"
-            );
-        }
-        // A download resumes with a `Range` header.
-        let mut request = Request::builder()
-            .uri(format!("{AGENT_API}/blobs/{sha256}"))
-            .header(header::RANGE, "bytes=4-")
-            .body(Body::empty())
-            .unwrap();
-        let client: SocketAddr = REMOTE_V4.parse().unwrap();
-        request.extensions_mut().insert(ConnectInfo(client));
-        let response = api.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "application/octet-stream"
-        );
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(body, script[4..]);
-    }
-
-    #[tokio::test]
-    async fn the_agent_api_answers_not_found_for_a_hash_that_the_store_does_not_hold() {
-        let api = Api::new("http-blob-missing", false).await;
-        api.upload("a.txt", b"abc", LOOPBACK_V4).await;
-        let held = Sha256::of(b"abc").to_string();
-        let missing = Sha256::of(b"abd").to_string();
-
-        for sha256 in [
-            missing.as_str(),
-            &held.to_uppercase(),
-            &held[1..],
-            "..",
-            "%2e%2e%2fcontent%2fblobs",
-        ] {
-            let (status, body) = api.blob(sha256, LOOPBACK_V4).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{sha256}");
-            assert!(body.is_empty(), "{sha256}");
-        }
-        let (status, _) = api
-            .call(Method::GET, &format!("{AGENT_API}/nothing"), b"", REMOTE_V4)
-            .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(std::fs::read(api.store.path(&sha256)).unwrap(), script);
     }
 
     #[tokio::test]
@@ -765,8 +823,7 @@ mod tests {
             let (status, _) = api.upload("a.txt", b"abc", from).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{from}");
         }
-        let (status, _) = api.blob(&Sha256::of(b"abc").to_string(), LOOPBACK_V4).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(!api.store.path(&content::sha256_of(b"abc")).exists());
 
         let api = Api::new("http-content-remote-open", true).await;
         let (status, _) = api.upload("a.txt", b"abc", REMOTE_V4).await;
@@ -1073,5 +1130,519 @@ mod tests {
             }
         }
         assert_eq!(api.records().await, json!([stored_record()]));
+    }
+
+    const APPEND: &[u8] = b"Add-Content -Path $args[0] -Value 1";
+    const PC_MAC: &str = "00:15:5D:01:02:03";
+    const OTHER_MAC: &str = "00:15:5D:0A:0B:0C";
+
+    /// A registration with these MAC addresses.
+    fn registration(macs: &[&str]) -> String {
+        let identity: Vec<Value> = macs
+            .iter()
+            .map(|mac| json!({ "kind": "mac", "value": mac }))
+            .collect();
+        json!({ "identity": identity }).to_string()
+    }
+
+    /// The variable `name` in an answer's `variables`, as `(value, source)`.
+    fn var<'a>(registered: &'a Value, name: &str) -> (&'a Value, &'a Value) {
+        let var = registered["variables"]["vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|var| var["name"] == name)
+            .unwrap_or_else(|| panic!("no variable {name} in {registered}"));
+        (&var["value"], &var["source"])
+    }
+
+    impl Api {
+        /// Saves the sequence `W11` with one script step and these
+        /// defaults, uploads its script, and stores a record for `PC_MAC`
+        /// with these variables.
+        async fn with_record(label: &str, default_vars: &str, variables: Value) -> Self {
+            let api = Self::new(label, false).await;
+            let (status, answer) = api.save(&script_sequence_json("W11", default_vars)).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            let (status, _) = api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+            assert_eq!(status, StatusCode::CREATED);
+            let record = json!({ "mac": PC_MAC, "task_sequence": "W11", "variables": variables });
+            let (status, answer) = api.create_record(&record.to_string()).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            api
+        }
+
+        /// Sends a request from a remote address, because the agent API
+        /// answers every address, and returns the status and the body.
+        async fn agent(&self, request: Request) -> (StatusCode, Vec<u8>) {
+            let (status, _, body) = self.agent_from(request, REMOTE_V4).await;
+            (status, body)
+        }
+
+        /// Sends a request from `from` and returns the status, the headers,
+        /// and the body.
+        async fn agent_from(
+            &self,
+            mut request: Request,
+            from: &str,
+        ) -> (StatusCode, HeaderMap, Vec<u8>) {
+            let client: SocketAddr = from.parse().unwrap();
+            request.extensions_mut().insert(ConnectInfo(client));
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, headers, body.to_vec())
+        }
+
+        async fn register_body(&self, body: &str, content_type: &str) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("{AGENT_API}/registrations"))
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(body.to_owned()))
+                .unwrap();
+            let (status, body) = self.agent(request).await;
+            let answer = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            (status, answer)
+        }
+
+        async fn register(&self, macs: &[&str]) -> (StatusCode, Value) {
+            self.register_body(&registration(macs), "application/json")
+                .await
+        }
+
+        /// Registers, expects a new running deployment, and returns the
+        /// `registered` answer.
+        async fn registered(&self, macs: &[&str]) -> Value {
+            let (status, answer) = self.register(macs).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            answer["registered"].clone()
+        }
+
+        async fn blob_of(
+            &self,
+            deployment: &Value,
+            sha256: &str,
+            authorization: Option<&str>,
+        ) -> (StatusCode, Vec<u8>) {
+            self.blob_from(deployment, sha256, authorization, REMOTE_V4)
+                .await
+        }
+
+        /// Asks for a deployment's blob from the client address `from`.
+        async fn blob_from(
+            &self,
+            deployment: &Value,
+            sha256: &str,
+            authorization: Option<&str>,
+            from: &str,
+        ) -> (StatusCode, Vec<u8>) {
+            let id = deployment.as_str().unwrap();
+            let mut request =
+                Request::builder().uri(format!("{AGENT_API}/deployments/{id}/blobs/{sha256}"));
+            if let Some(authorization) = authorization {
+                request = request.header(header::AUTHORIZATION, authorization);
+            }
+            let (status, _, body) = self
+                .agent_from(request.body(Body::empty()).unwrap(), from)
+                .await;
+            (status, body)
+        }
+
+        /// Each stored deployment as `(id, mac, state)`.
+        async fn deployments(&self) -> Vec<(String, String, String)> {
+            sqlx::query_as("SELECT id, mac, state FROM deployments ORDER BY created_at, id")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap()
+        }
+    }
+
+    fn bearer_of(registered: &Value) -> String {
+        format!("Bearer {}", registered["credential"].as_str().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_matching_registration_creates_a_deployment_on_the_latest_version() {
+        let api = Api::with_record(
+            "http-register",
+            r#"[{"name": "TimeZone", "value": "UTC"}]"#,
+            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+        )
+        .await;
+        // A second save makes version 2, which the deployment pins.
+        api.save(&script_sequence_json(
+            "W11",
+            r#"[{"name": "TimeZone", "value": "UTC"}]"#,
+        ))
+        .await;
+
+        let registered = api
+            .registered(&["00:00:00:00:00:00", "00-15-5d-01-02-03"])
+            .await;
+
+        let id = registered["deployment_id"].as_str().unwrap();
+        let uuid = uuid::Uuid::try_parse(id).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        assert_eq!(registered["program"]["sequence_id"], "W11");
+        assert_eq!(registered["program"]["sequence_version"], 2);
+        assert_eq!(
+            var(&registered, "ComputerName"),
+            (
+                &json!({ "scalar": "PC-042" }),
+                &json!({ "lookup": "pre_staged" })
+            )
+        );
+        assert_eq!(
+            var(&registered, "TimeZone"),
+            (&json!({ "scalar": "UTC" }), &json!("sequence_default"))
+        );
+        assert_eq!(
+            registered["manifest"],
+            json!([{
+                "content": "scripts/append.ps1",
+                "sha256": content::sha256_of(APPEND).to_string(),
+                "size": APPEND.len(),
+            }])
+        );
+        let credential = registered["credential"].as_str().unwrap();
+        assert!(credential.parse::<Credential>().is_ok(), "{credential}");
+        // The answer parses as the type that the agent reads.
+        let answer: RegisterAnswer =
+            serde_json::from_value(json!({ "registered": registered })).unwrap();
+        assert!(matches!(answer, RegisterAnswer::Registered(_)));
+
+        let (mac, authority, version): (String, String, i64) =
+            sqlx::query_as("SELECT mac, authority, sequence_version FROM deployments WHERE id = ?")
+                .bind(id)
+                .fetch_one(&api.pool)
+                .await
+                .unwrap();
+        assert_eq!((mac.as_str(), version), (PC_MAC, 2));
+        // The wipe authority holds the usable MAC addresses, and not the
+        // placeholder.
+        assert_eq!(
+            serde_json::from_str::<Value>(&authority).unwrap(),
+            json!({ "pre_staged_match": { "facts": [
+                { "kind": "mac", "value": "00-15-5d-01-02-03" },
+            ] } })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_server_stores_only_the_credentials_hash() {
+        let api = Api::with_record("http-register-hash", "[]", json!([])).await;
+
+        let registered = api.registered(&[PC_MAC]).await;
+
+        let credential = registered["credential"].as_str().unwrap();
+        let stored: String = sqlx::query_scalar("SELECT credential_sha256 FROM deployments")
+            .fetch_one(&api.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored,
+            content::sha256_of(credential.as_bytes()).to_string()
+        );
+        // No column of any deployment holds the credential.
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT id || mac || authority || sequence_id || state || coalesce(program, '') \
+             || variables || credential_sha256 FROM deployments",
+        )
+        .fetch_all(&api.pool)
+        .await
+        .unwrap();
+        assert!(rows.iter().all(|row| !row.contains(credential)));
+    }
+
+    #[tokio::test]
+    async fn a_registration_whose_mac_addresses_are_all_placeholders_gets_no_match() {
+        let api = Api::with_record("http-register-placeholder", "[]", json!([])).await;
+
+        let (status, answer) = api
+            .register(&["00:00:00:00:00:00", "FF-FF-FF-FF-FF-FF", "  ", ""])
+            .await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(answer, json!("no_match"));
+        assert_eq!(api.deployments().await, []);
+    }
+
+    #[tokio::test]
+    async fn a_pc_that_matches_no_record_gets_no_match() {
+        let api = Api::with_record("http-register-no-match", "[]", json!([])).await;
+
+        for macs in [&[OTHER_MAC][..], &["not a mac"], &[]] {
+            let (status, answer) = api.register(macs).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{macs:?}");
+            assert_eq!(answer, json!("no_match"), "{macs:?}");
+        }
+        // A fact of another kind does not match a pre-staged record.
+        let (status, _) = api
+            .register_body(
+                &json!({ "identity": [{ "kind": "system_serial", "value": PC_MAC }] }).to_string(),
+                "application/json",
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(api.deployments().await, []);
+    }
+
+    #[tokio::test]
+    async fn a_records_variable_keeps_its_value_over_a_sequence_default() {
+        let api = Api::with_record(
+            "http-register-record-wins",
+            r#"[{"name": "ComputerName", "value": "DEFAULT-PC"},
+                {"name": "Label", "value": "%ComputerName%-x"}]"#,
+            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+        )
+        .await;
+
+        let registered = api.registered(&[PC_MAC]).await;
+
+        assert_eq!(
+            var(&registered, "ComputerName"),
+            (
+                &json!({ "scalar": "PC-042" }),
+                &json!({ "lookup": "pre_staged" })
+            )
+        );
+        assert_eq!(
+            var(&registered, "Label"),
+            (&json!({ "scalar": "PC-042-x" }), &json!("sequence_default"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upload_after_registration_leaves_the_manifest_unchanged() {
+        let api = Api::with_record("http-register-frozen", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let first = content::sha256_of(APPEND).to_string();
+
+        let changed = b"Add-Content -Path $args[0] -Value 2";
+        let (status, _) = api.upload("scripts/append.ps1", changed, LOOPBACK_V4).await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // The registration sent again answers the stored manifest.
+        let (status, again) = api.register(&[PC_MAC]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["registered"]["manifest"], registered["manifest"]);
+        assert_eq!(again["registered"]["manifest"][0]["sha256"], first);
+        let bearer = bearer_of(&again["registered"]);
+        let id = &registered["deployment_id"];
+        assert_eq!(
+            api.blob_of(id, &first, Some(&bearer)).await,
+            (StatusCode::OK, APPEND.to_vec())
+        );
+        // The new blob is not in the deployment's manifest.
+        let (status, _) = api
+            .blob_of(id, &content::sha256_of(changed).to_string(), Some(&bearer))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_default_that_fails_stores_the_deployment_as_failed() {
+        let api = Api::with_record(
+            "http-register-failed",
+            r#"[{"name": "Label", "value": "%Undefined%"}]"#,
+            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+        )
+        .await;
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let failed = &answer["failed"];
+        let expected = "default_vars[0]: `%Undefined%` names no variable that is set at this point, and a sequence default does not read the server's environment";
+        assert_eq!(failed["error"], expected);
+        let id = failed["deployment_id"].as_str().unwrap();
+        let (state, error, program): (String, String, Option<String>) =
+            sqlx::query_as("SELECT state, error, program FROM deployments WHERE id = ?")
+                .bind(id)
+                .fetch_one(&api.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            (state.as_str(), error.as_str(), program),
+            ("failed", expected, None)
+        );
+        // A failed deployment is not running, so the next registration makes
+        // a new one, which fails too.
+        let (status, again) = api.register(&[PC_MAC]).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_ne!(again["failed"]["deployment_id"], failed["deployment_id"]);
+    }
+
+    #[tokio::test]
+    async fn content_that_the_library_does_not_hold_stores_the_deployment_as_failed() {
+        let api = Api::new("http-register-no-content", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let error = answer["failed"]["error"].as_str().unwrap();
+        assert!(error.contains("`scripts/append.ps1`"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_registration_sent_twice_leaves_one_running_deployment() {
+        let api = Api::with_record("http-register-twice", "[]", json!([])).await;
+        let first = api.registered(&[PC_MAC]).await;
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let second = &answer["registered"];
+        assert_eq!(second["deployment_id"], first["deployment_id"]);
+        assert_eq!(second["program"], first["program"]);
+        assert_eq!(second["variables"], first["variables"]);
+        assert_ne!(second["credential"], first["credential"]);
+        let id = first["deployment_id"].as_str().unwrap();
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "running".to_owned())]
+        );
+        // The new credential replaces the old one.
+        let sha256 = content::sha256_of(APPEND).to_string();
+        let id = &first["deployment_id"];
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer_of(&first))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer_of(second))).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_registration_after_the_agents_first_call_gets_no_credential() {
+        let api = Api::with_record("http-register-after-call", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let sha256 = content::sha256_of(APPEND).to_string();
+        let bearer = bearer_of(&registered);
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(answer, json!({ "running": { "deployment_id": id } }));
+        // The agent's credential keeps working.
+        let (status, _) = api.blob_of(id, &sha256, Some(&bearer)).await;
+        assert_eq!(status, StatusCode::OK);
+        let id = id.as_str().unwrap();
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "running".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn records_for_two_of_the_pcs_mac_addresses_create_no_deployment() {
+        let api = Api::with_record("http-register-ambiguous", "[]", json!([])).await;
+        let record = json!({ "mac": OTHER_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+
+        let (status, answer) = api.register(&[OTHER_MAC, PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            answer,
+            json!({ "ambiguous": { "macs": [PC_MAC, OTHER_MAC] } })
+        );
+        assert_eq!(api.deployments().await, []);
+    }
+
+    #[tokio::test]
+    async fn a_registration_that_does_not_parse_or_is_not_json_is_refused() {
+        let api = Api::with_record("http-register-unreadable", "[]", json!([])).await;
+
+        let (status, answer) = api
+            .register_body(
+                r#"{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03", "extra": 1}]}"#,
+                "application/json",
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(answer["unreadable"]["path"], "identity[0].extra");
+
+        let (status, _) = api
+            .register_body(&registration(&[PC_MAC]), "text/plain")
+            .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(api.deployments().await, []);
+    }
+
+    #[tokio::test]
+    async fn the_blob_route_needs_the_deployments_own_credential() {
+        let api = Api::with_record("http-blob-credential", "[]", json!([])).await;
+        let record = json!({ "mac": OTHER_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let mine = api.registered(&[PC_MAC]).await;
+        let other = api.registered(&[OTHER_MAC]).await;
+        let id = &mine["deployment_id"];
+        let sha256 = content::sha256_of(APPEND).to_string();
+
+        let (status, body) = api.blob_of(id, &sha256, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!body.starts_with(APPEND));
+        let mine_bearer = bearer_of(&mine);
+        let lower_case = mine_bearer.to_lowercase();
+        let wrong = format!("Basic {}", mine["credential"].as_str().unwrap());
+        for refused in [
+            bearer_of(&other).as_str(),
+            "Bearer ",
+            "Bearer not-a-credential",
+            &mine_bearer.to_uppercase(),
+            &wrong,
+        ] {
+            let (status, _) = api.blob_of(id, &sha256, Some(refused)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+        }
+        // A deployment that the server does not hold is refused the same way.
+        let unknown = json!(uuid::Uuid::nil().to_string());
+        let (status, _) = api.blob_of(&unknown, &sha256, Some(&mine_bearer)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // The agent API answers every address.
+        for from in [LOOPBACK_V4, REMOTE_V4, REMOTE_V6] {
+            assert_eq!(
+                api.blob_from(id, &sha256, Some(&lower_case), from).await,
+                (StatusCode::OK, APPEND.to_vec()),
+                "{from}"
+            );
+        }
+        for missing in [
+            content::sha256_of(b"abd").to_string(),
+            sha256.to_uppercase(),
+            sha256[1..].to_owned(),
+            "..".to_owned(),
+            "%2e%2e%2fcontent%2fblobs".to_owned(),
+        ] {
+            let (status, body) = api.blob_of(id, &missing, Some(&mine_bearer)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+            assert!(body.is_empty(), "{missing}");
+        }
+        // A download resumes with a `Range` header.
+        let request = Request::builder()
+            .uri(format!(
+                "{AGENT_API}/deployments/{}/blobs/{sha256}",
+                id.as_str().unwrap()
+            ))
+            .header(header::AUTHORIZATION, &mine_bearer)
+            .header(header::RANGE, "bytes=4-")
+            .body(Body::empty())
+            .unwrap();
+        let (status, headers, body) = api.agent_from(request, REMOTE_V4).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");
+        assert_eq!(body, APPEND[4..]);
+        let (status, _) = api
+            .call(Method::GET, &format!("{AGENT_API}/nothing"), b"", REMOTE_V4)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

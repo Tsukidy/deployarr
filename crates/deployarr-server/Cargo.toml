@@ -37,9 +37,14 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi
 # Serves the web UI's files from the folder that `cargo xtask ui` writes,
 # and the content store's blobs.
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
-toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+# The config file and the agent config file are TOML. `display` writes the
+# agent config file.
+toml = { version = "1", default-features = false, features = ["display", "parse", "serde", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
+# A deployment's ID is a version 4 UUID, built from the TLS provider's
+# random bytes.
+uuid = { version = "1", default-features = false }
 
 # The `service` command runs the server under the Windows service control
 # manager. The service test also uses it to install and remove the service.
