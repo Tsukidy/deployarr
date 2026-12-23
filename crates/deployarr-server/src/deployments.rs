@@ -311,7 +311,9 @@ async fn running(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Vec<Strin
 /// The running deployment `id`. While its agent has made no call with its
 /// credential, it is [`Outcome::Resumed`] with a new credential that
 /// replaces the stored one. After that call it is [`Outcome::Running`].
-/// `None` when it is no longer running.
+/// `None` when it is no longer running, or when its agent made its first
+/// call between the read and the credential's replacement, so the caller
+/// looks again.
 async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> {
     let row: Option<(String, Option<String>, String, bool)> = sqlx::query_as(
         "SELECT id, program, variables, credential_used FROM deployments \
