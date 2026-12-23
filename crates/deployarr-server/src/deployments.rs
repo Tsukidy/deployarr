@@ -8,7 +8,9 @@
 //! the record's task sequence, applies the record's variables and then the
 //! sequence's defaults, plans the program with no expansions, and freezes
 //! the content manifest. A default, the plan, or the manifest that fails
-//! stores the deployment as Failed.
+//! stores the deployment as Failed. When the PC's latest deployment failed
+//! the same way from the same inputs, the server stores nothing and answers
+//! that deployment.
 //!
 //! A PC has at most one running deployment. A registration that finds one,
 //! such as one that the agent sent again after a crash, answers that
@@ -60,6 +62,10 @@ pub enum Outcome {
     Running(Uuid),
     /// It created a deployment and stored it as Failed.
     Failed(FailedDeployment),
+    /// The plan failed as the latest deployment of the record's MAC address
+    /// did, from the same task sequence, version, and variables, with the
+    /// same error. It stored nothing, and holds that deployment.
+    FailedAgain(FailedDeployment),
     /// No pre-staged record matches a usable MAC address, and it created no
     /// deployment.
     NoMatch,
@@ -106,6 +112,11 @@ pub async fn register(
             return Ok(running);
         }
         let planned = plan_deployment(pool, &record).await?;
+        if let Err(error) = &planned.result
+            && let Some(failed) = failed_again(pool, &record, &planned, error).await?
+        {
+            return Ok(Outcome::FailedAgain(failed));
+        }
         if let Some(outcome) = insert(pool, &record, &authority, planned, now).await? {
             return Ok(outcome);
         }
@@ -179,6 +190,52 @@ async fn plan_deployment(pool: &SqlitePool, record: &Record) -> anyhow::Result<P
         variables,
         result,
     })
+}
+
+/// The latest deployment of the record's MAC address, when it failed with
+/// `error` and has the task sequence, version, and variables that `planned`
+/// has. `None` otherwise, such as when the latest deployment succeeded.
+///
+/// The server plans every registration again before it looks, because the
+/// content library is an input that the stored deployment does not record.
+/// So an upload of the missing content takes effect at the next
+/// registration. `created_at` holds whole seconds, so the row ID, which
+/// grows with each insert, breaks a tie.
+async fn failed_again(
+    pool: &SqlitePool,
+    record: &Record,
+    planned: &Planned,
+    error: &str,
+) -> anyhow::Result<Option<FailedDeployment>> {
+    type Latest = (String, String, String, i64, Option<String>, String);
+    let latest: Option<Latest> = sqlx::query_as(
+        "SELECT id, state, sequence_id, sequence_version, error, variables FROM deployments \
+         WHERE mac = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(record.mac.to_string())
+    .fetch_optional(pool)
+    .await
+    .context("read the latest deployment of a MAC address")?;
+    let Some((id, state, sequence_id, version, stored_error, variables)) = latest else {
+        return Ok(None);
+    };
+    let same = state == "failed"
+        && sequence_id == record.task_sequence.as_str()
+        && version == i64::from(planned.sequence_version)
+        && stored_error.as_deref() == Some(error);
+    if !same {
+        return Ok(None);
+    }
+    let stored: serde_json::Value = serde_json::from_str(&variables)
+        .with_context(|| format!("the stored variables of {id}"))?;
+    if stored != serde_json::to_value(&planned.variables).context("write the variables")? {
+        return Ok(None);
+    }
+    Ok(Some(FailedDeployment {
+        deployment_id: Uuid::try_parse(&id)
+            .with_context(|| format!("the stored deployment ID {id:?}"))?,
+        error: error.to_owned(),
+    }))
 }
 
 /// Stores a planned deployment with a new credential. Returns `None` when
