@@ -11,7 +11,7 @@ use deployarr_engine::{FileStorage, StepOutcome, StepResult, load};
 use serde_json::{Value as Json, json};
 
 use super::{CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run};
-use crate::content::ContentFolder;
+use crate::content::{Content, ContentFolder};
 use crate::folder;
 use crate::reboot::Reboot;
 use crate::service::ServiceControl;
@@ -165,7 +165,7 @@ fn a_deployment_runs_set_variable_run_command_and_run_powershell_to_the_end() {
     let mut service = FakeService::default();
     assert_eq!(
         run(
-            content.dir(),
+            &Content::Folder(content.dir().to_owned()),
             &paths,
             &mut FakeReboot::new(&paths),
             &mut service,
@@ -205,7 +205,7 @@ fn a_deployment_runs_set_variable_run_command_and_run_powershell_to_the_end() {
     );
     // A second run finds no deployment and runs no step again.
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -232,7 +232,7 @@ fn a_finished_run_keeps_the_state_until_the_service_is_deleted() {
         ..FakeService::default()
     };
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut failing,
@@ -251,7 +251,7 @@ fn a_finished_run_keeps_the_state_until_the_service_is_deleted() {
     let mut service = FakeService::default();
     assert_eq!(
         run(
-            content.dir(),
+            &Content::Folder(content.dir().to_owned()),
             &paths,
             &mut FakeReboot::new(&paths),
             &mut service,
@@ -290,7 +290,7 @@ fn a_failed_run_sets_the_service_to_demand_start_and_keeps_the_state() {
     let content = ContentFolder::beside(&steps.file("sequence.json"));
     let mut service = FakeService::default();
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut service,
@@ -365,7 +365,7 @@ fn a_finished_run_deletes_the_deployarr_folder_and_keeps_the_log() {
     std::fs::write(paths.root.join("agent.toml"), "").expect("write the config file");
 
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService {
@@ -385,7 +385,7 @@ fn a_finished_run_deletes_the_deployarr_folder_and_keeps_the_log() {
     let mut service = FakeService::default();
     assert_eq!(
         run(
-            content.dir(),
+            &Content::Folder(content.dir().to_owned()),
             &paths,
             &mut FakeReboot::new(&paths),
             &mut service,
@@ -417,7 +417,7 @@ fn the_deletes_succeed_on_a_folder_that_is_partly_gone_or_gone() {
     let paths = Paths::in_folder(dir.path());
     create(&steps.file("sequence.json"), &paths).expect("create the deployment");
     run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService {
@@ -429,7 +429,7 @@ fn the_deletes_succeed_on_a_folder_that_is_partly_gone_or_gone() {
     let _ = std::fs::remove_dir_all(&paths.scripts);
     assert_eq!(names(&paths.root), ["state"]);
     run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -461,7 +461,7 @@ fn a_failed_delete_names_the_path_and_keeps_the_state_file() {
     let paths = Paths::in_folder(dir.path());
     let deployment = create(&steps.file("sequence.json"), &paths).expect("create the deployment");
     run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService {
@@ -482,7 +482,7 @@ fn a_failed_delete_names_the_path_and_keeps_the_state_file() {
         .expect("hold a file");
 
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -564,7 +564,7 @@ fn install_works_after_a_finished_run_and_after_remove() {
     let paths = Paths::in_folder(dir.path());
     create(&steps.file("sequence.json"), &paths).expect("create the deployment");
     run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -591,7 +591,7 @@ fn a_second_agent_for_the_same_deployment_stops_with_an_error() {
     let first = DeploymentLock::take(deployment).expect("the first agent takes the mutex");
     let mut service = FakeService::default();
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut service,
@@ -609,7 +609,7 @@ fn a_second_agent_for_the_same_deployment_stops_with_an_error() {
     // Once the first agent ends, the deployment runs.
     drop(first);
     run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -645,7 +645,7 @@ fn create_and_run_make_the_deployarr_and_log_folders_through_the_folder_check() 
     // The run accepts the folders that the install made.
     let content = ContentFolder::beside(&steps.file("sequence.json"));
     run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -670,7 +670,7 @@ fn create_and_run_refuse_a_deployarr_folder_that_the_check_refuses() {
 
     let content = ContentFolder::beside(&steps.file("sequence.json"));
     let error = run(
-        content.dir(),
+        &Content::Folder(content.dir().to_owned()),
         &paths,
         &mut FakeReboot::new(&paths),
         &mut FakeService::default(),
@@ -768,7 +768,13 @@ fn a_restart_saves_the_state_then_writes_the_marker_then_restarts_windows() {
     // next step when the marker is written, and the restart comes after the
     // marker.
     assert_eq!(
-        run(content.dir(), &paths, &mut reboot, &mut service).expect("the run restarts Windows"),
+        run(
+            &Content::Folder(content.dir().to_owned()),
+            &paths,
+            &mut reboot,
+            &mut service
+        )
+        .expect("the run restarts Windows"),
         Ended::Restarting(deployment)
     );
     assert_eq!(
@@ -783,8 +789,13 @@ fn a_restart_saves_the_state_then_writes_the_marker_then_restarts_windows() {
     );
 
     // Until Windows restarts, a start refuses to resume, and says why.
-    let error = run(content.dir(), &paths, &mut reboot, &mut service)
-        .expect_err("the start refuses to resume");
+    let error = run(
+        &Content::Folder(content.dir().to_owned()),
+        &paths,
+        &mut reboot,
+        &mut service,
+    )
+    .expect_err("the start refuses to resume");
     assert!(
         matches!(error, RunError::RestartPending(pending) if pending == deployment),
         "{error:?}"
@@ -798,7 +809,13 @@ fn a_restart_saves_the_state_then_writes_the_marker_then_restarts_windows() {
     reboot.restart_windows();
     reboot.calls.clear();
     assert_eq!(
-        run(content.dir(), &paths, &mut reboot, &mut service).expect("the run restarts Windows"),
+        run(
+            &Content::Folder(content.dir().to_owned()),
+            &paths,
+            &mut reboot,
+            &mut service
+        )
+        .expect("the run restarts Windows"),
         Ended::Restarting(deployment)
     );
     assert_eq!(
@@ -815,7 +832,13 @@ fn a_restart_saves_the_state_then_writes_the_marker_then_restarts_windows() {
     reboot.restart_windows();
     reboot.calls.clear();
     assert_eq!(
-        run(content.dir(), &paths, &mut reboot, &mut service).expect("the run finishes"),
+        run(
+            &Content::Folder(content.dir().to_owned()),
+            &paths,
+            &mut reboot,
+            &mut service
+        )
+        .expect("the run finishes"),
         Ended::Finished(deployment)
     );
     assert_eq!(reboot.calls, []);
@@ -858,7 +881,13 @@ fn a_marker_that_cannot_be_written_stops_the_run_before_the_restart() {
     let content = ContentFolder::beside(&steps.file("sequence.json"));
     let mut reboot = NoMarker(Vec::new());
     let mut service = FakeService::default();
-    let error = run(content.dir(), &paths, &mut reboot, &mut service).expect_err("the run stops");
+    let error = run(
+        &Content::Folder(content.dir().to_owned()),
+        &paths,
+        &mut reboot,
+        &mut service,
+    )
+    .expect_err("the run stops");
     assert!(matches!(error, RunError::WriteMarker(_)), "{error:?}");
     assert_eq!(reboot.0, ["write_marker"]);
     // A restart by hand continues the deployment, so the service still

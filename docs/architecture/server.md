@@ -143,7 +143,7 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 
 ## Agent config file
 
-One agent config file holds the server URL and the CA certificate ([Owner input on #7, Q2](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). `deployarr-server --config <file> agent-config <output file>` writes it. `deployarr-agent install` copies it onto the PC, and M3's boot image builder writes the same file into the boot image. See [Agent](agent.md#agent) and [Boot image](boot-image.md#boot-image).
+One agent config file holds the server URL and the CA certificate ([Owner input on #7, Q2](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). `deployarr-server --config <file> agent-config <output file>` writes it. `deployarr-agent install --config <agent config file>` copies it onto the PC, and M3's boot image builder writes the same file into the boot image. See [Agent](agent.md#agent) and [Boot image](boot-image.md#boot-image).
 
 The file is TOML, as the server's config file is (design decision). It holds two keys, and `deployarr_core::agent_api::AgentConfig` reads it and checks both:
 

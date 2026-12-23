@@ -1,8 +1,10 @@
 //! [`ContentFolder`], the content source of M1: a folder beside the sequence
-//! file.
+//! file. [`Content`] says where a deployment's content comes from.
 //!
-//! `docs/architecture/agent.md#agent` holds the rules. M2 replaces the folder
-//! with the server's download behind the same [`ContentSource`] trait.
+//! `docs/architecture/agent.md#agent` holds the rules. A deployment that the
+//! server sent reads its content from the server's download behind the same
+//! [`ContentSource`] trait, through [`crate::server::ServerContent`]. The
+//! local-file mode stays beside it.
 
 use std::fmt;
 use std::io;
@@ -10,6 +12,20 @@ use std::path::{Component, Path, PathBuf};
 
 use deployarr_core::action::ContentRef;
 use deployarr_engine::ContentSource;
+
+/// Where a deployment's content comes from, which the command line of `run`
+/// and of the service names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    /// The folder that each `ContentRef` names a file in, for a deployment
+    /// that `install <sequence file>` created.
+    Folder(PathBuf),
+    /// The server that sent the deployment, for a deployment that
+    /// `install --config <agent config file>` created. The agent config file
+    /// and the file with the credential and the manifest are at the fixed
+    /// paths in the Deployarr folder.
+    Server,
+}
 
 /// The folder that holds a sequence's content, `content` beside the sequence
 /// file. A [`ContentRef`] is the path of a file in it, relative to it.

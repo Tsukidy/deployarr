@@ -1,7 +1,8 @@
-//! A deployment on the running Windows: where its files live, how the install
-//! command creates it, how the agent runs it with the engine and restarts
-//! Windows when a step asks for it, and what the end of a run does to the
-//! service and the Deployarr folder.
+//! A deployment on the running Windows: where its files live, how the two
+//! forms of the install command create it, from a local sequence file or
+//! from the server's answer to a registration, how the agent runs it with the
+//! engine and restarts Windows when a step asks for it, and what the end of a
+//! run does to the service and the Deployarr folder.
 //!
 //! `docs/architecture/agent.md#agent` and
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold
@@ -18,14 +19,15 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::action::{ContentRef, ReadinessDefaults};
+use deployarr_core::agent_api::{AgentConfig, Registered};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, PlanErrors, plan};
 use deployarr_core::sequence::{AuthoredSequence, ParseError};
 use deployarr_core::store::Vars;
 use deployarr_engine::{
-    CmTrace, DeploymentId, FileStorage, LoadError, RunState, SaveError, Severity, StepFolders,
-    Stop, load, save,
+    CmTrace, ContentSource, DeploymentId, FileStorage, LoadError, RunState, SaveError, Severity,
+    StepFolders, Stop, load, save,
 };
 use time::{OffsetDateTime, UtcOffset};
 use windows::Win32::Foundation::{
@@ -40,11 +42,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::core::HSTRING;
 
-use crate::content::ContentFolder;
+use crate::content::{Content, ContentFolder};
 use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
 use crate::folder::{self, FolderError};
 use crate::probe::WindowsProbe;
 use crate::reboot::Reboot;
+use crate::registration::{RegisterError, ServerFile, ServerFileError, write_replacing};
+use crate::server::{CaError, ConfigError, ServerClient, ServerContent, read_config};
 use crate::service::{self, ServiceControl};
 
 #[cfg(test)]
@@ -55,6 +59,9 @@ pub const LOG_FILE: &str = "deployarr-agent.log";
 
 /// The component that each line of the agent's CMTrace log names.
 const LOG_COMPONENT: &str = "deployarr-agent";
+
+/// The name of the agent config file's copy in the Deployarr folder.
+pub const CONFIG_FILE: &str = "agent.toml";
 
 /// Where a deployment's files live.
 ///
@@ -101,6 +108,18 @@ impl Paths {
         })
     }
 
+    /// The copy of the agent config file in the Deployarr folder, which
+    /// `install --config` writes.
+    pub fn config_file(&self) -> PathBuf {
+        self.root.join(CONFIG_FILE)
+    }
+
+    /// The file beside the state file that keeps the credential and the
+    /// content manifest of a deployment that the server sent.
+    pub fn server_file(&self) -> PathBuf {
+        self.state.join(ServerFile::NAME)
+    }
+
     /// The paths in `dir`, for tests.
     #[cfg(test)]
     pub(crate) fn in_folder(dir: &Path) -> Self {
@@ -137,6 +156,14 @@ fn windows_directory() -> io::Result<PathBuf> {
 pub enum CreateError {
     /// The sequence file could not be read.
     Read(io::Error),
+    /// The agent config file could not be read, or it does not parse.
+    Config(ConfigError),
+    /// The server sent no deployment to run.
+    Register(RegisterError),
+    /// The copy of the agent config file could not be written.
+    CopyConfig(io::Error),
+    /// The file with the credential and the manifest could not be written.
+    ServerFile(ServerFileError),
     Parse(ParseError),
     Plan(PlanErrors),
     /// The Deployarr folder or the log folder could not be created, or the
@@ -155,6 +182,10 @@ impl fmt::Display for CreateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read(error) => write!(f, "cannot read the sequence file: {error}"),
+            Self::Config(error) => write!(f, "{error}"),
+            Self::Register(error) => write!(f, "{error}"),
+            Self::CopyConfig(error) => write!(f, "cannot copy the agent config file: {error}"),
+            Self::ServerFile(error) => write!(f, "{error}"),
             Self::Parse(error) => write!(f, "the sequence file does not parse: {error}"),
             Self::Plan(errors) => write!(f, "the sequence does not plan: {errors}"),
             Self::Protect(error) => write!(f, "{error}"),
@@ -209,6 +240,78 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     save(
         &mut storage,
         &RunState::new(deployment, program, Vars::new()),
+    )
+    .map_err(CreateError::Save)?;
+    Ok(deployment)
+}
+
+/// Creates a deployment that the server sends: reads the agent config file
+/// at `config_file`, registers with `register`, and keeps what the server
+/// sent in the Deployarr folder.
+///
+/// Before it looks for a state file, it creates or checks `paths.root` and
+/// `paths.log` with [`folder::ensure`]. It registers only when the state
+/// folder holds no state file, because a second registration of a PC whose
+/// agent has made no call yet replaces the deployment's credential.
+///
+/// It then writes the agent config file's copy, [`Paths::config_file`], with
+/// the bytes it read. It writes the credential and the content manifest to
+/// [`Paths::server_file`], beside the state file, and last the run's first
+/// state, with the deployment ID, the program, and the variables that the
+/// server sent. So the state file goes last, and a crash before it leaves no
+/// deployment. The next install registers again, and the server answers the
+/// same deployment with a new credential.
+///
+/// # Errors
+///
+/// A [`CreateError`]. It fails before it writes anything when the agent
+/// config file does not parse, when the state folder already holds a state
+/// file, and in a folder that [`folder::ensure`] refuses. When the
+/// registration or a later write fails, it deletes the Deployarr folder with
+/// [`remove`], so a registration that sends no deployment, such as a
+/// [`RegisterError::NoMatch`], leaves no state, credential, or config file.
+pub fn create_from_server(
+    config_file: &Path,
+    paths: &Paths,
+    register: impl FnOnce(&AgentConfig) -> Result<Registered, RegisterError>,
+) -> Result<DeploymentId, CreateError> {
+    let text = fs::read_to_string(config_file)
+        .map_err(|error| CreateError::Config(ConfigError::Read(error)))?;
+    let config: AgentConfig = toml::from_str(&text)
+        .map_err(|error| CreateError::Config(ConfigError::Parse(Box::new(error))))?;
+    folder::ensure(&paths.root).map_err(CreateError::Protect)?;
+    folder::ensure(&paths.log).map_err(CreateError::Protect)?;
+    let state_file = paths.state.join(FileStorage::STATE);
+    if state_file.exists() {
+        return Err(CreateError::Exists(state_file));
+    }
+    let result = register(&config)
+        .map_err(CreateError::Register)
+        .and_then(|registered| keep(&text, registered, paths));
+    if result.is_err() {
+        // The folder holds no deployment, so nothing in it is worth
+        // keeping. The error to report is the one above, whether the delete
+        // succeeds or not.
+        let _ = remove(paths);
+    }
+    result
+}
+
+/// Writes the agent config file's copy, the credential and the manifest, and
+/// then the run's first state.
+fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<DeploymentId, CreateError> {
+    write_replacing(&paths.config_file(), config.as_bytes()).map_err(CreateError::CopyConfig)?;
+    fs::create_dir_all(&paths.state).map_err(CreateError::Folder)?;
+    ServerFile {
+        credential: registered.credential,
+        manifest: registered.manifest,
+    }
+    .write(&paths.server_file())
+    .map_err(CreateError::ServerFile)?;
+    let deployment = registered.deployment_id;
+    save(
+        &mut FileStorage::new(&paths.state),
+        &RunState::new(deployment, registered.program, registered.variables),
     )
     .map_err(CreateError::Save)?;
     Ok(deployment)
@@ -358,6 +461,13 @@ pub enum RunError {
     Reboot(io::Error),
     /// The CMTrace log could not be opened.
     Log(io::Error),
+    /// The copy of the agent config file of a deployment that the server
+    /// sent could not be read, or it does not parse.
+    Config(ConfigError),
+    /// The agent config file's CA certificate cannot be used as a root.
+    Ca(CaError),
+    /// The file with the credential and the manifest could not be read.
+    ServerFile(ServerFileError),
     /// The run stopped before the end, for the reason that the text gives.
     /// The text holds no secret.
     Stopped(String),
@@ -399,6 +509,9 @@ impl fmt::Display for RunError {
                 "a step asked for a restart, and the state file and the reboot marker are written, but Windows does not restart: {error}. Restart Windows to continue the deployment."
             ),
             Self::Log(error) => write!(f, "cannot open the log: {error}"),
+            Self::Config(error) => write!(f, "{error}"),
+            Self::Ca(error) => write!(f, "{error}"),
+            Self::ServerFile(error) => write!(f, "{error}"),
             Self::Stopped(reason) => f.write_str(reason),
             Self::DeleteService(deployment, error) => write!(
                 f,
@@ -452,8 +565,10 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// to resume while `reboot`'s marker exists, with
 /// [`RunError::RestartPending`]. It keeps the PC awake while it runs. It
 /// appends the run's events to the CMTrace log in `paths.log`, and a line
-/// about how the run ended, or why it could not start. `content` is the
-/// folder that each `ContentRef` names a file in.
+/// about how the run ended, or why it could not start. `content` says where
+/// each `ContentRef` is read from: a folder, or the server that sent the
+/// deployment, through the agent config file's copy and the credential and
+/// manifest beside the state file.
 ///
 /// When a step asks for a restart, the engine has already saved the state.
 /// The run then writes `reboot`'s marker, asks Windows to restart, and
@@ -473,7 +588,7 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// the restart failed. A finished run fails when the service or the
 /// Deployarr folder cannot be deleted.
 pub fn run(
-    content: &Path,
+    content: &Content,
     paths: &Paths,
     reboot: &mut dyn Reboot,
     service: &mut dyn ServiceControl,
@@ -558,7 +673,7 @@ fn clean_up(
 }
 
 fn run_with_log(
-    content: &Path,
+    content: &Content,
     paths: &Paths,
     reboot: &mut dyn Reboot,
     log: &mut Log,
@@ -595,7 +710,7 @@ fn run_with_log(
             "SetThreadExecutionState failed, so the PC may sleep during the run",
         );
     }
-    let content = ContentFolder::new(content);
+    let content = source(content, paths, deployment)?;
     let mut executor = WindowsExecutor::new(content.clone(), &paths.scripts);
     // Each step's folder is `<scripts>\<node ID>`, beside the scripts.
     let mut secrets = NoSecrets;
@@ -627,6 +742,41 @@ fn run_with_log(
     Err(RunError::Stopped(
         state.vars.redactor().redact(&reason).into_owned(),
     ))
+}
+
+/// The content source of a run.
+#[derive(Debug, Clone)]
+enum Source {
+    Folder(ContentFolder),
+    Server(ServerContent),
+}
+
+impl ContentSource for Source {
+    fn read(&self, content: &ContentRef) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Folder(folder) => folder.read(content),
+            Self::Server(server) => server.read(content),
+        }
+    }
+}
+
+/// The content source that `content` names for `deployment`. For the server,
+/// it reads the agent config file's copy and the file beside the state file.
+fn source(content: &Content, paths: &Paths, deployment: DeploymentId) -> Result<Source, RunError> {
+    match content {
+        Content::Folder(dir) => Ok(Source::Folder(ContentFolder::new(dir))),
+        Content::Server => {
+            let config = read_config(&paths.config_file()).map_err(RunError::Config)?;
+            let client = ServerClient::new(&config).map_err(RunError::Ca)?;
+            let file = ServerFile::read(&paths.server_file()).map_err(RunError::ServerFile)?;
+            Ok(Source::Server(ServerContent::new(
+                client,
+                deployment.0,
+                file.credential,
+                file.manifest,
+            )))
+        }
+    }
 }
 
 /// The named mutex `Global\DeployarrAgent-<deployment ID>`, which only one
