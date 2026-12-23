@@ -178,7 +178,7 @@ if [[ $(id -u) -eq 0 ]]; then
     echo "Run this as your user. It uses sudo -n where it needs root." >&2
     exit 2
 fi
-unset LAB_NO_TPM LAB_DISK_BYTES LAB_DISK_FIRST DISPLAY WAYLAND_DISPLAY
+unset LAB_NO_TPM LAB_DISK_BYTES LAB_DISK_FIRST LAB_MEM_MIB LAB_CORES DISPLAY WAYLAND_DISPLAY
 values=$(py check "$2" "$3") || exit 2
 # experiment.py check prints only shell-quoted assignments to these names.
 ticket='' run_folder='' worktree='' branch='' name='' lab_pin='' run='' vm='' fw='' mac='' chain=''
