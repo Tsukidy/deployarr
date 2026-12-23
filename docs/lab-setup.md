@@ -827,6 +827,30 @@ Windows is then not in audit mode. At each start, it signs in the user with no p
 
 The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. Whether the M1 and M2 checks can run in audit mode, and how the VM leaves it without a network, stay unknown.
 
+### Set the time zone to UTC
+
+Set Windows' time zone to UTC, because the VM's real-time clock holds the host's UTC and Windows reads that clock as local time. `vm.sh` passes QEMU no `-rtc` option, and QEMU 10.2.1 starts the clock at UTC by default ([`system/rtc.c`](https://github.com/qemu/qemu/blob/v10.2.1/system/rtc.c#L37-L41)). With UTC as its zone, Windows' local time and its UTC both match the host's UTC.
+
+Open Command Prompt as administrator, and run this command:
+
+```bat
+tzutil /s "UTC"
+```
+
+Microsoft's [tzutil](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tzutil) page gives `tzutil [/?] [/g] [/s <timezoneID>[_dstoff]] [/l]`, where `/g` "Displays the current time zone ID". It says of the ID, "Your value must be surrounded by quotes" (checked on 2026-12-23). `tzutil /g` then prints `UTC`.
+
+Windows keeps its own UTC until the next start of the VM. Until then, its clock runs ahead by the offset of the zone that Setup chose, 8 hours for `Pacific Standard Time` (inferred, not run). After [Start the VM after the install](#start-the-vm-after-the-install), run these two commands in a Command Prompt to check the zone and the clock:
+
+```bat
+tzutil /g
+```
+
+```bat
+powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('o')"
+```
+
+The first prints `UTC`. The second prints Windows' UTC, which matches `date -u` on the lab host within a few seconds (inferred, not run).
+
 ### Install NetKVM
 
 Once Windows shows a desktop, install the `NetKVM` driver, so that the M2 agent reaches the server. Open Command Prompt as administrator, and run this command with the virtio-win CD's drive letter in place of `E:`. In the lab run of #633, the CD was `E:`.
