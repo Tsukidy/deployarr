@@ -727,13 +727,14 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
     assert_eq!(downloads.len(), 1, "{downloads:?}");
     assert_eq!(downloads[0].authorization.as_deref(), Some(bearer.as_str()));
 
-    // The service's process dies in the step. The service control manager
-    // starts it again after a minute, and it goes on with the same
-    // deployment: it runs the interrupted step again, which downloads the
-    // script again, and not the step before it.
+    // The service's process dies in the step, with the step's processes, as
+    // in a crash. The service control manager starts it again after a
+    // minute, and it goes on with the same deployment. It runs the
+    // interrupted step again, which downloads the script again, and not the
+    // step before it.
     let pid = service_pid();
     let kill = Command::new("taskkill.exe")
-        .args(["/F", "/PID", &pid])
+        .args(["/F", "/T", "/PID", &pid])
         .output()
         .expect("run taskkill.exe");
     assert!(kill.status.success(), "taskkill failed: {kill:?}");
