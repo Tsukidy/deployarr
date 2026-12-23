@@ -529,6 +529,259 @@ class EarlyEndTest(unittest.TestCase):
         self.assertEqual(verdict, "proofs-hold", out)
 
 
+T0 = 1796848900.0
+
+
+def timer_run(d, rule, shots, rrqs, qmp=None, stamps=None, eof=None):
+    """A run folder for the timer: times.txt, prototype.log, derived/frames.txt, shots/shots.tsv, qmp-events.log.
+
+    shots: (n, time, text_set or None for black). rrqs: (time, file). qmp: (time, event, guest, reason).
+    stamps: {name: time}. qmp=None writes no QMP log."""
+    d = Path(d)
+    (d / "derived").mkdir(parents=True, exist_ok=True)
+    (d / "shots").mkdir(exist_ok=True)
+    lines = [f"vm-start {iso(T0 - 10)[:-6]}Z epoch={T0 - 10:.6f} uptime=1"]
+    if rule:
+        lines.append(f"stop-rule={rule} shots={len(shots)}")
+    for name, t in (stamps or {}).items():
+        lines.append(f"{name} {iso(t)[:-6]}Z epoch={t:.6f} uptime=2")
+    (d / "times.txt").write_text("\n".join(lines) + "\n")
+    (d / "prototype.log").write_text("".join(
+        f'{iso(t)} tftp-received client=c:{i} kind=RRQ file={f} mode=octet options="tsize=0"\n'
+        for i, (t, f) in enumerate(rrqs)))
+    rows = ["n\ttime\treason\tblack\ttext_set\tbar\tlast_tftp_line"]
+    segs = []
+    for n, t, tid in shots:
+        rows.append(f"{n}\t{iso(t)}\ttick\t{'-' if tid else 'black'}\t{tid or 'f0'}\t-\t-")
+        if segs and segs[-1]["tid"] == tid:
+            segs[-1].update(b=n, tb=t, count=segs[-1]["count"] + 1)
+        else:
+            segs.append({"tid": tid, "a": n, "ta": t, "b": n, "tb": t, "count": 1})
+    rows.append("## segments: first-last frames, times, text-band set")
+    for g in segs:
+        rows.append(f"{g['a']:04d}-{g['b']:04d} {iso(g['ta'])} to {iso(g['tb'])} "
+                    f"{'text_set=' + g['tid'] if g['tid'] else 'black'} frames={g['count']}")
+    (d / "derived" / "frames.txt").write_text("\n".join(rows) + "\n")
+    (d / "shots" / "shots.tsv").write_text("n\tepoch_before\tepoch_after\treason\thmp_reply\n" + "".join(
+        f"{n}\t{t - 0.03:.6f}\t{t + 0.01:.6f}\ttick\t\n" for n, t, _ in shots))
+    if qmp is not None:
+        text = f"{T0 - 10:.6f} CONNECTED {d}/qmp.sock\n"
+        for t, ev, guest, reason in qmp:
+            e = {"timestamp": {"seconds": int(t), "microseconds": round((t - int(t)) * 1e6)}, "event": ev,
+                 "data": {"guest": guest, "reason": reason}}
+            text += f"{t + 0.0001:.6f} {experiment.json.dumps(e)}\n"
+        if eof is not None:
+            text += f"{eof:.6f} EOF\n"
+        (d / "qmp-events.log").write_text(text)
+    return str(d)
+
+
+class TimerTest(unittest.TestCase):
+    """The timer measures from the first error-screen frame to each end of the run, from the run's own files."""
+
+    # A lit frame before the request, a black one, the error screen from T0 + 0.5, its last frame at T0 + 59.5.
+    SHOTS = [(1, T0 - 2, "aaa"), (2, T0 - 1, None), (3, T0 + 0.5, "bbb"), (4, T0 + 30, "bbb"), (5, T0 + 59.5, "bbb")]
+    RRQS = [(T0 - 1.5, r"\boot\bios.bcd"), (T0 + 0.2, r"\boot\fonts\wgl4_boot.ttf"), (T0, r"\boot\missing.sdi")]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name) / "run"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def line(out, start):
+        found = [x for x in out if x.startswith(start)]
+        if len(found) != 1:
+            raise AssertionError(f"{len(found)} lines start with {start!r}: {out}")
+        return found[0]
+
+    def judge_end(self, d):
+        proof3 = next(x for x in experiment.judge(d)[0] if x.startswith("proof3 "))
+        return re.search(r" end=(\S+) \((\S+)\)", proof3).groups()
+
+    def test_a_run_that_the_vm_ended_with_a_guest_shutdown(self):
+        d = timer_run(self.d, "vm-ended-early", self.SHOTS, self.RRQS,
+                      qmp=[(T0 + 60.5, "SHUTDOWN", True, "guest-shutdown")],
+                      stamps={"vm-ended-early": T0 + 60.75, "stop": T0 + 60.75, "quit-sent": T0 + 60.75,
+                              "vm-exited": T0 + 60.8}, eof=T0 + 60.502)
+        out = experiment.timer(d)
+        self.assertEqual(out[1], "stop-rule=vm-ended-early")
+        self.assertEqual(self.line(out, "request "), rf"request file=missing.sdi time={iso(T0)} logged=\boot\missing.sdi")
+        self.assertEqual(self.line(out, "error_frame="),
+                         f"error_frame=0003 time={iso(T0 + 0.5)} text_set=bbb taken={iso(T0 + 0.47)} to "
+                         f"{iso(T0 + 0.51)} request_to_frame=0.500")
+        self.assertEqual(self.line(out, "frame_before="), f"frame_before=0002 time={iso(T0 - 1)} text_set=f0 black")
+        self.assertEqual(self.line(out, "error_earliest="),
+                         f"error_earliest={iso(T0)} (the later of the request and the frame before)")
+        self.assertTrue(self.line(out, "last_shot=").startswith(f"last_shot=0005 time={iso(T0 + 59.5)} "))
+        self.assertTrue(self.line(out, "last_shot=").endswith(" from_error=59.000 from_earliest=59.500 from_request=59.500"))
+        self.assertEqual(self.line(out, "qmp SHUTDOWN"),
+                         f"qmp SHUTDOWN guest=true reason=guest-shutdown time={iso(T0 + 60.5)} "
+                         "from_error=60.000 from_earliest=60.500 from_request=60.500")
+        self.assertEqual(self.line(out, "qmp EOF"),
+                         f"qmp EOF time={iso(T0 + 60.502)} from_error=60.002 from_earliest=60.502 from_request=60.502")
+        self.assertIn("shutdown_events=1 reset_events=0", out)
+        self.assertEqual(self.line(out, "stamp vm-ended-early"),
+                         f"stamp vm-ended-early time={iso(T0 + 60.75)} from_error=60.250 from_earliest=60.750 "
+                         "from_request=60.750")
+        self.assertEqual(self.line(out, "run_end="),
+                         f"run_end={iso(T0 + 60.5)} epoch={T0 + 60.5:.3f} source=qmp-shutdown "
+                         "from_error=60.000 from_earliest=60.500 from_request=60.500")
+        self.assertEqual(out[-1], "END=guest-shutdown")
+        # The end is the one judge takes.
+        self.assertEqual(self.judge_end(d), (f"{T0 + 60.5:.3f}", "qmp-shutdown"))
+
+    def test_a_run_that_the_vm_ended_with_no_qmp_log(self):
+        d = timer_run(self.d, "vm-ended-early", self.SHOTS, self.RRQS, stamps={"vm-ended-early": T0 + 60.75})
+        out = experiment.timer(d)
+        self.assertIn("qmp_log=missing", out)
+        self.assertIn("qmp EOF none", out)
+        self.assertIn("shutdown_events=0 reset_events=0", out)
+        self.assertIn("stamp stop none", out)
+        self.assertEqual(self.line(out, "run_end="),
+                         f"run_end={iso(T0 + 60.75)} epoch={T0 + 60.75:.3f} source=vm-ended-early-stamp "
+                         "from_error=60.250 from_earliest=60.750 from_request=60.750")
+        self.assertEqual(out[-1], "END=other")
+        self.assertEqual(self.judge_end(d), (f"{T0 + 60.75:.3f}", "vm-ended-early-stamp"))
+
+    def test_a_run_that_the_script_stopped(self):
+        d = timer_run(self.d, "error-quiet+185", self.SHOTS, self.RRQS,
+                      qmp=[(T0 + 185.35, "SHUTDOWN", False, "host-qmp-quit")],
+                      stamps={"stop": T0 + 185.25, "quit-sent": T0 + 185.3, "vm-exited": T0 + 185.4}, eof=T0 + 185.36)
+        out = experiment.timer(d)
+        self.assertEqual(out[1], "stop-rule=error-quiet+185")
+        self.assertIn("stamp vm-ended-early none", out)
+        self.assertEqual(self.line(out, "stamp quit-sent"),
+                         f"stamp quit-sent time={iso(T0 + 185.3)} from_error=184.800 from_earliest=185.300 "
+                         "from_request=185.300")
+        self.assertEqual(self.line(out, "qmp SHUTDOWN"),
+                         f"qmp SHUTDOWN guest=false reason=host-qmp-quit time={iso(T0 + 185.35)} "
+                         "from_error=184.850 from_earliest=185.350 from_request=185.350")
+        self.assertEqual(self.line(out, "run_end="),
+                         f"run_end={iso(T0 + 185.25)} epoch={T0 + 185.25:.3f} source=stop-stamp "
+                         "from_error=184.750 from_earliest=185.250 from_request=185.250")
+        self.assertEqual(out[-1], "END=script-quit")
+        # judge still gives no measure for a run that a stop rule ended.
+        self.assertEqual(experiment.judge(d)[1], "none")
+
+    def test_a_reset_event_is_listed_and_named(self):
+        d = timer_run(self.d, "error-quiet+185", self.SHOTS, self.RRQS,
+                      qmp=[(T0 + 30.25, "RESET", True, "guest-reset"),
+                           (T0 + 185.35, "SHUTDOWN", False, "host-qmp-quit")],
+                      stamps={"stop": T0 + 185.25})
+        out = experiment.timer(d)
+        reset = self.line(out, "qmp RESET")
+        self.assertEqual(reset, f"qmp RESET guest=true reason=guest-reset time={iso(T0 + 30.25)} "
+                                "from_error=29.750 from_earliest=30.250 from_request=30.250")
+        self.assertLess(out.index(reset), out.index(self.line(out, "qmp SHUTDOWN")))
+        self.assertIn("shutdown_events=1 reset_events=1", out)
+        self.assertEqual(out[-1], "END=guest-reset")
+
+    def test_the_first_frame_and_the_earliest_time(self):
+        # A black frame after the request: the screen appeared after it, not after the request.
+        shots = [(1, T0 - 2, "aaa"), (2, T0 + 0.25, None), (3, T0 + 0.75, "bbb"), (4, T0 + 10, "bbb")]
+        d = timer_run(self.d, "error+180", shots, self.RRQS, stamps={"stop": T0 + 10.5})
+        out = experiment.timer(d)
+        self.assertTrue(self.line(out, "error_frame=").startswith(f"error_frame=0003 time={iso(T0 + 0.75)} "))
+        self.assertTrue(self.line(out, "error_frame=").endswith(" request_to_frame=0.750"))
+        self.assertEqual(self.line(out, "frame_before="), f"frame_before=0002 time={iso(T0 + 0.25)} text_set=f0 black")
+        self.assertEqual(self.line(out, "error_earliest="),
+                         f"error_earliest={iso(T0 + 0.25)} (the later of the request and the frame before)")
+        self.assertTrue(self.line(out, "run_end=").endswith(" from_error=9.750 from_earliest=10.250 from_request=10.500"))
+        # The first frame of the run is lit: it has no frame before, so the request is the earliest time.
+        d = timer_run(Path(self.tmp.name) / "first", "error+180", [(1, T0 + 0.75, "bbb")], self.RRQS,
+                      stamps={"stop": T0 + 10.5})
+        out = experiment.timer(d)
+        self.assertIn("frame_before=none", out)
+        self.assertEqual(self.line(out, "error_earliest="),
+                         f"error_earliest={iso(T0)} (the later of the request and the frame before)")
+
+    def test_a_missing_part_gives_a_line_that_names_it(self):
+        self.d.mkdir()
+        (self.d / "times.txt").write_text("stop-rule=error+180 shots=0\n")
+        out = experiment.timer(str(self.d))
+        for line in ("request file=missing.sdi none: no prototype.log", "error_frame=none: no derived/frames.txt",
+                     "frame_before=none", "error_earliest=none", "last_shot=none: no derived/frames.txt",
+                     "qmp_log=missing", "qmp EOF none", "shutdown_events=0 reset_events=0", "stamp stop none",
+                     "run_end=none: no stop stamp", "END=other"):
+            self.assertIn(line, out)
+        # No times.txt at all.
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        out = experiment.timer(str(empty))
+        for line in ("stop-rule=missing", "run_end=none: no stop-rule in times.txt", "NOTE no times.txt"):
+            self.assertIn(line, out)
+        # A request, but every lit frame is before it. Deltas from the frame are none, from the request not.
+        d = timer_run(Path(self.tmp.name) / "early", "error+180", [(1, T0 - 2, "aaa"), (2, T0 + 1, None)],
+                      self.RRQS, stamps={"stop": T0 + 10.5})
+        out = experiment.timer(d)
+        self.assertIn("error_frame=none: no lit frame at or after the request", out)
+        self.assertTrue(self.line(out, "run_end=").endswith(" from_error=none from_earliest=none from_request=10.500"))
+        # No request for the file.
+        d = timer_run(Path(self.tmp.name) / "norrq", "error+180", self.SHOTS, self.RRQS[:1])
+        out = experiment.timer(d)
+        self.assertIn("request file=missing.sdi none: no RRQ for missing.sdi in prototype.log", out)
+        self.assertIn("error_frame=none: no request to measure from", out)
+        # A QMP line that does not parse, and an empty frames.txt.
+        d = timer_run(Path(self.tmp.name) / "badqmp", "error+180", self.SHOTS, self.RRQS, qmp=[])
+        with open(Path(d) / "qmp-events.log", "a") as f:
+            f.write('1.0 {"event": "SHUTDOWN", \n')
+        (Path(d) / "derived" / "frames.txt").write_text("")
+        out = experiment.timer(d)
+        self.assertIn('NOTE unreadable QMP line 1.0 {"event": "SHUTDOWN", ', out)
+        self.assertIn("error_frame=none: no frame rows in derived/frames.txt", out)
+
+    def test_another_file_to_measure_from(self):
+        d = timer_run(self.d, "error+180", self.SHOTS, self.RRQS, stamps={"stop": T0 + 10.5})
+        for name in ("wgl4_boot.ttf", "WGL4_BOOT.TTF", r"\boot\fonts\wgl4_boot.ttf"):
+            out = experiment.timer(d, name)
+            self.assertEqual(self.line(out, "request "),
+                             rf"request file=wgl4_boot.ttf time={iso(T0 + 0.2)} logged=\boot\fonts\wgl4_boot.ttf")
+            self.assertTrue(self.line(out, "error_frame=").endswith(" request_to_frame=0.300"))
+
+    def test_the_command(self):
+        d = timer_run(self.d, "error+180", self.SHOTS, self.RRQS, stamps={"stop": T0 + 10.5})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(experiment.main(["experiment.py", "timer", str(Path(self.tmp.name) / "none")]), 2)
+        self.assertIn("is not a folder", err.getvalue())
+        for args in ([d], [d, "wgl4_boot.ttf"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(experiment.main(["experiment.py", "timer", *args]), 0)
+            self.assertEqual(out.getvalue().splitlines(), experiment.timer(*args))
+
+    @unittest.skipUnless(experiment.shutil.which("file"), "derive runs the file command")
+    def test_derive_writes_the_timer_file(self):
+        lab = Lab(self.tmp.name)
+        c = lab.load(runs={"x-control": lab.run_section(vm="bios")})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(experiment.build_root(c), 0)
+        out = Path(c["out"])
+        out.mkdir()
+        (out / "capture.pcapng").write_bytes(b"not a capture")
+        timer_run(out, "error-quiet+185", self.SHOTS, self.RRQS,
+                  qmp=[(T0 + 185.35, "SHUTDOWN", False, "host-qmp-quit")], stamps={"stop": T0 + 185.25})
+        # derive makes derived/ itself, and frames.py reads the screendumps.
+        (out / "derived" / "frames.txt").unlink()
+        (out / "derived").rmdir()
+        for n, t, tid in self.SHOTS:
+            p = out / "shots" / f"{n:04d}.png"
+            p.write_bytes(png_bytes(screen({1, 2} if tid == "bbb" else {4} if tid else set())))
+            os.utime(p, (t, t))
+        with unittest.mock.patch.object(experiment, "tshark", return_value=(0, "")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            # The mocked tshark reads no packet, so derive fails its capture checks.
+            self.assertEqual(experiment.derive(c), 1)
+        derived = out / "derived"
+        self.assertEqual((derived / "timer.txt").read_text().splitlines(), experiment.timer(str(out)))
+        self.assertIn("END=script-quit", (derived / "timer.txt").read_text().splitlines())
+        self.assertRegex((derived / "early-end.txt").read_text(), r"(?m)^EARLY-END=none ")
+        self.assertFalse((derived / "derive-ok").exists())
+
+
 class FramesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
