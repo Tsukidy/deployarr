@@ -404,6 +404,8 @@ LAB_NO_TPM=1 tools/lab/vm.sh uefi
 
 The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi`, `uefi2023`, and `uefi2`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
 
+Unset or empty, the variable keeps the TPM. Any other value, `0` included, stops the script with exit code 2 before it creates or starts anything, and the script prints `LAB_NO_TPM must be 1 or empty, not '<value>'.` The script checks the value for `bios` too.
+
 `vm.sh` gives each VM's network device `bootindex=1` and its disk `bootindex=2`, so the firmware tries the network first. To try the disk first, set `LAB_DISK_FIRST=1`:
 
 ```bash
@@ -1101,5 +1103,6 @@ The first command writes the partition as a file. In a cloud session for #805, 7
 | A script stops with `The lab host is held for a timing run by lab network <n>.` | A timing run holds the host. Wait for it to end. If no run uses the host, end the hold with the `down` command that the message names. See [Take the host for a timing run](#take-the-host-for-a-timing-run). |
 | A script stops with `LAB_NET must be empty or a number from 0 to 8` or `LAB_EXCLUSIVE must be 0 or 1.` | Give the variable a value that the message allows, or leave it out. |
 | A script stops with `LAB_MEM_MIB must be a whole number of MiB` or `LAB_CORES must be a whole number` | Give a value in the range that the message names, or leave the variable out. See [Memory and cores of a VM](#memory-and-cores-of-a-vm). |
+| `vm.sh` stops with `LAB_NO_TPM must be 1 or empty` | Set `LAB_NO_TPM=1` to start a UEFI VM without its TPM, or leave the variable out to keep the TPM. See [Run an experiment](#run-an-experiment). |
 | `network.sh up` stops with `The uplink works only on the default lab network, 0.` | Turn on the uplink without `LAB_NET`, as [Turn on the uplink](#turn-on-the-uplink) says. |
 | A script stops with `Another lab script held the lab lock` | Another `network.sh`, `vm.sh`, or `check.sh` held `/run/lock/deployarr-lab.lock` for 60 seconds. `sudo lslocks -o PID,COMMAND,PATH` shows which process holds it. Wait for it, then run the command again. |
