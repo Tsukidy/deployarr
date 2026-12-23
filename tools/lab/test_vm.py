@@ -20,6 +20,7 @@ ON = "LAB_DISK_FIRST=1, so {} boots from its disk before its network device."
 CLEARED = (
     "LAB_NET", "LAB_DIR", "LAB_DISK_FIRST", "LAB_NO_TPM", "LAB_DISK_BYTES",
     "LAB_MEM_MIB", "LAB_CORES", "LAB_ALLOW_TCG", "DISPLAY", "WAYLAND_DISPLAY",
+    "LAB_BALLOON",
 )
 # A timing hold of another lab network makes vm.sh refuse before QEMU.
 HELD = os.path.exists("/run/deployarr-lab.hold")

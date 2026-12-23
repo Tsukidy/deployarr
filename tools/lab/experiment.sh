@@ -174,6 +174,8 @@ case $cmd in
 esac
 
 # ---------- The config. Nothing is created or started before it passes. ----------
+# vm.sh adds a device for LAB_BALLOON, so a caller's value never reaches it.
+unset LAB_BALLOON
 if [[ $(id -u) -eq 0 ]]; then
     echo "Run this as your user. It uses sudo -n where it needs root." >&2
     exit 2
