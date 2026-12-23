@@ -1,7 +1,7 @@
 //! A deployment on the running Windows: where its files live, how the install
 //! command creates it, how the agent runs it with the engine and restarts
 //! Windows when a step asks for it, and what the end of a run does to the
-//! service and the state folder.
+//! service and the Deployarr folder.
 //!
 //! `docs/architecture/agent.md#agent` and
 //! `docs/architecture/task-sequence-engine.md#state-on-disk-and-resume` hold
@@ -13,6 +13,7 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::windows::fs::FileTypeExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -61,7 +62,8 @@ const LOG_COMPONENT: &str = "deployarr-agent";
 /// reads or writes anything in them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
-    /// The folder that holds `state` and `scripts`.
+    /// The Deployarr folder, which holds `state` and `scripts`. A finished
+    /// run and the remove command delete it with everything in it.
     pub root: PathBuf,
     /// The folder of the state file and the journal.
     pub state: PathBuf,
@@ -212,18 +214,111 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     Ok(deployment)
 }
 
-/// Deletes the state folder, with the state file and the journal, so that
-/// the install command can create a deployment again. A folder that is
-/// already gone is not an error, so the delete can run again after a crash.
+/// Deletes the Deployarr folder `paths.root` with everything in it, so that
+/// the install command can create a deployment again. The CMTrace log in
+/// `paths.log` stays.
+///
+/// It deletes every entry of the folder but `paths.state` first, such as
+/// `scripts` and the agent config file. Then it deletes every entry of
+/// `paths.state` but the state file, then the state file, then the empty
+/// state folder, and then the empty Deployarr folder. So the state file is
+/// the last file to go. A delete that stops part way leaves it, and it keeps
+/// the install command from creating a deployment beside the leftovers. A
+/// file or folder that is already gone is not an error, so the delete can
+/// run again after a crash.
+///
+/// The delete stays inside the folder. A junction or a symbolic link in it
+/// is deleted as a link, and its target stays. A Deployarr folder that is
+/// itself a junction or a symbolic link is refused, as [`folder::ensure`]
+/// refuses it, and nothing is deleted.
 ///
 /// # Errors
 ///
-/// Any error from the delete.
+/// An error that names the path that could not be deleted.
 pub fn remove(paths: &Paths) -> io::Result<()> {
-    match fs::remove_dir_all(&paths.state) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
+    let root = &paths.root;
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(at(root, error)),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(at(
+                root,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the folder is a junction or a symbolic link, so the agent does not delete it",
+                ),
+            ));
+        }
+        Ok(_) => {}
     }
+    delete_all_but(root, &paths.state)?;
+    let state_file = paths.state.join(FileStorage::STATE);
+    let state_is_folder = match fs::symlink_metadata(&paths.state) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        result => result
+            .map_err(|error| at(&paths.state, error))?
+            .file_type()
+            .is_dir(),
+    };
+    if state_is_folder {
+        delete_all_but(&paths.state, &state_file)?;
+        delete(&state_file)?;
+    }
+    delete(&paths.state)?;
+    gone(root, fs::remove_dir(root))
+}
+
+/// Deletes every entry of the folder `dir` but `keep`, with [`delete`]. A
+/// folder that is already gone is not an error. The caller checks that `dir`
+/// is not a link.
+fn delete_all_but(dir: &Path, keep: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result.map_err(|error| at(dir, error))?,
+    };
+    for entry in entries {
+        let path = entry.map_err(|error| at(dir, error))?.path();
+        if path != keep {
+            delete(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the file, folder, or link `path` without following a link. A
+/// folder goes with everything in it, and a link inside it goes as a link.
+/// A path that is already gone is not an error.
+fn delete(path: &Path) -> io::Result<()> {
+    let kind = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result.map_err(|error| at(path, error))?.file_type(),
+    };
+    let result = if kind.is_symlink_dir() {
+        // `RemoveDirectoryW` deletes the junction or the link, not its
+        // target.
+        fs::remove_dir(path)
+    } else if kind.is_dir() {
+        // `remove_dir_all` deletes a junction or a link inside the folder as
+        // a link.
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    gone(path, result)
+}
+
+/// `result`, with a path that is already gone as success, and any other
+/// error naming `path`.
+fn gone(path: &Path, result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(|error| at(path, error)),
+    }
+}
+
+/// `error` with `path` in its text. A path holds no secret.
+fn at(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 /// A new version 4 UUID, from `BCryptGenRandom`.
@@ -269,8 +364,8 @@ pub enum RunError {
     /// The deployment finished, but the agent could not delete its service.
     DeleteService(DeploymentId, io::Error),
     /// The deployment finished, and the service is gone, but the agent could
-    /// not delete the state folder.
-    DeleteState(DeploymentId, io::Error),
+    /// not delete the Deployarr folder or something in it.
+    DeleteFolder(DeploymentId, io::Error),
 }
 
 impl fmt::Display for RunError {
@@ -307,13 +402,13 @@ impl fmt::Display for RunError {
             Self::Stopped(reason) => f.write_str(reason),
             Self::DeleteService(deployment, error) => write!(
                 f,
-                "deployment {} finished, but the agent cannot delete the {} service: {error}. Run deployarr-agent remove as administrator to delete the service and the state folder.",
+                "deployment {} finished, but the agent cannot delete the {} service: {error}. Run deployarr-agent remove as administrator to delete the service and the Deployarr folder.",
                 deployment.0,
                 service::NAME
             ),
-            Self::DeleteState(deployment, error) => write!(
+            Self::DeleteFolder(deployment, error) => write!(
                 f,
-                "deployment {} finished, and the {} service is gone, but the agent cannot delete the state folder: {error}. Run deployarr-agent remove as administrator to delete it.",
+                "deployment {} finished, and the {} service is gone, but the agent cannot delete the Deployarr folder: {error}. Run deployarr-agent remove as administrator to delete it.",
                 deployment.0,
                 service::NAME
             ),
@@ -366,17 +461,17 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// the saved state.
 ///
 /// When the deployment finishes, the run deletes `service`, and then the
-/// state folder. The log stays. When the deployment fails, or a save fails,
-/// the run sets `service` to start on demand, so the next boot does not
-/// resume it, and keeps the state folder. Any other error leaves both as
-/// they are.
+/// Deployarr folder `paths.root` with [`remove`]. The log stays. When the
+/// deployment fails, or a save fails, the run sets `service` to start on
+/// demand, so the next boot does not resume it, and keeps the folder. Any
+/// other error leaves both as they are.
 ///
 /// # Errors
 ///
 /// A [`RunError`] when the run cannot start, or when it stops before the end
 /// without a restart: the deployment failed, a save failed, or the marker or
-/// the restart failed. A finished run fails when the service or the state
-/// folder cannot be deleted.
+/// the restart failed. A finished run fails when the service or the
+/// Deployarr folder cannot be deleted.
 pub fn run(
     content: &Path,
     paths: &Paths,
@@ -414,7 +509,7 @@ pub fn run(
                 Ok(()) => log.note(
                     Severity::Info,
                     &format!(
-                        "The {} service, if it is installed, now starts only on demand, so the next boot does not resume the deployment. The state folder stays. deployarr-agent remove deletes both.",
+                        "The {} service, if it is installed, now starts only on demand, so the next boot does not resume the deployment. The Deployarr folder stays. deployarr-agent remove deletes both.",
                         service::NAME
                     ),
                 ),
@@ -432,11 +527,11 @@ pub fn run(
     }
 }
 
-/// Deletes the service and then the state folder after a finished run. Each
-/// delete can run again after a crash. With the service gone first, a crash
-/// between the two leaves only the state folder, which
+/// Deletes the service and then the Deployarr folder after a finished run.
+/// Each delete can run again after a crash. With the service gone first, a
+/// crash between the two leaves only the folder, which
 /// `deployarr-agent remove` deletes. A failed delete of the service keeps the
-/// state, so a service that is still installed finds the finished
+/// folder, so a service that is still installed finds the finished
 /// deployment at the next boot and tries again.
 fn clean_up(
     deployment: DeploymentId,
@@ -447,14 +542,14 @@ fn clean_up(
     let result = service
         .delete()
         .map_err(|error| RunError::DeleteService(deployment, error))
-        .and_then(|()| remove(paths).map_err(|error| RunError::DeleteState(deployment, error)));
+        .and_then(|()| remove(paths).map_err(|error| RunError::DeleteFolder(deployment, error)));
     match &result {
         Ok(()) => log.note(
             Severity::Info,
             &format!(
-                "Deleted the {} service, if it was installed, and the state folder {}",
+                "Deleted the {} service, if it was installed, and the Deployarr folder {}",
                 service::NAME,
-                paths.state.display()
+                paths.root.display()
             ),
         ),
         Err(error) => log.note(Severity::Error, &error.to_string()),
