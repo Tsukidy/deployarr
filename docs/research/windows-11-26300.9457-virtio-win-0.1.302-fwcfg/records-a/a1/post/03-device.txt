@@ -1,0 +1,24 @@
+Microsoft PnP Utility
+
+Instance ID:                ACPI\QEMU0002\3&11583659&0
+Device Description:         QEMU FwCfg Device
+Class Name:                 System
+Class GUID:                 {4d36e97d-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          Red Hat, Inc.
+Status:                     Started
+Driver Name:                oem3.inf
+Hardware IDs:               ACPI\VEN_QEMU&DEV_0002
+                            ACPI\QEMU0002
+                            *QEMU0002
+Matching Drivers:
+    Driver Name:            oem3.inf
+    Original Name:          fwcfg.inf
+    Provider Name:          Red Hat, Inc.
+    Class Name:             System
+    Class GUID:             {4d36e97d-e325-11ce-bfc1-08002be10318}
+    Driver Version:         07/22/2026 100.103.104.30200
+    Signer Name:            Microsoft Windows Hardware Compatibility Publisher
+    Matching Device ID:     ACPI\QEMU0002
+    Driver Rank:            00FF0001
+    Driver Status:          Best Ranked / Installed
+

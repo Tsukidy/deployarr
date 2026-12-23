@@ -1,0 +1,139 @@
+246: >>>  [Driver Install (DrvSetupInstallDriver) - F:\fwcfg\w11\amd64\fwcfg.inf]
+247: >>>  Section start 2026/12/23 17:47:28.427
+248:       cmd: pnputil  /add-driver F:\fwcfg\w11\amd64\*.inf /install 
+249:      dvs: Flags: 0x00000000
+250:      dvs: {Driver Setup Import Driver Package: F:\fwcfg\w11\amd64\fwcfg.inf} 17:47:28.450
+251:      sto:      {Copy Driver Package: F:\fwcfg\w11\amd64\fwcfg.inf} 17:47:28.456
+252:      sto:           Driver Package = F:\fwcfg\w11\amd64\fwcfg.inf
+253:      sto:           Flags          = 0x00000007
+254:      sto:           Destination    = C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}
+255:      sto:           Copying driver package files to 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}'.
+256:      flq:           {FILE_QUEUE_COMMIT} 17:47:28.462
+257:      flq:                Copying 'F:\fwcfg\w11\amd64\fwcfg.cat' to 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.cat'.
+258:      flq:                Copying 'F:\fwcfg\w11\amd64\fwcfg.inf' to 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.inf'.
+259:      flq:                Copying 'F:\fwcfg\w11\amd64\fwcfg.sys' to 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.sys'.
+260:      flq:           {FILE_QUEUE_COMMIT - exit(0x00000000)} 17:47:28.533
+261:      sto:      {Copy Driver Package: exit(0x00000000)} 17:47:28.533
+262:      ump:      Import flags: 0x00000000
+263:      pol:      {Driver package policy check} 17:47:28.608
+264:      pol:      {Driver package policy check - exit(0x00000000)} 17:47:28.611
+265:      sto:      {Stage Driver Package: C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.inf} 17:47:28.611
+266:      inf:           Provider       = Red Hat, Inc.
+267:      inf:           Class GUID     = {4d36e97d-e325-11ce-bfc1-08002be10318}
+268:      inf:           Driver Version = 07/22/2026,100.103.104.30200
+269:      inf:           Catalog File   = fwcfg.cat
+270:      inf:           Version Flags  = 0x00000003
+271:      inf:           {Query Configurability: C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.inf} 17:47:28.619
+272:      inf:                Driver package is fully isolated.
+273:      inf:                Driver package uses WDF.
+274:      inf:                Driver package 'fwcfg.inf' is configurable.
+275:      inf:           {Query Configurability: exit(0x00000000)} 17:47:28.622
+276:      flq:           {FILE_QUEUE_COMMIT} 17:47:28.625
+277:      flq:                Copying 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.cat' to 'C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}\fwcfg.cat'.
+278:      flq:                Copying 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.inf' to 'C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}\fwcfg.inf'.
+279:      flq:                Copying 'C:\Users\labuser\AppData\Local\Temp\{36679c73-16a1-e345-9da8-6e6a03274ebb}\fwcfg.sys' to 'C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}\fwcfg.sys'.
+280:      flq:           {FILE_QUEUE_COMMIT - exit(0x00000000)} 17:47:28.662
+281:      sto:           {DRIVERSTORE IMPORT VALIDATE} 17:47:28.662
+282:      sig:                Driver package catalog is valid.
+283:      sig:                {_VERIFY_FILE_SIGNATURE} 17:47:28.672
+284:      sig:                     Key      = fwcfg.inf
+285:      sig:                     FilePath = C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}\fwcfg.inf
+286:      sig:                     Catalog  = C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}\fwcfg.cat
+287:      sig:                     Success: File is signed in catalog.
+288:      sig:                {_VERIFY_FILE_SIGNATURE exit(0x00000000)} 17:47:28.692
+289:      sto:           {DRIVERSTORE IMPORT VALIDATE: exit(0x00000000)} 17:47:28.694
+290:      sig:           Catalog File: C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}\fwcfg.cat
+291:      sig:           Signer Score  = 0x0D000005 (WHQL)
+292:      sig:           Signer Name   = Microsoft Windows Hardware Compatibility Publisher
+293: !    sig:           Signer Status = Attested
+294:      sig:           Submission ID = 30097770_13729019920194050_1152921505701469923
+295:      sto:           {Core Driver Package Import: fwcfg.inf_amd64_eae304e484876166} 17:47:28.706
+296:      sto:                {DRIVERSTORE IMPORT BEGIN} 17:47:28.706
+297:      sto:                {DRIVERSTORE IMPORT BEGIN: exit(0x00000000)} 17:47:28.709
+298:      cpy:                {Copy Directory: C:\WINDOWS\System32\DriverStore\Temp\{2d04dc52-93ac-9040-bcf5-bef93091261b}} 17:47:28.709
+299:      cpy:                     Target Path = C:\WINDOWS\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166
+300:      cpy:                {Copy Directory: exit(0x00000000)} 17:47:28.713
+301:      idb:                {Register Driver Package: C:\WINDOWS\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.inf} 17:47:28.723
+302:      idb:                     Created driver package object 'fwcfg.inf_amd64_eae304e484876166' in SYSTEM database node.
+303:      idb:                     Created driver INF file object 'oem3.inf' in SYSTEM database node.
+304:      idb:                     Registered driver package 'fwcfg.inf_amd64_eae304e484876166' with 'oem3.inf'.
+305:      idb:                {Register Driver Package: exit(0x00000000)} 17:47:28.727
+306:      idb:                {Publish Driver Package: C:\WINDOWS\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.inf} 17:47:28.727
+307:      idb:                     Activating driver package 'fwcfg.inf_amd64_eae304e484876166'.
+308:      cpy:                     Published 'fwcfg.inf_amd64_eae304e484876166\fwcfg.inf' to 'oem3.inf'.
+309:      idb:                     Indexed 2 device IDs for 'fwcfg.inf_amd64_eae304e484876166'.
+310:      sto:                     Flushed driver database node 'SYSTEM'. Time = 15 ms
+311:      idb:                {Publish Driver Package: exit(0x00000000)} 17:47:28.763
+312:      sto:                {DRIVERSTORE IMPORT END} 17:47:28.766
+313: !    dvi:                     Unable to flush all driver package files to disk. Time = 0 ms, Error = 0x00000005
+314:      sig:                     Installed catalog 'fwcfg.cat' as 'oem3.cat'.
+315:      sto:                {DRIVERSTORE IMPORT END: exit(0x00000000)} 17:47:28.886
+316:      sto:           {Core Driver Package Import: exit(0x00000000)} 17:47:28.886
+317:      sto:      {Stage Driver Package: exit(0x00000000)} 17:47:28.889
+318:      dvs:      Driver Package:
+319:      dvs:           Outcome        - Imported
+320:      dvs:           Driver INF     - fwcfg.inf (oem3.inf)
+321:      dvs:           Class GUID     - {4d36e97d-e325-11ce-bfc1-08002be10318}
+322:      dvs:           Driver Version - 07/22/2026,100.103.104.30200
+323:      dvs: {Driver Setup Import Driver Package - exit (0x00000000)} 17:47:28.913
+324:      dvs: {Driver Setup Update Device: ACPI\QEMU0002\3&11583659&0} 17:47:28.913
+325:      utl:      {Select Drivers - ACPI\QEMU0002\3&11583659&0} 17:47:28.913
+326:      utl:           Driver Node:
+327:      utl:                Status         - Selected
+328:      utl:                Driver INF     - oem3.inf (C:\WINDOWS\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.inf)
+329:      utl:                Class GUID     - {4d36e97d-e325-11ce-bfc1-08002be10318}
+330:      utl:                Driver Version - 07/22/2026,100.103.104.30200
+331:      utl:                Configuration  - ACPI\QEMU0002
+332:      utl:                Driver Rank    - 00FF0001
+333:      utl:                Signer Score   - WHQL (0D000005)
+334:      utl:                Submission ID  - 30097770_13729019920194050_1152921505701469923
+335:      utl:                Attributes     - Universal | Attested
+336:      utl:      {Select Drivers - exit(0x00000000} 17:47:28.923
+337:      dvs:      Installing best driver (oem3.inf) on device 'ACPI\QEMU0002\3&11583659&0'.
+338:      ump:      {Plug and Play Service: Device Install for ACPI\QEMU0002\3&11583659&0}
+339:      dvi:           Install flags: 0x00010001
+340:      dvi:           {Core Device Install} 17:47:28.941
+341:      dvi:                {Configure Device - ACPI\QEMU0002\3&11583659&0} 17:47:28.941
+342:      dvi:                     Device Status: 0x41802400 [0x1c - 0xc0000490]
+343:      dvi:                     Config Flags: 0x00000060
+344:      dvi:                     Parent Device: ACPI\PNP0A08\0
+345:      sto:                     {Configure Driver Package: C:\WINDOWS\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.inf} 17:47:28.947
+346:      sto:                          Source Filter  = ACPI\QEMU0002
+347:      inf:                          Config Options = IsolationCompat
+348:      inf:                          Class GUID     = {4d36e97d-e325-11ce-bfc1-08002be10318}
+349:      inf:                          Class Options  = Configurable BootCritical
+350:      inf:                          {Configure Driver: QEMU FwCfg Device}
+351:      inf:                               Section Name = FwCfg_Device.NT
+352:      inf:                               {Add Service: FwCfg}
+353:      inf:                                    Flags         = 0x2
+354:      inf:                                    Start Type    = 3
+355:      inf:                                    Service Type  = 1
+356:      inf:                                    Error Control = 1
+357:      inf:                                    Image Path    = \SystemRoot\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.sys
+358:      inf:                                    Display Name  = QEMU FwCfg Service
+359:      inf:                                    Created new service 'FwCfg'.
+360:      inf:                               {Add Service: exit(0x00000000)}
+361:      inf:                               Hardware Id  = ACPI\QEMU0002
+362:      inf:                               {Configure Driver Configuration: FwCfg_Device.NT}
+363:      inf:                                    Service Name  = FwCfg
+364:      inf:                                    Config Flags  = 0x00000000
+365:      inf:                               {Configure Driver Configuration: exit(0x00000000)}
+366:      inf:                          {Configure Driver: exit(0x00000000)}
+367:      flq:                          {FILE_QUEUE_COMMIT} 17:47:28.970
+368:      flq:                          {FILE_QUEUE_COMMIT - exit(0x00000000)} 17:47:28.970
+369:      sto:                          Driver configuration complete.
+370:      sto:                     {Configure Driver Package: exit(0x00000000)} 17:47:28.970
+371:      dvi:                     Install Device: Configuring device. 17:47:28.974
+372:      dvi:                          Configuration: oem3.inf:ACPI\QEMU0002,*
+373:      dvi:                     Install Device: Configuring device completed. 17:47:28.976
+374:      dvi:                     Device Status: 0x41802000
+375:      dvi:                     Install Device: Starting device 'ACPI\QEMU0002\3&11583659&0'. 17:47:28.979
+376:      dvi:                     Install Device: Starting device completed. 17:47:29.021
+377:      dvi:                {Configure Device - exit(0x00000000)} 17:47:29.029
+378:      dvi:           {Core Device Install - exit(0x00000000)} 17:47:29.035
+379:      ump:      {Plug and Play Service: Device Install exit(00000000)}
+380:      dvs:      {Install Related Drivers - ACPI\QEMU0002\3&11583659&0} 17:47:29.040
+381:      dvs:      {Install Related Drivers: exit(0x00000000)} 17:47:29.043
+382:      dvs: {Driver Setup Update Device - exit(0x00000000)} 17:47:29.043
+383: <<<  Section end 2026/12/23 17:47:29.045
+384: <<<  [Exit status: SUCCESS]

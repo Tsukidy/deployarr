@@ -1,0 +1,9 @@
+1798047687.422 2026-12-23T17:41:27Z CONNECTED /home/user/deployarr-lab/runs/807/a/qmp-events.sock
+1798047687.422 2026-12-23T17:41:27Z {"QMP": {"version": {"qemu": {"micro": 1, "minor": 2, "major": 10}, "package": "Debian 1:10.2.1+ds-1ubuntu3.3"}, "capabilities": ["oob"]}}
+1798047687.422 2026-12-23T17:41:27Z {"return": {}}
+1798047687.938 2026-12-23T17:41:27Z {"timestamp": {"seconds": 1798047687, "microseconds": 938283}, "event": "RTC_CHANGE", "data": {"offset": 0, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1798047940.512 2026-12-23T17:45:40Z {"timestamp": {"seconds": 1798047940, "microseconds": 511504}, "event": "NIC_RX_FILTER_CHANGED", "data": {"path": "/machine/peripheral-anon/device[2]/virtio-backend"}}
+1798048182.523 2026-12-23T17:49:42Z {"timestamp": {"seconds": 1798048182, "microseconds": 523229}, "event": "RESET", "data": {"guest": true, "reason": "guest-reset"}}
+1798048183.049 2026-12-23T17:49:43Z {"timestamp": {"seconds": 1798048183, "microseconds": 49029}, "event": "RTC_CHANGE", "data": {"offset": -1, "qom-path": "/machine/unattached/device[4]/rtc"}}
+1798048620.159 2026-12-23T17:57:00Z {"timestamp": {"seconds": 1798048620, "microseconds": 159311}, "event": "SHUTDOWN", "data": {"guest": true, "reason": "guest-shutdown"}}
+1798048620.161 2026-12-23T17:57:00Z EOF

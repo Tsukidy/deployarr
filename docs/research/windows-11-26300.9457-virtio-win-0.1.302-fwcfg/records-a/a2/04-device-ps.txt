@@ -1,0 +1,75 @@
+time (UTC) 2026-12-23T17:55:14Z
+devices: 1
+
+
+Status                 : OK
+Present                : True
+Class                  : System
+FriendlyName           : QEMU FwCfg Device
+InstanceId             : ACPI\QEMU0002\3&11583659&0
+Problem                : CM_PROB_NONE
+ConfigManagerErrorCode : CM_PROB_NONE
+Service                : FwCfg
+
+
+
+
+
+KeyName                               Type                                               Data
+-------                               ----                                               ----
+DEVPKEY_Device_ProblemCode          UInt32                                                  0
+DEVPKEY_Device_ProblemStatus         Empty                                                   
+DEVPKEY_Device_DevNodeStatus        UInt32                                         1098915850
+DEVPKEY_Device_DriverInfPath        String                                           oem3.inf
+DEVPKEY_Device_DriverInfSection     String                                    FwCfg_Device.NT
+DEVPKEY_Device_MatchingDeviceId     String                                      ACPI\QEMU0002
+DEVPKEY_Device_DriverVersion        String                                  100.103.104.30200
+DEVPKEY_Device_DriverDate         FileTime                              7/22/2026 12:00:00 AM
+DEVPKEY_Device_DriverProvider       String                                      Red Hat, Inc.
+DEVPKEY_Device_DriverDesc           String                                  QEMU FwCfg Device
+DEVPKEY_Device_DriverRank           UInt32                                           16711681
+DEVPKEY_Device_Service              String                                              FwCfg
+DEVPKEY_Device_HardwareIds      StringList {ACPI\VEN_QEMU&DEV_0002, ACPI\QEMU0002, *QEMU0002}
+DEVPKEY_Device_CompatibleIds         Empty                                                   
+
+
+
+FwCfg service
+
+
+Name      : FwCfg
+State     : Running
+Status    : OK
+StartMode : Manual
+PathName  : C:\WINDOWS\system32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.sys
+ExitCode  : 0
+
+
+
+
+image C:\WINDOWS\system32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.sys
+
+
+Status        : Valid
+StatusMessage : Signature verified.
+Path          : C:\WINDOWS\system32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.sys
+Signer        : CN=Microsoft Windows Hardware Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US
+
+
+
+
+Driver store packages with the original name fwcfg.inf or qemufwcfg.inf
+
+
+Driver           : oem3.inf
+OriginalFileName : C:\Windows\System32\DriverStore\FileRepository\fwcfg.inf_amd64_eae304e484876166\fwcfg.inf
+ClassName        : System
+ProviderName     : Red Hat, Inc.
+Date             : 7/22/2026 12:00:00 AM
+Version          : 100.103.104.30200
+BootCritical     : True
+
+
+
+
+time (UTC) 2026-12-23T17:55:25Z
