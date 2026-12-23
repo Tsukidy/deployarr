@@ -30,6 +30,7 @@ pub mod content;
 pub mod db;
 pub mod deployments;
 pub mod http;
+pub mod monitor;
 pub mod pki;
 pub mod pre_staged;
 pub mod reports;
@@ -54,6 +55,7 @@ pub struct Server {
     handle: Handle<SocketAddr>,
     listeners: JoinSet<io::Result<()>>,
     pool: SqlitePool,
+    live: monitor::Live,
 }
 
 /// Creates or reuses the CA and the server certificate, opens and migrates
@@ -92,7 +94,9 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         // and the built-in readiness defaults. The tickets that store them
         // fill them in here.
         check_inputs: Arc::new(CheckInputs::default()),
+        live: monitor::Live::default(),
     };
+    let live = state.live.clone();
     let tls = http::tls_config(&pki)?;
     let handle = Handle::new();
     let mut listeners = JoinSet::new();
@@ -113,6 +117,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         handle,
         listeners,
         pool,
+        live,
     })
 }
 
@@ -191,9 +196,10 @@ impl Server {
         result
     }
 
-    /// Stops every listener, gives open connections up to [`STOP_GRACE`] to
-    /// finish, and closes the database.
+    /// Ends the admin API's event streams, stops every listener, gives open
+    /// connections up to [`STOP_GRACE`] to finish, and closes the database.
     pub async fn shutdown(mut self) {
+        self.live.stop();
         self.handle.graceful_shutdown(Some(STOP_GRACE));
         while self.listeners.join_next().await.is_some() {}
         self.pool.close().await;

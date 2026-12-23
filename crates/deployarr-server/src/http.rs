@@ -5,7 +5,13 @@
 //! `::1`, unless the config's `admin_allow_remote` is on. The agent API lives
 //! under [`AGENT_API`] and answers every address. Its routes under a
 //! deployment need the deployment's credential.
+//!
+//! Two admin routes stream server-sent events: changes to the deployment
+//! list, and the new events of one deployment. Each agent API write that
+//! they show wakes them through [`monitor::Live`].
 
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,6 +21,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum_server::tls_rustls::RustlsConfig;
@@ -24,17 +31,20 @@ use deployarr_core::agent_api::{
 };
 use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
+use futures_util::stream::{self, Stream, StreamExt};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use rustls::ServerConfig;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
+use tokio::sync::watch;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Outcome};
+use crate::monitor::{self, StoredEvent, Summary};
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, MacAddress, Refusal};
 use crate::reports::{self, Ended};
@@ -65,6 +75,9 @@ pub struct AppState {
     /// and the readiness defaults. The save route, the planning of a
     /// deployment, and `GET /check-inputs` all read them here.
     pub check_inputs: Arc<CheckInputs>,
+    /// Wakes the admin API's streams after a write, and ends them at a
+    /// stop.
+    pub live: monitor::Live,
 }
 
 /// The routes that the server answers. Serve them with
@@ -81,6 +94,13 @@ pub fn router(state: AppState) -> Router {
         .route("/content/{*name}", put(upload_content))
         .route("/pre-staged-records", get(list_records).post(create_record))
         .route("/pre-staged-records/{mac}", delete(delete_record))
+        .route("/deployments", get(list_deployments))
+        .route("/deployments/stream", get(stream_deployments))
+        .route("/deployments/{id}/events", get(get_deployment_events))
+        .route(
+            "/deployments/{id}/events/stream",
+            get(stream_deployment_events),
+        )
         // A path under the admin API that names no route gets 404, not the
         // web UI's page.
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -347,6 +367,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         ),
         Err(error) => return internal(&error),
     };
+    state.live.mark_changed();
     json(status, &answer)
 }
 
@@ -493,7 +514,10 @@ async fn post_events(
         );
     }
     match reports::record_events(&state.pool, id, &batch.events, OffsetDateTime::now_utc()).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            state.live.mark_changed();
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => internal(&error),
     }
 }
@@ -511,7 +535,10 @@ async fn post_heartbeat(
         Err(response) => return response,
     };
     match reports::heartbeat(&state.pool, id, OffsetDateTime::now_utc()).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            state.live.mark_changed();
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => internal(&error),
     }
 }
@@ -544,7 +571,11 @@ async fn put_result(
         Err((path, message)) => return unreadable(path, message),
     };
     match reports::end(&state.pool, id, &result).await {
-        Ok(Ended::Now | Ended::Already) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ended::Now) => {
+            state.live.mark_changed();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Ended::Already) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ended::Otherwise(stored)) => json(StatusCode::CONFLICT, &stored),
         Err(error) => internal(&error),
     }
@@ -577,6 +608,214 @@ async fn put_log(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => internal(&error),
     }
+}
+
+/// `GET /deployments`: each deployment as a [`Summary`], newest first.
+async fn list_deployments(State(state): State<AppState>) -> Response {
+    match monitor::list(&state.pool).await {
+        Ok(list) => json(StatusCode::OK, &list),
+        Err(error) => internal(&error),
+    }
+}
+
+/// The deployment whose ID is `id`, when the server holds it. Otherwise the
+/// response to send: 404.
+async fn known_deployment(state: &AppState, id: &str) -> Result<uuid::Uuid, Response> {
+    let Ok(id) = uuid::Uuid::try_parse(id) else {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    };
+    match monitor::exists(&state.pool, id).await {
+        Ok(true) => Ok(id),
+        Ok(false) => Err(StatusCode::NOT_FOUND.into_response()),
+        Err(error) => Err(internal(&error)),
+    }
+}
+
+/// `GET /deployments/{id}/events`: the deployment's stored events, each as
+/// a [`StoredEvent`], in the order that the server stored them. 404 when the
+/// server holds no such deployment.
+async fn get_deployment_events(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match known_deployment(&state, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match monitor::events(&state.pool, id, None).await {
+        Ok(events) => json(StatusCode::OK, &events),
+        Err(error) => internal(&error),
+    }
+}
+
+/// Waits for the next change. `false` when the server stops.
+async fn next_change(
+    changes: &mut watch::Receiver<()>,
+    stopping: &mut watch::Receiver<bool>,
+) -> bool {
+    let stop = async {
+        // An error means that the sender is gone, which a stop also means.
+        let _ = stopping.wait_for(|stopping| *stopping).await;
+    };
+    tokio::select! {
+        changed = changes.changed() => changed.is_ok(),
+        () = stop => false,
+    }
+}
+
+/// A server-sent event whose data is the JSON of `value`.
+fn sse_event<T: Serialize>(value: &T) -> Option<sse::Event> {
+    match serde_json::to_string(value) {
+        Ok(data) => Some(sse::Event::default().data(data)),
+        Err(error) => {
+            error!(error = %error, "a stream could not write an event");
+            None
+        }
+    }
+}
+
+/// An event stream that sends the events of each batch in `batches`, and
+/// ends when `batches` ends. It sends a comment every 15 seconds while it
+/// has nothing else to send, so a proxy keeps the connection open.
+fn event_stream<S>(batches: S) -> Response
+where
+    S: Stream<Item = Vec<sse::Event>> + Send + 'static,
+{
+    let events = batches.flat_map(|batch| stream::iter(batch.into_iter().map(Ok::<_, Infallible>)));
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// `GET /deployments/stream`: a server-sent event stream of the deployment
+/// list. It first sends each deployment, newest first. Then after each
+/// change it sends each deployment whose [`Summary`] changed, and each new
+/// one. Each event's data is a [`Summary`], and the events carry no ID: a
+/// client that reconnects gets the whole list again.
+async fn stream_deployments(State(state): State<AppState>) -> Response {
+    struct Cursor {
+        pool: SqlitePool,
+        changes: watch::Receiver<()>,
+        stopping: watch::Receiver<bool>,
+        sent: BTreeMap<String, Summary>,
+        first: bool,
+    }
+    let cursor = Cursor {
+        pool: state.pool.clone(),
+        changes: state.live.changes(),
+        stopping: state.live.stopping(),
+        sent: BTreeMap::new(),
+        first: true,
+    };
+    event_stream(stream::unfold(cursor, |mut cursor| async move {
+        loop {
+            if !cursor.first && !next_change(&mut cursor.changes, &mut cursor.stopping).await {
+                return None;
+            }
+            cursor.first = false;
+            cursor.changes.borrow_and_update();
+            let list = match monitor::list(&cursor.pool).await {
+                Ok(list) => list,
+                Err(error) => {
+                    // The stream ends, and the client reconnects.
+                    error!(
+                        error = format!("{error:#}"),
+                        "the deployment list stream failed"
+                    );
+                    return None;
+                }
+            };
+            let mut batch = Vec::new();
+            for summary in list {
+                if cursor.sent.get(&summary.id) == Some(&summary) {
+                    continue;
+                }
+                batch.push(sse_event(&summary)?);
+                cursor.sent.insert(summary.id.clone(), summary);
+            }
+            if !batch.is_empty() {
+                return Some((batch, cursor));
+            }
+        }
+    }))
+}
+
+/// `GET /deployments/{id}/events/stream`: a server-sent event stream of the
+/// deployment's events. It sends each stored event, then each new one, in
+/// the order that the server stored them. Each event's data is a
+/// [`StoredEvent`], and its ID is the event's `seq`.
+///
+/// A client that reconnects with `Last-Event-ID` gets only the events after
+/// that `seq`, so it gets each missed event once. 400 when the header is not
+/// a whole number, and 404 when the server holds no such deployment.
+async fn stream_deployment_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let id = match known_deployment(&state, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let after = match headers.get("last-event-id") {
+        None => None,
+        Some(value) => match value
+            .to_str()
+            .ok()
+            .and_then(|value| value.trim().parse::<i64>().ok())
+        {
+            Some(after) => Some(after),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "`Last-Event-ID` is not an event's ID",
+                )
+                    .into_response();
+            }
+        },
+    };
+    struct Cursor {
+        pool: SqlitePool,
+        id: uuid::Uuid,
+        changes: watch::Receiver<()>,
+        stopping: watch::Receiver<bool>,
+        after: Option<i64>,
+        first: bool,
+    }
+    let cursor = Cursor {
+        pool: state.pool.clone(),
+        id,
+        changes: state.live.changes(),
+        stopping: state.live.stopping(),
+        after,
+        first: true,
+    };
+    event_stream(stream::unfold(cursor, |mut cursor| async move {
+        loop {
+            if !cursor.first && !next_change(&mut cursor.changes, &mut cursor.stopping).await {
+                return None;
+            }
+            cursor.first = false;
+            cursor.changes.borrow_and_update();
+            let events = match monitor::events(&cursor.pool, cursor.id, cursor.after).await {
+                Ok(events) => events,
+                Err(error) => {
+                    // The stream ends, and the client reconnects with the
+                    // last ID that it got.
+                    error!(
+                        error = format!("{error:#}"),
+                        "a deployment's event stream failed"
+                    );
+                    return None;
+                }
+            };
+            let mut batch = Vec::with_capacity(events.len());
+            for event in &events {
+                batch.push(sse_event::<StoredEvent>(event)?.id(event.seq.to_string()));
+                cursor.after = Some(event.seq);
+            }
+            if !batch.is_empty() {
+                return Some((batch, cursor));
+            }
+        }
+    }))
 }
 
 /// A refusal of a pre-staged record, written as `{"refused": {"path",
@@ -678,6 +917,7 @@ mod tests {
         router: Router,
         pool: SqlitePool,
         store: content::Store,
+        live: monitor::Live,
     }
 
     impl Api {
@@ -694,6 +934,7 @@ mod tests {
             let dir = TestDir::create(label);
             let pool = db::open(dir.path()).await.unwrap();
             let store = content::Store::open(dir.path()).unwrap();
+            let live = monitor::Live::default();
             let router = router(AppState {
                 pool: pool.clone(),
                 admin_allow_remote,
@@ -701,12 +942,14 @@ mod tests {
                 ui_dir: dir.path().join("ui"),
                 content: store.clone(),
                 check_inputs: Arc::new(check_inputs),
+                live: live.clone(),
             });
             Self {
                 _dir: dir,
                 router,
                 pool,
                 store,
+                live,
             }
         }
 
@@ -1153,6 +1396,7 @@ mod tests {
                 content: content::Store::open(dir.path()).unwrap(),
                 ui_dir,
                 check_inputs: Arc::new(CheckInputs::default()),
+                live: monitor::Live::default(),
             });
             Self { _dir: dir, router }
         }
@@ -2675,5 +2919,362 @@ mod tests {
         }
         assert_eq!(api.events_of(&registered).await, []);
         assert_eq!(api.reported(&registered).await.0, "running");
+    }
+
+    const STEP: &str = "00000000-0000-4000-8000-000000000002";
+
+    /// A batch with events under these numbers: the step's start, a log
+    /// line, or the step's end.
+    fn step_batch(events: &[(u64, &str)]) -> String {
+        let events: Vec<Value> = events
+            .iter()
+            .map(|(number, what)| {
+                let event = match *what {
+                    "start" => json!({ "step_start": {
+                        "node": STEP, "kind": "run_powershell", "templates": [],
+                    } }),
+                    "end" => json!({ "step_end": { "node": STEP, "end": "succeeded" } }),
+                    text => json!({ "log": { "node": STEP, "severity": "info", "text": text } }),
+                };
+                json!({ "number": number, "event": event })
+            })
+            .collect();
+        json!({ "events": events }).to_string()
+    }
+
+    /// An open server-sent event stream on the admin API.
+    struct Events {
+        body: Body,
+        buffer: String,
+    }
+
+    /// How long a test waits for an event that it expects.
+    const EXPECT: std::time::Duration = std::time::Duration::from_secs(10);
+    /// How long a test waits to see that no event comes.
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(300);
+
+    impl Events {
+        /// The next event as `(id, data)`. `None` when the stream ends or
+        /// `wait` passes first. Comments are skipped.
+        async fn within(&mut self, wait: std::time::Duration) -> Option<(Option<String>, Value)> {
+            loop {
+                if let Some(end) = self.buffer.find("\n\n") {
+                    let block: String = self.buffer.drain(..end + 2).collect();
+                    let mut id = None;
+                    let mut data = None;
+                    for line in block.lines() {
+                        if let Some(value) = line.strip_prefix("id: ") {
+                            id = Some(value.to_owned());
+                        } else if let Some(value) = line.strip_prefix("data: ") {
+                            data = Some(serde_json::from_str(value).unwrap());
+                        }
+                    }
+                    match data {
+                        Some(data) => return Some((id, data)),
+                        None => continue,
+                    }
+                }
+                let frame = tokio::time::timeout(wait, self.body.frame()).await.ok()??;
+                let bytes = frame.unwrap().into_data().unwrap();
+                self.buffer.push_str(std::str::from_utf8(&bytes).unwrap());
+            }
+        }
+
+        async fn next(&mut self) -> (Option<String>, Value) {
+            self.within(EXPECT).await.expect("an event")
+        }
+
+        /// The data of the next `count` events.
+        async fn take(&mut self, count: usize) -> Vec<Value> {
+            let mut taken = Vec::new();
+            for _ in 0..count {
+                taken.push(self.next().await.1);
+            }
+            taken
+        }
+
+        async fn assert_quiet(&mut self) {
+            if let Some(event) = self.within(QUIET).await {
+                panic!("an event came: {event:?}");
+            }
+        }
+    }
+
+    impl Api {
+        /// Opens the stream at `path` under the admin API from a loopback
+        /// address.
+        async fn stream(&self, path: &str, last_event_id: Option<&str>) -> Events {
+            let (status, events) = self.try_stream(path, last_event_id, LOOPBACK_V4).await;
+            assert_eq!(status, StatusCode::OK);
+            events
+        }
+
+        async fn try_stream(
+            &self,
+            path: &str,
+            last_event_id: Option<&str>,
+            from: &str,
+        ) -> (StatusCode, Events) {
+            let mut request = Request::builder()
+                .uri(format!("{ADMIN_API}{path}"))
+                .header(header::ACCEPT, "text/event-stream");
+            if let Some(id) = last_event_id {
+                request = request.header("last-event-id", id);
+            }
+            let mut request = request.body(Body::empty()).unwrap();
+            let client: SocketAddr = from.parse().unwrap();
+            request.extensions_mut().insert(ConnectInfo(client));
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            if status == StatusCode::OK {
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    "text/event-stream"
+                );
+            }
+            let events = Events {
+                body: response.into_body(),
+                buffer: String::new(),
+            };
+            (status, events)
+        }
+
+        async fn heartbeat(&self, registered: &Value) {
+            let (status, _) = self
+                .report(
+                    Method::POST,
+                    &registered["deployment_id"],
+                    "heartbeat",
+                    b"",
+                    None,
+                    Some(&bearer_of(registered)),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_deployment_list_shows_each_deployment_and_its_current_step() {
+        let api = Api::with_record("http-admin-deployments", "[]", json!([])).await;
+        let (status, body) = api.get("/deployments").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
+        let first = api.registered(&[PC_MAC]).await;
+        api.send_result(&first, &json!({ "failed": { "reason": "disk" } }))
+            .await;
+        let second = api.registered(&[PC_MAC]).await;
+        assert_eq!(
+            api.send_events(&second, &step_batch(&[(0, "start"), (1, "running")]))
+                .await,
+            StatusCode::NO_CONTENT
+        );
+        api.heartbeat(&second).await;
+
+        let (status, body) = api.get("/deployments").await;
+
+        assert_eq!(status, StatusCode::OK);
+        let list: Value = serde_json::from_str(&body).unwrap();
+        let heartbeat = list[0]["last_heartbeat_at"].as_i64().unwrap();
+        let created = list[0]["created_at"].as_i64().unwrap();
+        assert_eq!(
+            list,
+            json!([
+                {
+                    "id": second["deployment_id"],
+                    "mac": PC_MAC,
+                    "state": "running",
+                    "error": null,
+                    "task_sequence": "W11",
+                    "version": 1,
+                    "current_step": { "node": STEP, "kind": "run_powershell" },
+                    "last_heartbeat_at": heartbeat,
+                    "created_at": created,
+                },
+                {
+                    "id": first["deployment_id"],
+                    "mac": PC_MAC,
+                    "state": "failed",
+                    "error": "disk",
+                    "task_sequence": "W11",
+                    "version": 1,
+                    "current_step": null,
+                    "last_heartbeat_at": null,
+                    "created_at": list[1]["created_at"],
+                },
+            ])
+        );
+        // The step ends, so no step runs until the next one starts.
+        api.send_events(&second, &step_batch(&[(2, "end")])).await;
+        let (_, body) = api.get("/deployments").await;
+        let list: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(list[0]["current_step"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_list_stream_sends_each_change_while_the_agent_reports() {
+        let api = Api::with_record("http-admin-list-stream", "[]", json!([])).await;
+        let first = api.registered(&[PC_MAC]).await;
+        let mut list = api.stream("/deployments/stream", None).await;
+        let (id, sent) = list.next().await;
+        assert_eq!(id, None);
+        assert_eq!(sent["id"], first["deployment_id"]);
+        assert_eq!(sent["state"], "running");
+        list.assert_quiet().await;
+
+        api.send_events(&first, &step_batch(&[(0, "start")])).await;
+        let sent = list.next().await.1;
+        assert_eq!(sent["id"], first["deployment_id"]);
+        assert_eq!(sent["current_step"]["node"], STEP);
+        // A log line changes nothing in the list.
+        api.send_events(&first, &step_batch(&[(1, "running")]))
+            .await;
+        list.assert_quiet().await;
+        api.heartbeat(&first).await;
+        assert!(list.next().await.1["last_heartbeat_at"].is_i64());
+        api.send_result(&first, &json!("succeeded")).await;
+        let sent = list.next().await.1;
+        assert_eq!(sent["state"], "succeeded");
+        // A result sent again changes nothing.
+        api.send_result(&first, &json!("succeeded")).await;
+        list.assert_quiet().await;
+
+        let second = api.registered(&[PC_MAC]).await;
+        let sent = list.next().await.1;
+        assert_eq!(sent["id"], second["deployment_id"]);
+        assert_eq!(sent["state"], "running");
+        list.assert_quiet().await;
+    }
+
+    #[tokio::test]
+    async fn a_deployments_events_are_returned_and_streamed_once_each() {
+        let api = Api::with_record("http-admin-events", "[]", json!([])).await;
+        let other = api.registered(&[PC_MAC]).await;
+        let record = json!({ "mac": OTHER_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let mine = api.registered(&[OTHER_MAC]).await;
+        let id = mine["deployment_id"].as_str().unwrap();
+        let events = format!("/deployments/{id}/events");
+        api.send_events(&mine, &step_batch(&[(0, "start"), (1, "one")]))
+            .await;
+        let mut stream = api.stream(&format!("{events}/stream"), None).await;
+        let stored = stream.take(2).await;
+        assert_eq!(
+            stored
+                .iter()
+                .map(|event| &event["number"])
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert_eq!(stored[1]["event"]["log"]["text"], "one");
+
+        // A batch sent twice, and another deployment's events, add nothing.
+        api.send_events(&mine, &step_batch(&[(1, "one"), (2, "two")]))
+            .await;
+        api.send_events(&mine, &step_batch(&[(1, "one"), (2, "two")]))
+            .await;
+        api.send_events(&other, &step_batch(&[(0, "start")])).await;
+        let (seq, sent) = stream.next().await;
+        assert_eq!(sent["number"], 2);
+        assert_eq!(seq.unwrap(), sent["seq"].to_string());
+        stream.assert_quiet().await;
+
+        let (status, body) = api.get(&events).await;
+        assert_eq!(status, StatusCode::OK);
+        let listed: Value = serde_json::from_str(&body).unwrap();
+        let mut expected = stored;
+        expected.push(sent);
+        assert_eq!(listed, Value::Array(expected));
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_reconnects_with_last_event_id_gets_each_missed_event_once() {
+        let api = Api::with_record("http-admin-events-resume", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = registered["deployment_id"].as_str().unwrap();
+        let path = format!("/deployments/{id}/events/stream");
+        api.send_events(&registered, &step_batch(&[(0, "start"), (1, "one")]))
+            .await;
+        let mut stream = api.stream(&path, None).await;
+        stream.take(1).await;
+        let (last, _) = stream.next().await;
+        drop(stream);
+
+        // The client is gone while the agent sends more, and sends one again.
+        api.send_events(&registered, &step_batch(&[(2, "two")]))
+            .await;
+        api.send_events(&registered, &step_batch(&[(1, "one"), (3, "three")]))
+            .await;
+        let mut stream = api.stream(&path, last.as_deref()).await;
+
+        let missed = stream.take(2).await;
+        assert_eq!(
+            missed
+                .iter()
+                .map(|event| &event["number"])
+                .collect::<Vec<_>>(),
+            [2, 3]
+        );
+        stream.assert_quiet().await;
+        api.send_events(&registered, &step_batch(&[(4, "end")]))
+            .await;
+        assert_eq!(stream.next().await.1["number"], 4);
+    }
+
+    #[tokio::test]
+    async fn the_deployment_routes_refuse_an_unknown_deployment_or_event_id() {
+        let api = Api::with_record("http-admin-events-refused", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = registered["deployment_id"].as_str().unwrap();
+        let unknown = "00000000-0000-4000-8000-0000000000ff";
+        for path in [
+            format!("/deployments/{unknown}/events"),
+            "/deployments/not-an-id/events".to_owned(),
+        ] {
+            assert_eq!(api.get(&path).await.0, StatusCode::NOT_FOUND, "{path}");
+            let (status, _) = api
+                .try_stream(&format!("{path}/stream"), None, LOOPBACK_V4)
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let path = format!("/deployments/{id}/events/stream");
+        let (status, _) = api.try_stream(&path, Some("seven"), LOOPBACK_V4).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_deployment_routes_refuse_a_remote_client_by_default() {
+        let api = Api::with_record("http-admin-deployments-remote", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = registered["deployment_id"].as_str().unwrap();
+        for path in [
+            "/deployments".to_owned(),
+            "/deployments/stream".to_owned(),
+            format!("/deployments/{id}/events"),
+            format!("/deployments/{id}/events/stream"),
+        ] {
+            let (status, _) = api.try_stream(&path, None, REMOTE_V4).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_each_stream() {
+        let api = Api::with_record("http-admin-stream-stop", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = registered["deployment_id"].as_str().unwrap();
+        let mut list = api.stream("/deployments/stream", None).await;
+        list.next().await;
+        let mut events = api
+            .stream(&format!("/deployments/{id}/events/stream"), None)
+            .await;
+
+        api.live.stop();
+
+        for stream in [&mut list, &mut events] {
+            let end = tokio::time::timeout(EXPECT, stream.body.frame())
+                .await
+                .unwrap();
+            assert!(end.is_none(), "{end:?}");
+        }
     }
 }

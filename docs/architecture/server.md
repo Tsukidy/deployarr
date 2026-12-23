@@ -55,6 +55,10 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
+| `GET /api/v1/admin/deployments` | Each deployment as `{"id", "mac", "state", "error", "task_sequence", "version", "current_step", "last_heartbeat_at", "created_at"}`, newest first. See [Deployments](#deployments). |
+| `GET /api/v1/admin/deployments/stream` | A server-sent event stream of the deployment list. Each event's data is one deployment, written as the list writes it. See [Deployments](#deployments). |
+| `GET /api/v1/admin/deployments/{id}/events` | The deployment's stored events, each as `{"seq", "number", "received_at", "event"}`, in the order that the server stored them. 404 when the server holds no such deployment. |
+| `GET /api/v1/admin/deployments/{id}/events/stream` | A server-sent event stream of the deployment's events, written as the events route writes them, with `seq` as each event's ID. 400 when `Last-Event-ID` is not a whole number, and 404 when the server holds no such deployment. |
 
 `deployarr_core::save` holds the types of the save answer and its findings, so the web UI reads the answer the server writes. Each finding is `{"node", "path", "severity", "message"}`, with the path written like a parse error's, such as `root.children[1]`.
 
@@ -88,6 +92,19 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
 - A record's variables reach the deployment with `{"lookup": "pre_staged"}` as their source, as [Variables](task-sequence-engine.md#variables) describes. Each one is plain, not secret (design decision), so a record holds no secret.
 - A refusal names the field, such as `mac`, `task_sequence`, or `variables[1].name`, and the server stores nothing.
 - A record is not edited in place. An admin deletes it and creates it again.
+
+### Deployments
+
+The admin API shows each deployment and the events that its agent sent ([#769](https://github.com/Tsukidy/deployarr/issues/769)). Live progress reaches the web UI on two server-sent event streams.
+
+- A deployment in the list gives its `state`, which is `running`, `succeeded`, or `failed`, the `error` of a failed one, the `task_sequence` and the pinned `version`, the `current_step`, and `last_heartbeat_at`. `mac` is the MAC address of the record that matched. Times are whole seconds since the Unix epoch, as the database stores them.
+- `current_step` is `{"node", "kind"}` from the step start event of the step that runs, such as `{"node": "...", "kind": "run_powershell"}`. It is the step of the agent's latest step event, by the agent's number, when that event is a step start (design decision). It is `null` before the first step starts, and after a step ends until the next one starts, so a deployment that ended shows none.
+- An event is `{"seq", "number", "received_at", "event"}`. `number` is the agent's number, and `event` is the event as [Reports](#reports) describes it. `seq` is the event's place in the server's store. It grows with each event that the server stores, for every deployment, and never goes back, because `seq` is the table's `INTEGER PRIMARY KEY` and the server deletes no event. SQLite runs one write transaction at a time, so an event that a read has not seen always gets a larger `seq` than one it has seen.
+- The list stream first sends each deployment, newest first. After each change it sends each new deployment and each one whose list entry changed. Its events carry no ID, so a client that reconnects gets the whole list again.
+- The event stream of one deployment first sends each stored event, then each new one, by `seq`. A client that reconnects with `Last-Event-ID` gets only the events after that `seq`, so it gets each missed event once and none twice. A browser's `EventSource` sends that header when it reconnects. The stream stays open after the deployment ends, because the agent can still send events.
+- The agent API wakes the streams after each write that they show: a registration, an event batch, a heartbeat, and a result that ends a deployment. Each stream then reads the database again, so it sends nothing that the database does not hold.
+- A stream sends a comment every 15 seconds while it has nothing else to send, so a proxy keeps the connection open. A stop ends every stream before the listeners close, so an open stream does not hold a stop for its 10 seconds.
+- The routes follow the admin loopback rule above.
 
 ## Agent API
 

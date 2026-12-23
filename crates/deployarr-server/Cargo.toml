@@ -16,6 +16,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls"] }
 clap = { version = "4", features = ["derive"] }
 deployarr-core = { path = "../deployarr-core" }
+# Builds the admin API's server-sent event streams. `axum` already builds
+# it.
+futures-util = { version = "0.3", default-features = false }
 # Reads an upload's body in chunks, so the content store writes it to disk
 # as it arrives.
 http-body-util = "0.1"
