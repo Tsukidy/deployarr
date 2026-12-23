@@ -1,6 +1,6 @@
 """Print the XML values of the Windows images in Supported Windows releases.
 
-Usage: python3 -I image_xml.py <workdir>
+Usage: python3 -I image_xml.py <workdir> [--iso <link>]
 
 For each source in SOURCES, the script finds each WIM or ESD and requests only
 the 256 KiB blocks that hold its 208-byte header and its XML data, through HTTP
@@ -8,6 +8,9 @@ range requests. It finds a WIM inside an ISO with pycdlib, which reads the
 blocks that hold the ISO's UDF structures. It downloads the two Media Creation
 Tool catalog CABs into <workdir> and unpacks them there with 7z. It writes
 nothing else.
+
+With --iso, it reads only the ISO at <link>, such as a download link that a
+person copied from Microsoft's Windows 10 download page, and skips CATALOGS and ISOS.
 
 It prints the URL each link resolved to, the file size, the hashes the catalog
 gives, and the ETag and Last-Modified headers. It checks no hash of a whole file.
@@ -343,14 +346,22 @@ def measure_iso(label: str, link: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        die("usage: image_xml.py <workdir>")
-    work = sys.argv[1]
+    args = sys.argv[1:]
+    if len(args) == 3 and args[1] == "--iso":
+        iso_link = args[2]
+    elif len(args) == 1:
+        iso_link = None
+    else:
+        die("usage: image_xml.py <workdir> [--iso <link>]")
+    work = args[0]
     os.makedirs(work, exist_ok=True)
     print(f"date: {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d}")
     print(f"python: {platform.python_version()}")
     print(f"pycdlib: {importlib.metadata.version('pycdlib')}")
     print()
+    if iso_link is not None:
+        measure_iso("ISO from --iso", iso_link)
+        return
     for label, link in CATALOGS:
         for fields in catalog_files(work, label, link):
             measure_esd(label, fields)
