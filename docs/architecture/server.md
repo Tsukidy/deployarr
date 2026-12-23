@@ -103,7 +103,7 @@ The admin API shows each deployment and the events that its agent sent ([#769](h
 - The list stream first sends each deployment, newest first. After each change it sends each new deployment and each one whose list entry changed. Its events carry no ID, so a client that reconnects gets the whole list again.
 - The event stream of one deployment first sends each stored event, then each new one, by `seq`. A client that reconnects with `Last-Event-ID` gets only the events after that `seq`, so it gets each missed event once and none twice. A browser's `EventSource` sends that header when it reconnects. The stream stays open after the deployment ends, because the agent can still send events.
 - The agent API wakes the streams after each write that they show: a registration, an event batch, a heartbeat, and a result that ends a deployment. Each stream then reads the database again, so it sends nothing that the database does not hold.
-- A stream sends a comment every 15 seconds while it has nothing else to send, so a proxy keeps the connection open. A stop ends every stream before the listeners close, so an open stream does not hold a stop for its 10 seconds.
+- A stream sends a comment every 15 seconds while it has nothing else to send, so a proxy keeps the connection open. A stop ends every stream first and then closes the listeners, so an open stream does not hold a stop for its 10 seconds.
 - The routes follow the admin loopback rule above.
 
 ## Agent API
