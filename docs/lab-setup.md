@@ -247,13 +247,15 @@ The [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) also deploys
 
 	A later download can have a different file name and hash. Then the table does not apply. Report the new file's name and SHA-256 with the result.
 
-| Item | Value |
-| --- | --- |
-| File | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso`, 6,014,152,704 bytes |
-| SHA-256 | `d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d` |
-| `sources\install.wim` | Build 26100, service build 1742, 4 editions. Index 2 is Windows Server 2025 Standard Evaluation with Desktop Experience, with the installation type `Server` and the edition ID `ServerStandardEval`. |
+| Item | Windows 10 22H2 ISO | Windows Server 2025 ISO |
+| --- | --- | --- |
+| File | `Win10_22H2_English_x64v1.iso`, 6,140,975,104 bytes | `26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso`, 6,014,152,704 bytes |
+| SHA-256 | `a6f470ca6d331eb353b815c043e327a347f594f37ff525f17764738fe812852e` | `d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d` |
+| `sources\install.wim` | Build 19041, service build 2965, 11 editions. Index 1 is Windows 10 Home, with the installation type `Client` and the edition ID `Core`. Index 6 is Windows 10 Pro, with the installation type `Client` and the edition ID `Professional`. | Build 26100, service build 1742, 4 editions. Index 2 is Windows Server 2025 Standard Evaluation with Desktop Experience, with the installation type `Server` and the edition ID `ServerStandardEval`. |
 
-The SHA-256 comes from a download of the file that `https://go.microsoft.com/fwlink/?linkid=2293312` resolved to on 2026-12-09. The `install.wim` values come from the script in [Windows images](../tools/re/README.md#windows-images), run the same day.
+The Windows 10 SHA-256 comes from a download of the file at the link that a person copied from the Windows 10 download page on 2026-12-23, as step 1 says. It matched the English 64-bit line under Verify your download, which the same person copied that day. The link is signed and expires, so this page does not record it. The Windows 10 `install.wim` values come from the script in [Windows images](../tools/re/README.md#windows-images), run with `--iso` on that link the same day. The XML gives build 19041 for Windows 10 22H2, as [Supported Windows releases](architecture/supported-windows-releases.md#supported-windows-releases) explains.
+
+The Windows Server SHA-256 comes from a download of the file that `https://go.microsoft.com/fwlink/?linkid=2293312` resolved to on 2026-12-09. The `install.wim` values come from the script in [Windows images](../tools/re/README.md#windows-images), run the same day.
 
 ### The virtio drivers
 
