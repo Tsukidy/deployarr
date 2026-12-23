@@ -1,0 +1,69 @@
+UTC 2026-12-23T17:41:22Z
+/home/user/deployarr-lab/runs/807/lab-a/uefi:
+total 736
+drwxrwxr-x 3 user user   4096 2026-12-23 17:41:22.719775165 +0000 .
+drwxrwxr-x 3 user user   4096 2026-12-23 17:41:22.721806334 +0000 ..
+-rw-r--r-- 1 user user 197632 2026-12-23 17:41:22.714775165 +0000 disk.qcow2
+drwxrwxr-x 2 user user   4096 2026-12-23 17:36:29.735822517 +0000 tpm
+-rw-r--r-- 1 user user 540672 2026-12-23 17:36:29.825822503 +0000 vars.fd
+
+/home/user/deployarr-lab/runs/807/lab-a/uefi/tpm:
+total 16
+drwxrwxr-x 2 user user 4096 2026-12-23 17:36:29.735822517 +0000 .
+drwxrwxr-x 3 user user 4096 2026-12-23 17:41:22.719775165 +0000 ..
+-rw-rw---- 1 user user    0 2026-12-23 17:22:12.210962535 +0000 .lock
+-rw------- 1 user user    0 2026-12-22 20:25:22.860076743 +0000 swtpm.log
+-rw-r----- 1 user user 5645 2026-12-23 17:36:29.735822517 +0000 tpm2-00.permall
+image: /home/user/deployarr-lab/runs/807/lab-a/uefi/disk.qcow2
+file format: qcow2
+virtual size: 64 GiB (68719476736 bytes)
+disk size: 196 KiB
+cluster_size: 65536
+backing file: /home/user/deployarr-lab-m1/uefi/disk.qcow2
+backing file format: qcow2
+Format specific information:
+    compat: 1.1
+    compression type: zlib
+    lazy refcounts: false
+    refcount bits: 16
+    corrupt: false
+    extended l2: false
+Child node '/file':
+    filename: /home/user/deployarr-lab/runs/807/lab-a/uefi/disk.qcow2
+    protocol type: file
+    file length: 193 KiB (197632 bytes)
+    disk size: 196 KiB
+
+image: /home/user/deployarr-lab-m1/uefi/disk.qcow2
+file format: qcow2
+virtual size: 64 GiB (68719476736 bytes)
+disk size: 20.7 GiB
+cluster_size: 65536
+Snapshot list:
+ID      TAG               VM_SIZE                DATE        VM_CLOCK     ICOUNT
+1       pre-658               0 B 2026-12-22 22:08:07  0000:00:00.000          0
+2       pre-809               0 B 2026-12-23 17:14:08  0000:00:00.000          0
+Format specific information:
+    compat: 1.1
+    compression type: zlib
+    lazy refcounts: false
+    refcount bits: 16
+    corrupt: false
+    extended l2: false
+Child node '/file':
+    filename: /home/user/deployarr-lab-m1/uefi/disk.qcow2
+    protocol type: file
+    file length: 20.7 GiB (22265331712 bytes)
+    disk size: 20.7 GiB
+--- copy
+b064bbf0f554812a9240287dd615bbb997bd9984fc9ae54bfe49a6da3c35d100  vars.fd
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tpm/.lock
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tpm/swtpm.log
+26d408162cd43fea6e69fc951507144ecf8b67c4c32dbc249677b7b806dfea4c  tpm/tpm2-00.permall
+--- kept
+b064bbf0f554812a9240287dd615bbb997bd9984fc9ae54bfe49a6da3c35d100  vars.fd
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tpm/.lock
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tpm/swtpm.log
+26d408162cd43fea6e69fc951507144ecf8b67c4c32dbc249677b7b806dfea4c  tpm/tpm2-00.permall
+Filesystem                         Size  Used Avail Use% Mounted on
+/dev/mapper/ubuntu--vg-ubuntu--lv   97G   53G   40G  58% /

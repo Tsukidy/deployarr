@@ -1,0 +1,13 @@
+time Wed 12/23/2026 17:47:28.39
+command pnputil /add-driver F:\fwcfg\w11\amd64\*.inf /install
+Microsoft PnP Utility
+
+Adding driver package:  fwcfg.inf
+Driver package added successfully.
+Published Name:         oem3.inf
+Driver package installed on device: ACPI\QEMU0002\3&11583659&0
+
+Total driver packages:  1
+Added driver packages:  1
+PNPUTIL_EXIT=0
+time Wed 12/23/2026 17:47:29.06

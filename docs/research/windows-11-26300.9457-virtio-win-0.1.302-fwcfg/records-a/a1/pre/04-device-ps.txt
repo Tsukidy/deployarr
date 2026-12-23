@@ -1,0 +1,41 @@
+time (UTC) 2026-12-23T17:47:16Z
+devices: 1
+
+
+Status                 : Error
+Present                : True
+Class                  : 
+FriendlyName           : 
+InstanceId             : ACPI\QEMU0002\3&11583659&0
+Problem                : CM_PROB_FAILED_INSTALL
+ConfigManagerErrorCode : CM_PROB_FAILED_INSTALL
+Service                : 
+
+
+
+
+
+KeyName                               Type                                               Data
+-------                               ----                                               ----
+DEVPKEY_Device_ProblemCode          UInt32                                                 28
+DEVPKEY_Device_ProblemStatus      NTStatus                                         3221226640
+DEVPKEY_Device_DevNodeStatus        UInt32                                         1098916864
+DEVPKEY_Device_DriverInfPath         Empty                                                   
+DEVPKEY_Device_DriverInfSection      Empty                                                   
+DEVPKEY_Device_MatchingDeviceId      Empty                                                   
+DEVPKEY_Device_DriverVersion         Empty                                                   
+DEVPKEY_Device_DriverDate            Empty                                                   
+DEVPKEY_Device_DriverProvider        Empty                                                   
+DEVPKEY_Device_DriverDesc            Empty                                                   
+DEVPKEY_Device_DriverRank            Empty                                                   
+DEVPKEY_Device_Service               Empty                                                   
+DEVPKEY_Device_HardwareIds      StringList {ACPI\VEN_QEMU&DEV_0002, ACPI\QEMU0002, *QEMU0002}
+DEVPKEY_Device_CompatibleIds         Empty                                                   
+
+
+
+FwCfg service
+no service FwCfg
+Driver store packages with the original name fwcfg.inf or qemufwcfg.inf
+
+time (UTC) 2026-12-23T17:47:28Z

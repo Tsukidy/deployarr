@@ -1,0 +1,64 @@
+2026-12-23T17:46:23Z shot /home/user/deployarr-lab/runs/807/a/steps/01-a1-desktop.png -> {"return": {}}
+2026-12-23T17:46:28Z key meta_l-r -> {"return": {}}
+2026-12-23T17:46:30Z type 'cmd' -> ok
+2026-12-23T17:46:30Z key ctrl-shift-ret -> {"return": {}}
+2026-12-23T17:46:34Z shot /home/user/deployarr-lab/runs/807/a/steps/02-a2-uac.png -> {"return": {}}
+2026-12-23T17:46:38Z key left -> {"return": {}}
+2026-12-23T17:46:38Z key ret -> {"return": {}}
+2026-12-23T17:46:43Z shot /home/user/deployarr-lab/runs/807/a/steps/03-a2-admin-prompt.png -> {"return": {}}
+2026-12-23T17:46:52Z type 'powershell -NoProfile -Command "Get-Volume | Format-Table DriveLetter,FileSystemLabel,FileSystem,DriveType,Size"' -> ok
+2026-12-23T17:46:52Z key ret -> {"return": {}}
+2026-12-23T17:47:02Z shot /home/user/deployarr-lab/runs/807/a/steps/04-a3-volumes.png -> {"return": {}}
+2026-12-23T17:47:08Z type 'cls' -> ok
+2026-12-23T17:47:08Z key ret -> {"return": {}}
+2026-12-23T17:47:10Z type 'E:\\d807\\rec.cmd a1 fwcfg' -> ok
+2026-12-23T17:47:10Z key ret -> {"return": {}}
+2026-12-23T17:47:40Z shot /home/user/deployarr-lab/runs/807/a/steps/05-a4-running-30s.png -> {"return": {}}
+2026-12-23T17:48:44Z shot /home/user/deployarr-lab/runs/807/a/steps/06-a4-done.png -> {"return": {}}
+2026-12-23T17:48:50Z key meta_l-up -> {"return": {}}
+2026-12-23T17:48:53Z type 'cls' -> ok
+2026-12-23T17:48:53Z key ret -> {"return": {}}
+2026-12-23T17:48:56Z type 'type C:\\d807\\a1\\pre\\02-problem.txt & type C:\\d807\\a1\\pre\\01-secureboot.txt' -> ok
+2026-12-23T17:48:56Z key ret -> {"return": {}}
+2026-12-23T17:48:59Z shot /home/user/deployarr-lab/runs/807/a/steps/07-a5-pre-problem.png -> {"return": {}}
+2026-12-23T17:49:02Z type 'cls' -> ok
+2026-12-23T17:49:02Z key ret -> {"return": {}}
+2026-12-23T17:49:06Z type 'type C:\\d807\\a1\\post\\03-device.txt & type C:\\d807\\a1\\post\\06-service.txt' -> ok
+2026-12-23T17:49:06Z key ret -> {"return": {}}
+2026-12-23T17:49:09Z shot /home/user/deployarr-lab/runs/807/a/steps/08-a5-post-device.png -> {"return": {}}
+2026-12-23T17:49:14Z type 'cls' -> ok
+2026-12-23T17:49:14Z key ret -> {"return": {}}
+2026-12-23T17:49:16Z type 'more C:\\d807\\a1\\post\\04-device-ps.txt' -> ok
+2026-12-23T17:49:16Z key ret -> {"return": {}}
+2026-12-23T17:49:19Z shot /home/user/deployarr-lab/runs/807/a/steps/09-a5-post-ps-p1.png -> {"return": {}}
+2026-12-23T17:49:19Z key spc -> {"return": {}}
+2026-12-23T17:49:21Z shot /home/user/deployarr-lab/runs/807/a/steps/10-a5-post-ps-p2.png -> {"return": {}}
+2026-12-23T17:49:21Z key q -> {"return": {}}
+2026-12-23T17:49:30Z type 'cls' -> ok
+2026-12-23T17:49:30Z key ret -> {"return": {}}
+2026-12-23T17:49:31Z type 'shutdown /r /t 0' -> ok
+2026-12-23T17:49:31Z key ret -> {"return": {}}
+2026-12-23T17:54:41Z shot /home/user/deployarr-lab/runs/807/a/steps/11-a7-desktop-after-restart.png -> {"return": {}}
+2026-12-23T17:54:46Z key meta_l-r -> {"return": {}}
+2026-12-23T17:54:48Z type 'cmd' -> ok
+2026-12-23T17:54:48Z key ctrl-shift-ret -> {"return": {}}
+2026-12-23T17:54:52Z shot /home/user/deployarr-lab/runs/807/a/steps/12-a8-uac.png -> {"return": {}}
+2026-12-23T17:54:56Z key left -> {"return": {}}
+2026-12-23T17:54:56Z key ret -> {"return": {}}
+2026-12-23T17:55:00Z key meta_l-up -> {"return": {}}
+2026-12-23T17:55:02Z shot /home/user/deployarr-lab/runs/807/a/steps/13-a8-admin-prompt.png -> {"return": {}}
+2026-12-23T17:55:06Z type 'E:\\d807\\rec.cmd a2' -> ok
+2026-12-23T17:55:06Z key ret -> {"return": {}}
+2026-12-23T17:55:56Z shot /home/user/deployarr-lab/runs/807/a/steps/14-a8-rec-a2.png -> {"return": {}}
+2026-12-23T17:55:59Z type 'cls' -> ok
+2026-12-23T17:55:59Z key ret -> {"return": {}}
+2026-12-23T17:56:02Z type 'type C:\\d807\\a2\\03-device.txt & type C:\\d807\\a2\\06-service.txt' -> ok
+2026-12-23T17:56:02Z key ret -> {"return": {}}
+2026-12-23T17:56:05Z shot /home/user/deployarr-lab/runs/807/a/steps/15-a8-a2-device.png -> {"return": {}}
+2026-12-23T17:56:10Z type 'cls' -> ok
+2026-12-23T17:56:10Z key ret -> {"return": {}}
+2026-12-23T17:56:11Z type 'E:\\d807\\rec.cmd collect' -> ok
+2026-12-23T17:56:11Z key ret -> {"return": {}}
+2026-12-23T17:56:41Z shot /home/user/deployarr-lab/runs/807/a/steps/16-a9-collect-30s.png -> {"return": {}}
+2026-12-23T17:56:49Z type 'shutdown /s /t 0' -> ok
+2026-12-23T17:56:49Z key ret -> {"return": {}}

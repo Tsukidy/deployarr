@@ -1,0 +1,7 @@
+time Wed 12/23/2026 17:55:06.30
+
+Microsoft Windows [Version 10.0.26300.9457]
+desktop-ovqelie\labuser
+DESKTOP-OVQELIE
+UTC
+tools CD E:, virtio-win CD F:, transfer disk D:
