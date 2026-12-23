@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -456,16 +456,19 @@ fn not_json(what: &str) -> Response {
 async fn post_events(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
-    body: String,
+    request: Request,
 ) -> Response {
-    let id = match authorized(&state, &headers, &id).await {
+    let id = match authorized(&state, request.headers(), &id).await {
         Ok(id) => id,
         Err(response) => return response,
     };
-    if !is_json(&headers) {
+    if !is_json(request.headers()) {
         return not_json("an event batch");
     }
+    let body = match String::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
     let batch = match parse_json::<EventBatch>(&body) {
         Ok(batch) => batch,
         Err((path, message)) => return unreadable(path, message),
@@ -514,16 +517,19 @@ async fn post_heartbeat(
 async fn put_result(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
-    body: String,
+    request: Request,
 ) -> Response {
-    let id = match authorized(&state, &headers, &id).await {
+    let id = match authorized(&state, request.headers(), &id).await {
         Ok(id) => id,
         Err(response) => return response,
     };
-    if !is_json(&headers) {
+    if !is_json(request.headers()) {
         return not_json("a result");
     }
+    let body = match String::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
     let result = match parse_json::<DeploymentResult>(&body) {
         Ok(result) => result,
         Err((path, message)) => return unreadable(path, message),
@@ -2061,6 +2067,32 @@ mod tests {
             api.reported(&other).await,
             ("running".to_owned(), None, None, None)
         );
+    }
+
+    #[tokio::test]
+    async fn a_report_route_checks_the_credential_before_it_reads_the_body() {
+        let api = Api::with_record("http-report-body-after-credential", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        // A body larger than any route takes gets 401 without the
+        // credential, so the server did not read it first.
+        let large = vec![b'x'; LOG_LIMIT + 1];
+        for (method, route) in [
+            (Method::POST, "events"),
+            (Method::PUT, "result"),
+            (Method::PUT, "log"),
+        ] {
+            let (status, _) = api
+                .report(
+                    method,
+                    &registered["deployment_id"],
+                    route,
+                    &large,
+                    Some("application/json"),
+                    None,
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+        }
     }
 
     #[tokio::test]
