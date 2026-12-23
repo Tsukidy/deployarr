@@ -1039,7 +1039,7 @@ mkdir -p ~/deployarr-m1-xfer
 7z x -tfat ~/deployarr-m1-xfer/0.fat -o"$HOME/deployarr-m1-xfer/files"
 ```
 
-The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. A `7z` that fails with `Can't open as archive` on the partition means that BitLocker was still on.
+The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. In the run, `7z` failed with `Can't open as archive` on a partition that BitLocker was still encrypting. The run then started the VM again with the transfer disk and ran steps 2 to 4 of [Copy the files and turn BitLocker off](#copy-the-files-and-turn-bitlocker-off) there, and the host read the files after that.
 
 ## Troubleshooting
 
