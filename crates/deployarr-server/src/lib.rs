@@ -32,6 +32,7 @@ pub mod deployments;
 pub mod http;
 pub mod pki;
 pub mod pre_staged;
+pub mod reports;
 pub mod sequences;
 #[cfg(windows)]
 pub mod service;
