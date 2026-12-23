@@ -52,7 +52,7 @@ uuid = { version = "1", default-features = false }
 # the version that `windows-service` already builds.
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_EventLog"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_EventLog"] }
 
 [dev-dependencies]
 # A test checks that the web UI's editor reports the same findings as a
@@ -70,4 +70,4 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 # the service process's id before the process ends, and reads the process's
 # own exit code.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
