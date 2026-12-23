@@ -404,6 +404,16 @@ LAB_NO_TPM=1 tools/lab/vm.sh uefi
 
 The script then starts no `swtpm` and gives QEMU no TPM device, and it prints a line that says so. It leaves the TPM state in `~/deployarr-lab/uefi/tpm` as it is, so the next start without the variable gets the same TPM back. The variable works for `uefi`, `uefi2023`, and `uefi2`, and changes nothing for `bios`, which has no TPM. The BitLocker check of [M7](roadmap.md#m7-applications) uses it to run the sequence on a PC with no TPM.
 
+`vm.sh` gives each VM's network device `bootindex=1` and its disk `bootindex=2`, so the firmware tries the network first. To try the disk first, set `LAB_DISK_FIRST=1`:
+
+```bash
+LAB_DISK_FIRST=1 tools/lab/vm.sh uefi
+```
+
+The script then gives the disk `bootindex=1` and the network device `bootindex=2`, and it prints `LAB_DISK_FIRST=1, so uefi boots from its disk before its network device.` A UEFI VM whose disk holds Windows then starts Windows Boot Manager with no network boot attempt first. In the lab run of #801 on the M1 VM, Windows Boot Manager was the first boot entry in `serial.log`, and Windows logged event 6005 about 16 seconds after the start. Each boot of the [M1 check of #658](research/m1-check-windows-11-26300.9457.md#timeline) took 4 min 21 s to 4 min 25 s, with the network first. Both values stay above 0, so a CD that the extra QEMU arguments give `bootindex=0`, as in [Start Setup](#start-setup), still comes first. In the same run, the Windows CD at `bootindex=0` came first beside `LAB_DISK_FIRST=1`. Its prompt timed out with no key pressed, and Windows Boot Manager then started from the disk with no network boot attempt.
+
+Unset or empty, the variable changes nothing. Any other value stops the script with exit code 2 before it creates or starts anything, and the script prints `LAB_DISK_FIRST must be 1 or empty, not '<value>'.` The variable leaves nothing behind, so the next start without it tries the network first again. In the same run, a start without it tried the four network boot entries before Windows Boot Manager again, and logged event 6005 about 4 min 23 s after the start. At every boot, OVMF rewrites its `BootOrder` variable from QEMU's `bootindex` values. In upstream OVMF at tag `edk2-stable202511`, [`PlatformBootManagerAfterConsole`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c#L1711) calls [`SetBootOrderFromQemu`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L2172). The patches of the lab host's Ubuntu package, `ovmf 2025.11-3ubuntu7.3`, were not checked. `vm.sh` reads the variable for every VM name, `uefi`, `uefi2023`, `uefi2`, and `bios`. The lab run confirmed the new boot order on the `uefi` VM only. For `uefi2023`, `uefi2`, and `bios`, only the tests in `tools/lab/test_vm.py` cover it, so their boot order is inferred, not run. The harness unsets the variable, and the [lab check](#5-check-the-lab) does not pass it to its VMs, so their VMs keep the network first.
+
 `vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture/readiness-check.md#readiness-check)'s unit of 10^9 bytes:
 
 ```bash
@@ -787,7 +797,7 @@ You need:
 - The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates.
 - The Windows 11 ISO from [step 6](#6-get-the-windows-files), with its SHA-256 checked.
 - The virtio-win ISO from [The virtio drivers](#the-virtio-drivers), with its SHA-256 checked. Setup reads the drivers from this ISO, which holds the virtio packages of the lab driver folder.
-- No PXE server on the bridge, such as the PXE prototype, the [lab check](#5-check-the-lab), or deployarr. `vm.sh` puts the network device ahead of the disk in the boot order, so with a PXE server running, the VM boots from the network instead of from Windows.
+- No PXE server on the bridge, such as the PXE prototype, the [lab check](#5-check-the-lab), or deployarr. Setup and its restarts run without `LAB_DISK_FIRST`, so `vm.sh` puts the network device ahead of the disk in the boot order. With a PXE server running, the VM then boots from the network instead of from Windows. The starts after the install set `LAB_DISK_FIRST=1`, as [Start the VM after the install](#start-the-vm-after-the-install) says, so the firmware tries the disk first. A PXE server on the bridge then does not take the boot from Windows (inferred, not run).
 
 ### Start Setup
 
@@ -867,17 +877,19 @@ Microsoft's [PnPUtil command syntax](https://learn.microsoft.com/en-us/windows-h
 
 ### Start the VM after the install
 
-Shut down Windows. Then start the VM without the ISOs:
+Shut down Windows. Then start the VM without the ISOs, with its disk first:
 
 ```bash
-tools/lab/vm.sh uefi
+LAB_DISK_FIRST=1 tools/lab/vm.sh uefi
 ```
 
-With no PXE server on the bridge, the network boot fails after about 4 minutes, and the VM starts Windows from the disk.
+`LAB_DISK_FIRST=1` puts the disk ahead of the network device, as [Run an experiment](#run-an-experiment) says. So the VM starts Windows from the disk with no network boot attempt. In the lab run of #801, Windows logged event 6005 about 16 seconds after the start, against 4 min 21 s to 4 min 25 s in the [M1 check of #658](research/m1-check-windows-11-26300.9457.md#timeline).
+
+Without the variable, and with no PXE server on the bridge, the network boot fails after about 4 minutes, and the VM then starts Windows from the disk.
 
 ### Where the install lives
 
-The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry, Windows Boot Manager, to the firmware variables. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install) found it after the CD and the four network boot entries, so each start of the VM waits for the network attempts first.
+The install lives in the VM's disk image, `~/deployarr-lab/uefi/disk.qcow2`. The VM's firmware variables, `vars.fd`, and its TPM state, `tpm/`, sit in the same folder. Setup adds a boot entry, Windows Boot Manager, to the firmware variables. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install) found it after the CD and the four network boot entries, so each start of the VM waits for the network attempts first, unless the start sets `LAB_DISK_FIRST=1`, as [Start the VM after the install](#start-the-vm-after-the-install) does.
 
 These lab steps erase the install:
 
@@ -888,7 +900,7 @@ These lab steps erase the install:
 To keep the install apart from other runs on the `uefi` VM, give it its own folder. Set `LAB_DIR` on every `vm.sh` command on this page, for example:
 
 ```bash
-LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi
+LAB_DIR=$HOME/deployarr-lab-m1 LAB_DISK_FIRST=1 tools/lab/vm.sh uefi
 ```
 
 `vm.sh` then keeps the disk image, the firmware variables, and the TPM state in `~/deployarr-lab-m1/uefi`, which the steps above do not touch unless they run with the same `LAB_DIR`. The VM keeps the `uefi` VM's MAC address, SMBIOS UUID, baseboard serial, and tap device. So it cannot run at the same time as the `uefi` VM, and a server sees the two as one PC (inferred).
@@ -901,7 +913,7 @@ You need:
 
 - Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm).
 - The lab network from [step 4](#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates, even though these steps send nothing over it.
-- No PXE server on the bridge, as the install how-to says. With one running, the VM boots from the network instead of from Windows.
+- No PXE server on the bridge, as the install how-to says. With one running, a start without `LAB_DISK_FIRST=1` boots from the network instead of from Windows.
 - The task sequence for the run, as one JSON document in the [JSON format](architecture/core-data-shapes.md#json-format).
 - The commit under test, pushed to GitHub, with a successful run of the Rust workflow.
 
@@ -958,12 +970,12 @@ Run both steps again after you change the sequence or download a new agent. In t
 1. Start the `uefi` VM with the ISO as a CD drive. Set the same `LAB_DIR` as the install. The command uses `$HOME/deployarr-lab-m1`, the example folder of [Where the install lives](#where-the-install-lives). Leave `LAB_DIR` out when the install used the default folder, `~/deployarr-lab/uefi`:
 
 	```bash
-	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
+	LAB_DIR=$HOME/deployarr-lab-m1 LAB_DISK_FIRST=1 tools/lab/vm.sh uefi \
 	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
 	    -device ide-cd,drive=cd0,bus=ide.0
 	```
 
-	The CD has no `bootindex`, so the boot order stays as [Start the VM after the install](#start-the-vm-after-the-install) leaves it. The VM tries the network device, then starts Windows from the disk.
+	The CD has no `bootindex`, so the firmware does not try to boot from it. This is inferred from upstream OVMF's [`BootOrderComplete`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L1998), which leaves out of `BootOrder` each PCI boot option that QEMU's `bootindex` values do not name. With `LAB_DISK_FIRST=1`, as in [Start the VM after the install](#start-the-vm-after-the-install), the VM starts Windows from the disk with no network boot attempt (inferred, not run).
 
 2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of the `D:` in the command:
 

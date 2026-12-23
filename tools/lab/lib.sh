@@ -120,6 +120,23 @@ lab_size_check() {
     return $ok
 }
 
+# lab_boot_order <LAB_DISK_FIRST>
+# Prints the bootindex of the VM's disk and of its network device. Empty gives
+# "2 1", the network device first, and 1 gives "1 2", the disk first. Both
+# stay above 0, so a device that extra QEMU arguments give bootindex=0, such
+# as a Windows CD, still comes first. Any other value prints a line that names
+# the variable and returns 1.
+lab_boot_order() {
+    case $1 in
+        '') echo "2 1" ;;
+        1) echo "1 2" ;;
+        *)
+            echo "LAB_DISK_FIRST must be 1 or empty, not '$1'." >&2
+            return 1
+            ;;
+    esac
+}
+
 # The "pgrep -a -f" lines of every QEMU process on the host.
 lab_qemu_lines() {
     pgrep -a -f '^qemu-system-x86_64 ' || true
