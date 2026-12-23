@@ -1,0 +1,5 @@
+### D631 BEGIN 10-drvload-viostor Thu 12/17/2026  2:57:29.11 
+drvload E:\viostor\w11\amd64\viostor.inf 
+DrvLoad: Successfully loaded E:\viostor\w11\amd64\viostor.inf.
+DRVLOAD_EXIT=0 
+### D631 END Thu 12/17/2026  2:57:29.35 

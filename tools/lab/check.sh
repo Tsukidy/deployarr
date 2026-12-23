@@ -17,10 +17,14 @@
 # - the PXE prototype answers it on port 4011
 # - a UEFI VM refuses an unsigned boot program, so Secure Boot is on
 #
-# Usage: sudo [env LAB_NET=<n>] tools/lab/check.sh [uefi] [uefi2023] [bios]
+# Usage: sudo [env LAB_NET=<n>] tools/lab/check.sh [uefi] [uefi2023] [bios] [uefi2]
 # Run "sudo tools/lab/network.sh up" first. LAB_CHECK_SECONDS sets how long
-# each VM runs, 60 by default. With no VM names, the check boots all three
-# VMs. LAB_NET=<n> checks lab network <n>, whose PXE prototype runs in that
+# each VM runs, 60 by default. With no VM names, the check boots all four
+# VMs. Each VM gets the memory and cores that WINPE_MEM_MIB and WINPE_CORES in
+# lab.conf set, because it only network-boots. LAB_MEM_MIB and LAB_CORES, given
+# through sudo env, set another size for every VM. The check stops on a value
+# outside 512 to 65536 MiB or 1 to 16 cores, before it starts anything.
+# LAB_NET=<n> checks lab network <n>, whose PXE prototype runs in that
 # network's namespace. The check refuses to start when the host has no room
 # for its VMs, or while another lab network holds the host for a timing run.
 # See "Run several lab networks" in docs/lab-setup.md.
@@ -45,7 +49,7 @@ die() {
     exit 1
 }
 
-usage="Usage: sudo [env LAB_NET=<n>] $0 [uefi] [uefi2023] [bios]"
+usage="Usage: sudo [env LAB_NET=<n>] $0 [uefi] [uefi2023] [bios] [uefi2]"
 checked=()
 for vm in "$@"; do
     [[ -n ${VM_FIRMWARE[$vm]:-} ]] || { echo "$usage" >&2; exit 2; }
@@ -57,10 +61,14 @@ done
 if ((${#checked[@]} == 0)); then
     checked=("${VMS[@]}")
 fi
+# The size of each VM that the check boots.
+mem=${LAB_MEM_MIB:-$WINPE_MEM_MIB}
+cores=${LAB_CORES:-$WINPE_CORES}
+lab_size_check "$mem" "$cores" || exit 2
 
 # This lab network's VMs, and no other network's. Every UEFI VM's swtpm
 # socket path holds its QEMU name, so the pattern starts at QEMU's own name.
-own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2023|bios)( |\$)"
+own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2|uefi2023|bios)( |\$)"
 
 # A hold by another lab network also keeps this network down, so its message
 # comes before the ones that say to run network.sh up. The check under the
@@ -86,7 +94,8 @@ fi
 # its own start, so the capture and the prototype must not keep it.
 lab_lock
 lab_check_hold || exit 1
-lab_host_room "starting the check of lab network $LAB_NUM" "${#checked[@]}" "the check needs" || exit 1
+lab_host_room "starting the check of lab network $LAB_NUM" $((${#checked[@]} * mem)) $((${#checked[@]} * cores)) \
+    "the check needs" || exit 1
 exec 9<&-
 
 seconds=${LAB_CHECK_SECONDS:-60}
@@ -160,13 +169,13 @@ for pid in "${pids[@]}"; do
     kill -0 "$pid" 2>/dev/null || die "dumpcap or the PXE prototype failed to start. See $out."
 done
 
-echo "Booting ${checked[*]} for $seconds seconds"
+echo "Booting ${checked[*]} for $seconds seconds, each with $mem MiB and $(lab_cores "$cores")"
 for vm in "${checked[@]}"; do
     rm -f "$VM_HOME/$vm/serial.log"
     # The VM runs as the user, and root writes its log to the evidence folder.
     # shellcheck disable=SC2024
     sudo -u "$user" env LAB_DIR="$LAB_DIR" LAB_NET="$LAB_NUM" LAB_ALLOW_TCG="${LAB_ALLOW_TCG:-}" \
-        timeout "$seconds" "$here/vm.sh" "$vm" -display none >"$out/qemu-$vm.log" 2>&1 &
+        LAB_MEM_MIB="$mem" LAB_CORES="$cores" timeout "$seconds" "$here/vm.sh" "$vm" -display none >"$out/qemu-$vm.log" 2>&1 &
     vm_pids+=($!)
 done
 wait "${vm_pids[@]}" || true

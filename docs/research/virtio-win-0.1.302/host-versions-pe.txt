@@ -1,0 +1,14 @@
+Thu Dec 17 02:55:39 AM UTC 2026
+7.0.0-48-generic
+ovmf	2025.11-3ubuntu7.3
+qemu-system-x86	1:10.2.1+ds-1ubuntu3.3
+swtpm	0.10.1+ds-1ubuntu3
+QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.3)
+Copyright (c) 2003-2025 Fabrice Bellard and the QEMU Project developers
+33c413a04e9edf512c504e9b0accbcec4d009d406bca761cc0b8eacc93da60b6  /usr/share/OVMF/OVMF_CODE_4M.ms.fd
+d2e3a79d28c1c93286048a3e876570882dab4538d6a842ab2e0e53265cbcc983  /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+
+7-Zip 26.00 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-02-12
+ 64-bit locale=en_US.UTF-8 Threads:128 OPEN_MAX:524288, ASM
+xorriso 1.5.6
+wimlib-imagex 1.14.5 (using wimlib 1.14.5)

@@ -133,3 +133,28 @@ pub fn sequence_json(id: &str, name: &str, version: u32) -> String {
 }}"#
     )
 }
+
+/// A task sequence's JSON whose one step runs the PowerShell script
+/// `scripts/append.ps1` from the content library. `default_vars` is the JSON
+/// array of its defaults, such as `[{"name": "TimeZone", "value": "UTC"}]`.
+pub fn script_sequence_json(id: &str, default_vars: &str) -> String {
+    format!(
+        r#"{{
+  "schema_version": 1,
+  "id": "{id}",
+  "version": 1,
+  "name": "{id}",
+  "default_vars": {default_vars},
+  "root": {{
+    "meta": {{ "id": "00000000-0000-4000-8000-000000000001", "name": "{id}", "enabled": true, "continue_on_error": false }},
+    "children": [
+      {{ "step": {{
+        "meta": {{ "id": "00000000-0000-4000-8000-000000000002", "name": "Append", "enabled": true, "continue_on_error": false }},
+        "run_in": "full_os",
+        "action": {{ "run_powershell": {{ "script": "scripts/append.ps1", "args": ["%ComputerName%"] }} }}
+      }} }}
+    ]
+  }}
+}}"#
+    )
+}

@@ -45,12 +45,14 @@ const START_WAIT: Duration = Duration::from_secs(60);
 /// failed start to the service control manager.
 static CONFIG: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The outcome that the service's thread passes back to `run`.
+/// The outcome that the service's thread passes back to `run`. The thread
+/// stores it before it reports the stopped state. See [`service_main`].
 static OUTCOME: Mutex<Option<anyhow::Result<()>>> = Mutex::new(None);
 
 /// Connects to the service control manager, loads the config file at
-/// `config`, and serves until the service stops. Fails when the process was
-/// not started as a service.
+/// `config`, and serves until the service stops. Returns the service's
+/// outcome, so the process exits with code 0 only after a clean stop. Fails
+/// when the process was not started as a service.
 pub fn run(config: PathBuf) -> anyhow::Result<()> {
     *CONFIG.lock().unwrap_or_else(PoisonError::into_inner) = Some(config);
     service_dispatcher::start(NAME, ffi_service_main)
@@ -59,30 +61,54 @@ pub fn run(config: PathBuf) -> anyhow::Result<()> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or(Ok(()))
+        .unwrap_or_else(|| Err(anyhow::anyhow!("the service stopped without an outcome")))
 }
 
 define_windows_service!(ffi_service_main, service_main);
 
 /// The service's thread, which the service control manager starts.
+///
+/// The thread logs the outcome's error and stores the outcome in [`OUTCOME`]
+/// before it reports the stopped state, and does nothing after that report
+/// that the outcome depends on. `service_dispatcher::start` returns once the
+/// service control manager reads the stopped state, and the process can end
+/// then, so an outcome stored after the report could reach `run` too late,
+/// and `run` would read no outcome. The report is the thread's last step, so
+/// `run` needs no way to wait for the thread, which the dispatcher starts
+/// and does not hand to `run`.
 fn service_main(_arguments: Vec<OsString>) {
-    let outcome = serve();
+    let mut status = None;
+    let outcome = serve(&mut status);
+    if let Err(error) = &outcome {
+        log(error);
+    }
+    let exit = if outcome.is_ok() { 0 } else { FAILED };
     *OUTCOME.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+    // Without a status handle the service control manager never saw the
+    // service start, and the thread has nothing to report.
+    let Some(status) = status else {
+        return;
+    };
+    if let Err(error) = report(status, ServiceState::Stopped, exit, Duration::ZERO) {
+        // The service control manager did not read the stopped state, so the
+        // dispatcher keeps waiting for it and `run` does not return. The
+        // process does not exit, and the error is only logged.
+        log(&error);
+    }
 }
 
-/// Runs the service, and logs each error before it reports the stopped
-/// state. The process can end as soon as the service control manager reads
-/// that state, so a line logged after it can be lost.
-fn serve() -> anyhow::Result<()> {
+/// Runs the service until it stops, and sets `status` to the handle that
+/// reports its state once the control handler is registered. Reports every
+/// state but the stopped state, which [`service_main`] reports.
+fn serve(status: &mut Option<ServiceStatusHandle>) -> anyhow::Result<()> {
     let path = CONFIG
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .context("the service started twice")
-        .inspect_err(log)?;
+        .context("the service started twice")?;
     let stop = Arc::new(Notify::new());
     let requested = Arc::clone(&stop);
-    let status = service_control_handler::register(NAME, move |control| match control {
+    let handle = service_control_handler::register(NAME, move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             // `notify_one` keeps the request until the server waits for it.
             requested.notify_one();
@@ -91,35 +117,28 @@ fn serve() -> anyhow::Result<()> {
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,
     })
-    .context("register the service control handler")
-    .inspect_err(log)?;
+    .context("register the service control handler")?;
+    *status = Some(handle);
 
-    report(status, ServiceState::StartPending, 0, START_WAIT).inspect_err(log)?;
-    let outcome = Config::load(&path).and_then(|config| {
-        let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
-        runtime.block_on(async {
-            let server = crate::start(&config).await?;
-            report(status, ServiceState::Running, 0, Duration::ZERO)?;
-            info!("running as the {NAME} service");
-            server
-                .run_until(async {
-                    stop.notified().await;
-                    // The stop can take up to the grace period, plus the time
-                    // to close the database.
-                    let wait = STOP_GRACE + Duration::from_secs(5);
-                    if let Err(error) = report(status, ServiceState::StopPending, 0, wait) {
-                        error!("{error:#}");
-                    }
-                })
-                .await
-        })
-    });
-    if let Err(error) = &outcome {
-        log(error);
-    }
-    let exit = if outcome.is_ok() { 0 } else { FAILED };
-    report(status, ServiceState::Stopped, exit, Duration::ZERO).inspect_err(log)?;
-    outcome
+    report(handle, ServiceState::StartPending, 0, START_WAIT)?;
+    let config = Config::load(&path)?;
+    let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
+    runtime.block_on(async {
+        let server = crate::start(&config).await?;
+        report(handle, ServiceState::Running, 0, Duration::ZERO)?;
+        info!("running as the {NAME} service");
+        server
+            .run_until(async {
+                stop.notified().await;
+                // The stop can take up to the grace period, plus the time to
+                // close the database.
+                let wait = STOP_GRACE + Duration::from_secs(5);
+                if let Err(error) = report(handle, ServiceState::StopPending, 0, wait) {
+                    error!("{error:#}");
+                }
+            })
+            .await
+    })
 }
 
 /// Logs `error` with its causes.

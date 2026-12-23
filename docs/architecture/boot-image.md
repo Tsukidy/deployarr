@@ -5,8 +5,7 @@
 - `wimlib-imagex update` adds these files on Windows and on Linux:
   - the agent
   - `winpeshl.ini`
-  - a config file with the server URL
-  - the server CA certificate
+  - the agent config file, which holds the server URL and the server CA certificate. It is the same file that the server writes and `deployarr-agent install` copies onto a PC in a running Windows ([Owner input on #7, Q2](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). See [Agent config file](server.md#agent-config-file).
   - the WinPE driver set
 - The boot image holds no passwords or credentials. MDT's unattended setup needs share credentials in `Bootstrap.ini` inside the boot image.
 - wimlib can add files but cannot add WinPE optional components such as PowerShell. Those are servicing packages that only DISM installs, and MDT adds each one with `dism /Add-Package`, followed by its language package. On a Linux server, a sequence that runs PowerShell in WinPE therefore needs a base image already serviced with WinPE-WMI, WinPE-NetFx, WinPE-Scripting, and WinPE-PowerShell on a Windows machine. A server running on Windows can do that servicing itself. The importer records which components a base image contains, and the server rejects a sequence that needs one the image lacks.

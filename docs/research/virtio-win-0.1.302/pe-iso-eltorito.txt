@@ -1,0 +1,17 @@
+# xorriso -indev media/run-p/pe.iso -report_el_torito plain, read-only, run on 2026-12-22T22:05:37Z
+# pe.iso SHA-256: 8fbabc74d4ea928f377c48fd471f90975f77da318f4b2dc6c5ac1ad9cf05230f
+xorriso 1.5.6 : RockRidge filesystem manipulator, libburnia project.
+
+xorriso : NOTE : Loading ISO image tree from LBA 0
+xorriso : UPDATE :      76 nodes read in 1 seconds
+xorriso : NOTE : Detected El-Torito boot information which currently is set to be discarded
+Drive current: -indev '/home/user/deployarr-lab/runs/631/media/run-p/pe.iso'
+Media current: stdio file, overwriteable
+Media status : is written , is appendable
+Boot record  : El Torito
+Volume id    : 'D631PE'
+El Torito catalog  : 56  1
+El Torito cat path : /boot.catalog
+El Torito images   :   N  Pltf  B   Emul  Ld_seg  Hdpt  Ldsiz         LBA
+El Torito boot img :   1  UEFI  y   none  0x0000  0x00   2880          57
+El Torito img path :   1  /efi/microsoft/boot/efisys_noprompt.bin

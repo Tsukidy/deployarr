@@ -1,0 +1,10 @@
+### D631 BEGIN 01-secureboot 2026-12-22T20:43:20Z
+Confirm-SecureBootUEFI: True
+
+HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\SecureBoot\State
+    UEFISecureBootEnabled    REG_DWORD    0x1
+    PolicyPublisher    REG_SZ    {77fa9abd-0359-4d32-bd60-28f4e78f784b}
+    PolicyVersion    REG_DWORD    0x1
+
+### D631 END 01-secureboot 2026-12-22T20:43:20Z
+

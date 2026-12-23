@@ -1,0 +1,5 @@
+3 runs before the first restart
+5 runs after the first restart
+6 exits with 3010 to restart
+7 runs after the second restart
+9 runs after the third restart

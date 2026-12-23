@@ -33,26 +33,33 @@ DEFAULT = {
     "VM_PREFIX": "deployarr-lab",
     "VM_MEM_MIB": "4096",
     "VM_CORES": "2",
+    "WINPE_MEM_MIB": "1024",
+    "WINPE_CORES": "1",
     "VM_TAP[uefi]": "tap-uefi",
     "VM_TAP[uefi2023]": "tap-uefi2023",
     "VM_TAP[bios]": "tap-bios",
+    "VM_TAP[uefi2]": "tap-uefi2",
     "VM_MAC[uefi]": "52:54:00:41:00:11",
     "VM_MAC[uefi2023]": "52:54:00:41:00:12",
     "VM_MAC[bios]": "52:54:00:41:00:21",
+    "VM_MAC[uefi2]": "52:54:00:41:00:13",
     "VM_UUID[uefi]": "4c414200-0000-4000-8000-000000000011",
     "VM_UUID[uefi2023]": "4c414200-0000-4000-8000-000000000012",
     "VM_UUID[bios]": "4c414200-0000-4000-8000-000000000021",
+    "VM_UUID[uefi2]": "4c414200-0000-4000-8000-000000000013",
     "VM_VNC[uefi]": "1",
     "VM_VNC[uefi2023]": "2",
     "VM_VNC[bios]": "3",
+    "VM_VNC[uefi2]": "4",
 }
+LAB_VMS = ("uefi", "uefi2023", "bios", "uefi2")
 # Every value that must differ between two lab networks.
 UNIQUE = [
     "BRIDGE", "SERVER_IP", "SUBNET", "RUN_DIR", "DHCP_NETNS", "DHCP_VETH", "DHCP_IP",
     "ISOLATE_TABLE", "VM_HOME", "VM_PREFIX",
-    *(f"VM_{kind}[{vm}]" for kind in ("TAP", "MAC", "UUID", "VNC") for vm in ("uefi", "uefi2023", "bios")),
+    *(f"VM_{kind}[{vm}]" for kind in ("TAP", "MAC", "UUID", "VNC") for vm in LAB_VMS),
 ]
-INTERFACES = ["BRIDGE", "DHCP_VETH", "PXE_VETH", "VM_TAP[uefi]", "VM_TAP[uefi2023]", "VM_TAP[bios]"]
+INTERFACES = ["BRIDGE", "DHCP_VETH", "PXE_VETH", *(f"VM_TAP[{vm}]" for vm in LAB_VMS)]
 NAMES = sorted(set(DEFAULT) | set(UNIQUE) | set(INTERFACES) | {"LAB_DIR", "VM_HOME", "PXE_VETH", "LAB_NUM"})
 
 
@@ -105,6 +112,8 @@ class LabNetworkNamesTest(unittest.TestCase):
             "VM_PREFIX": "deployarr-lab1", "VM_HOME": f"{home}/deployarr-lab/lab1",
             "VM_TAP[uefi2023]": "tap1-uefi2023", "VM_MAC[bios]": "52:54:00:42:00:21",
             "VM_UUID[uefi]": "4c414200-0000-4000-8000-000000010011", "VM_VNC[bios]": "13",
+            "VM_TAP[uefi2]": "tap1-uefi2", "VM_MAC[uefi2]": "52:54:00:42:00:13",
+            "VM_UUID[uefi2]": "4c414200-0000-4000-8000-000000010013", "VM_VNC[uefi2]": "14",
         }
         for name, value in want.items():
             self.assertEqual(got[name], value, name)
@@ -120,10 +129,29 @@ class LabNetworkNamesTest(unittest.TestCase):
         for n, got in nets.items():
             for name in INTERFACES:
                 self.assertLessEqual(len(got[name].encode()), 15, (n, name, got[name]))
-            for vm in ("uefi", "uefi2023", "bios"):
-                self.assertRegex(got[f"VM_MAC[{vm}]"], r"^52:54:00:4[1-9]:00:(11|12|21)$")
+            for vm in LAB_VMS:
+                self.assertRegex(got[f"VM_MAC[{vm}]"], r"^52:54:00:4[1-9]:00:(11|12|13|21)$")
                 self.assertRegex(got[f"VM_UUID[{vm}]"], r"^4c414200-0000-4000-8000-[0-9a-f]{12}$")
             self.assertTrue(got["SUBNET"].startswith(f"10.{41 + n}."))
+
+    def test_the_vms_and_their_tables(self):
+        script = (
+            'echo "${VMS[*]}"; '
+            'for vm in "${VMS[@]}"; do '
+            'echo "$vm ${VM_FIRMWARE[$vm]} ${VM_TAP[$vm]:+tap} ${VM_MAC[$vm]:+mac} ${VM_UUID[$vm]:+uuid} '
+            '${VM_VNC[$vm]:+vnc}"; done; '
+            '[[ ${VM_VARS[uefi2]} == "${VM_VARS[uefi]}" ]] && echo same-vars'
+        )
+        result, _ = bash(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "uefi uefi2023 bios uefi2",
+            "uefi uefi tap mac uuid vnc",
+            "uefi2023 uefi tap mac uuid vnc",
+            "bios bios tap mac uuid vnc",
+            "uefi2 uefi tap mac uuid vnc",
+            "same-vars",
+        ])
 
     def test_a_bad_lab_net_stops(self):
         for value in ("9", "-1", "1a", "01", " 1", "10"):
@@ -145,6 +173,11 @@ PGREP = """\
 108 qemu-system-x86_64 -name deployarr-lab-uefix
 109 /usr/bin/qemu-system-x86_64 -name deployarr-lab-bios
 110 sudo -u u env LAB_NET=1 timeout 60 /x/vm.sh bios -name deployarr-lab1-bios
+111 qemu-system-x86_64 -accel kvm -cpu host -name deployarr-lab-uefi2 -smp 1 -m 2048 -uuid x
+112 qemu-system-x86_64 -name deployarr-lab3-uefi2 -smp 1 -m 2048 -display none -m 8192
+113 qemu-system-x86_64 -name deployarr-lab4-bios -smp cpus=3,cores=3 -m size=3G
+114 qemu-system-x86_64 -name deployarr-lab-uefi20 -m 1024
+115 qemu-system-x86_64 -name deployarr-lab-uefi -smp cores=2 -m 1T
 """
 
 
@@ -155,22 +188,44 @@ class LabVmsTest(unittest.TestCase):
             input=PGREP, capture_output=True, text=True, check=True,
             env={**{k: v for k, v in os.environ.items() if k != "LAB_NET"}, "HOME": "/nonexistent"},
         )
-        self.assertEqual(result.stdout.splitlines(), ["0 uefi 101", "1 uefi2023 102", "8 bios 103"])
+        self.assertEqual(result.stdout.splitlines(), [
+            "0 uefi 101 4096 2",
+            "1 uefi2023 102 4096 2",
+            # No -m and no -smp count as VM_MEM_MIB and VM_CORES.
+            "8 bios 103 4096 2",
+            "0 uefi2 111 2048 1",
+            # The largest -m counts.
+            "3 uefi2 112 8192 1",
+            "4 bios 113 3072 3",
+            # Values that it cannot read count as VM_MEM_MIB and VM_CORES.
+            "0 uefi 115 4096 2",
+        ])
+
+
+def sized(n, mem=4096, cores=2):
+    """lab_vms lines of n running lab VMs, each with mem MiB and cores cores."""
+    return "".join(f"{i % 9} uefi {100 + i} {mem} {cores}\n" for i in range(n))
 
 
 class LabRoomTest(unittest.TestCase):
-    def room(self, total, cpus, running, k):
-        return bash(f'lab_room "starting bios in lab network 2" {total} {cpus} {running} {k} "the start needs"')[0]
+    def room(self, total, cpus, lines, need_mib, need_cores, what="starting bios in lab network 2",
+             need="the start needs"):
+        return subprocess.run(
+            ["bash", "-c", f'source "{HERE}/lab.conf"; source "{HERE}/lib.sh"; '
+                           f'lab_room "{what}" {total} {cpus} {need_mib} {need_cores} "{need}"'],
+            input=lines, capture_output=True, text=True, check=False,
+            env={**{k: v for k, v in os.environ.items() if k != "LAB_NET"}, "HOME": "/nonexistent"},
+        )
 
     def test_fits(self):
         for running in (0, 1, 2):
             with self.subTest(running=running):
-                result = self.room(15428, 6, running, 1)
+                result = self.room(15428, 6, sized(running), 4096, 2)
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(self.room(15428, 6, 0, 3).returncode, 0)
+        self.assertEqual(self.room(15428, 6, "", 3 * 4096, 3 * 2).returncode, 0)
 
     def test_a_fourth_vm_is_refused_with_the_numbers(self):
-        result = self.room(15428, 6, 3, 1)
+        result = self.room(15428, 6, sized(3), 4096, 2)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stderr.strip(),
@@ -179,26 +234,109 @@ class LabRoomTest(unittest.TestCase):
         )
 
     def test_four_at_once_are_refused(self):
-        result = self.room(15428, 6, 0, 4)
+        result = self.room(15428, 6, "", 4 * 4096, 4 * 2)
         self.assertEqual(result.returncode, 1)
         self.assertIn("0 lab VMs run, so 13380 MiB and 6 cores are free, and the start needs 16384 MiB and 8 cores.",
                       result.stderr)
 
+    def test_the_check_of_four_winpe_vms_fits(self):
+        result = self.room(15428, 6, "", 4 * 2048, 4 * 1)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_a_deployment_vm_fits_beside_four_winpe_vms(self):
+        result = self.room(15428, 6, sized(4, 2048, 1), 4096, 2)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_the_real_size_of_each_vm_counts(self):
+        result = self.room(15428, 6, sized(4, 2048, 1), 8192, 2)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr.strip(),
+            "Not starting bios in lab network 2: this host gives lab VMs 13380 MiB of memory and 6 cores. "
+            "4 lab VMs run, so 5188 MiB and 2 cores are free, and the start needs 8192 MiB and 2 cores.",
+        )
+
+    def test_one_core_reads_as_one_core(self):
+        result = self.room(15428, 6, sized(3, 2048, 1), 8192, 1, what="starting uefi2 in lab network 0")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr.strip(),
+            "Not starting uefi2 in lab network 0: this host gives lab VMs 13380 MiB of memory and 6 cores. "
+            "3 lab VMs run, so 7236 MiB and 3 cores are free, and the start needs 8192 MiB and 1 core.",
+        )
+        result = self.room(15428, 1, "", 1024, 2)
+        self.assertIn("this host gives lab VMs 13380 MiB of memory and 1 core. 0 lab VMs run, so 13380 MiB and 1 core",
+                      result.stderr)
+
+    def test_cores_alone_refuse_beside_winpe_vms(self):
+        result = self.room(15428, 6, sized(4, 2048, 1), 1024, 3)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("4 lab VMs run, so 5188 MiB and 2 cores are free, and the start needs 1024 MiB and 3 cores.",
+                      result.stderr)
+
     def test_cores_alone_refuse(self):
-        result = self.room(65536, 4, 2, 1)
+        result = self.room(65536, 4, sized(2), 4096, 2)
         self.assertEqual(result.returncode, 1)
         self.assertIn("2 lab VMs run, so 55296 MiB and 0 cores are free", result.stderr)
 
     def test_memory_alone_refuses(self):
-        result = self.room(8192, 16, 1, 1)
+        result = self.room(8192, 16, sized(1), 4096, 2)
         self.assertEqual(result.returncode, 1)
         self.assertIn("this host gives lab VMs 6144 MiB of memory and 16 cores. 1 lab VM runs, so 2048 MiB and 14 cores",
                       result.stderr)
 
     def test_free_amounts_never_go_below_zero(self):
-        result = self.room(4096, 2, 2, 1)
+        result = self.room(4096, 2, sized(2), 4096, 2)
         self.assertEqual(result.returncode, 1)
         self.assertIn("so 0 MiB and 0 cores are free", result.stderr)
+
+    def test_the_host_counts_its_own_lab_vms(self):
+        # lab_host_room reads the same lines from pgrep through lab_vms.
+        result = subprocess.run(
+            ["bash", "-c", f'source "{HERE}/lab.conf"; source "{HERE}/lib.sh"; '
+                           'lab_qemu_lines() { cat; }; lab_host_room "starting x" 1048576 1048576 "the start needs"'],
+            input=PGREP, capture_output=True, text=True, check=False,
+            env={**{k: v for k, v in os.environ.items() if k != "LAB_NET"}, "HOME": "/nonexistent"},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("7 lab VMs run", result.stderr)
+
+
+class LabSizeCheckTest(unittest.TestCase):
+    MEM = "LAB_MEM_MIB must be a whole number of MiB from 512 to 65536, not '{}'."
+    CORES = "LAB_CORES must be a whole number from 1 to 16, not '{}'."
+
+    def check(self, mem, cores):
+        return subprocess.run(
+            ["bash", "-c", f'source "{HERE}/lab.conf"; source "{HERE}/lib.sh"; lab_size_check "$1" "$2"', "x", mem, cores],
+            capture_output=True, text=True, check=False,
+            env={**{k: v for k, v in os.environ.items() if k != "LAB_NET"}, "HOME": "/nonexistent"},
+        )
+
+    def test_good_sizes_pass(self):
+        for mem, cores in (("512", "1"), ("2048", "1"), ("4096", "2"), ("65536", "16")):
+            with self.subTest(mem=mem, cores=cores):
+                result = self.check(mem, cores)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_a_bad_memory_size_stops(self):
+        for mem in ("", "abc", "0", "511", "65537", "02048", "4G", "2048.5", "-1", " 2048", "1000000"):
+            with self.subTest(mem=mem):
+                result = self.check(mem, "1")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.splitlines(), [self.MEM.format(mem)])
+
+    def test_a_bad_core_count_stops(self):
+        for cores in ("", "0", "17", "x", "01", "1.5"):
+            with self.subTest(cores=cores):
+                result = self.check("2048", cores)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.splitlines(), [self.CORES.format(cores)])
+
+    def test_both_bad_print_both_memory_first(self):
+        result = self.check("4G", "0")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.splitlines(), [self.MEM.format("4G"), self.CORES.format("0")])
 
 
 class LabHoldTest(unittest.TestCase):
@@ -311,6 +449,14 @@ class LabTakeRefusalTest(unittest.TestCase):
             "Stop it first with sudo env LAB_NET=2 tools/lab/network.sh down.",
             "Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.",
         ])
+
+    def test_a_vm_line_with_its_size_still_names_its_pid(self):
+        result = self.refusal(0, "link lo\nvm 2 uefi 4242 2048 1\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "Its VM uefi runs as PID 4242, and down does not stop VMs. Stop the VM too, such as with sudo kill 4242.",
+            result.stderr.splitlines(),
+        )
 
     def test_each_network_with_its_own_vms(self):
         lines = "link br-lab\nlink br-lab3\nvm 3 bios 7\nvm 0 uefi 5\nvm 3 uefi 6\nvm 1 uefi 8\n"

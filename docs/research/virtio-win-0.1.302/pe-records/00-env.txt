@@ -1,0 +1,29 @@
+### D631 BEGIN 00-env Thu 12/17/2026  2:57:28.63 
+tools=D: evidence=C: virtio=E: 
+ Volume in drive C is D631EVID
+ Volume Serial Number is CD9C-D2CE
+ Volume in drive D is D631PE
+ Volume Serial Number is 0BA8-78E2
+ Volume in drive E is virtio-win-0.1.302
+ Volume Serial Number is 64B7-63C8
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+### D631 END Thu 12/17/2026  2:57:28.68 

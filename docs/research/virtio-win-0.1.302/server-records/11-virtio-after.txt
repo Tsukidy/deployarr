@@ -1,0 +1,35 @@
+### D631 BEGIN 11-virtio-after 2026-12-22T20:43:57Z
+InstanceId: PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4&REV_00\3&11583659&0&10
+FriendlyName: Red Hat VirtIO SCSI controller
+Class: SCSIAdapter
+Present: True
+Status: OK
+Problem: CM_PROB_NONE
+ProblemDescription: 
+DEVPKEY_Device_ProblemCode: 0
+DEVPKEY_Device_ProblemStatus: 
+DEVPKEY_Device_HardwareIds: PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4&REV_00, PCI\VEN_1AF4&DEV_1001&SUBSYS_00021AF4, PCI\VEN_1AF4&DEV_1001&CC_010000, PCI\VEN_1AF4&DEV_1001&CC_0100
+DEVPKEY_Device_DriverInfPath: oem0.inf
+DEVPKEY_Device_DriverVersion: 100.103.104.30200
+DEVPKEY_Device_DriverProvider: Red Hat, Inc.
+DEVPKEY_Device_Service: viostor
+Win32_PnPEntity.ConfigManagerErrorCode: CM_PROB_NONE
+
+InstanceId: PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00\3&11583659&0&18
+FriendlyName: Red Hat VirtIO Ethernet Adapter
+Class: Net
+Present: True
+Status: OK
+Problem: CM_PROB_NONE
+ProblemDescription: 
+DEVPKEY_Device_ProblemCode: 0
+DEVPKEY_Device_ProblemStatus: 
+DEVPKEY_Device_HardwareIds: PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00, PCI\VEN_1AF4&DEV_1000&SUBSYS_00011AF4, PCI\VEN_1AF4&DEV_1000&CC_020000, PCI\VEN_1AF4&DEV_1000&CC_0200
+DEVPKEY_Device_DriverInfPath: oem1.inf
+DEVPKEY_Device_DriverVersion: 100.103.104.30200
+DEVPKEY_Device_DriverProvider: Red Hat, Inc.
+DEVPKEY_Device_Service: netkvm
+Win32_PnPEntity.ConfigManagerErrorCode: CM_PROB_NONE
+
+### D631 END 11-virtio-after 2026-12-22T20:43:59Z
+

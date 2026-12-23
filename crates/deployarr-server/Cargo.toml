@@ -37,9 +37,14 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi
 # Serves the web UI's files from the folder that `cargo xtask ui` writes,
 # and the content store's blobs.
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
-toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+# The config file and the agent config file are TOML. `display` writes the
+# agent config file.
+toml = { version = "1", default-features = false, features = ["display", "parse", "serde", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
+# A deployment's ID is a version 4 UUID, built from the TLS provider's
+# random bytes.
+uuid = { version = "1", default-features = false }
 
 # The `service` command runs the server under the Windows service control
 # manager. The service test also uses it to install and remove the service.
@@ -60,3 +65,9 @@ rustls-platform-verifier = "0.7"
 # socket.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
+
+# The service test serves the config file over a named pipe, so it learns
+# the service process's id before the process ends, and reads the process's
+# own exit code.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }

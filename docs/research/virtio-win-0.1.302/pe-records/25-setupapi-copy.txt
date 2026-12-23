@@ -1,0 +1,2 @@
+X:\Windows\INF\setupapi.dev.log
+        1 file(s) copied.

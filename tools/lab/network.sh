@@ -376,7 +376,7 @@ up() {
     fresh=0
     if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
         fresh=1
-        lab_host_room "starting lab network $LAB_NUM" 1 "a lab network needs room for one VM," || exit 1
+        lab_host_room "starting lab network $LAB_NUM" "$VM_MEM_MIB" "$VM_CORES" "a lab network needs room for one VM," || exit 1
     fi
     set -E
     trap 'up_failed "$LINENO" "$BASH_COMMAND"' ERR
