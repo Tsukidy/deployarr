@@ -19,6 +19,8 @@ pub mod process;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod reboot;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod server;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod service;
 #[cfg(all(
     test,

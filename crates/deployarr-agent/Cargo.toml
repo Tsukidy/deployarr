@@ -11,6 +11,20 @@ publish.workspace = true
 deployarr-core = { path = "../deployarr-core" }
 # The process runner returns the engine's `ExecOutcome`.
 deployarr-engine = { path = "../deployarr-engine" }
+# The HTTPS client of the agent API uses `rustls` with the `aws-lc-rs`
+# provider, as the server does. `aws-lc-rs` loads `bcryptprimitives.dll` at
+# run time for random bytes, and the sockets import `ws2_32.dll`, which base
+# WinPE and the oldest full OS have. `cargo xtask agent-imports` checks the
+# import table.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+# The server's content store names each blob by its SHA-256, and the agent
+# checks each download against it.
+sha2 = "0.11"
+# The agent config file is TOML.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+# The HTTP client over `rustls`. With no provider and no root feature, it
+# trusts only the roots that the agent gives it.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
 # `Probe::modified` returns a `time::OffsetDateTime`, and so does the CMTrace
 # log's clock.
 time = { version = "0.3", default-features = false }
@@ -46,6 +60,8 @@ windows = { version = "0.101", features = [
 ] }
 
 [target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dev-dependencies]
+# The HTTPS tests make a CA and the certificates of a test server.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 # The tests build task sequences as JSON.
 serde_json = "1"
 # The tests that read a variable outside ASCII give the test process's
