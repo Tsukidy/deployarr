@@ -13,15 +13,14 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use axum::body::Body;
 use deployarr_core::action::{BuiltinAction, ContentRef};
+pub use deployarr_core::agent_api::{ManifestEntry, Sha256, Sha256Error};
 use deployarr_core::program::{Instr, Program};
 use http_body_util::BodyExt;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::Digest;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
@@ -34,72 +33,9 @@ pub const DIR: &str = "content";
 const BLOBS: &str = "blobs";
 const TMP: &str = "tmp";
 
-/// A SHA-256 hash. It is written as 64 lowercase hex digits, the name of
-/// its blob in the store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Sha256([u8; 32]);
-
-impl Sha256 {
-    /// The hash of `bytes`.
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(sha2::Sha256::digest(bytes).into())
-    }
-}
-
-impl fmt::Display for Sha256 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-/// Text that is not 64 lowercase hex digits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sha256Error;
-
-impl fmt::Display for Sha256Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a SHA-256 is 64 lowercase hex digits")
-    }
-}
-
-impl std::error::Error for Sha256Error {}
-
-impl FromStr for Sha256 {
-    type Err = Sha256Error;
-
-    /// Accepts lowercase hex digits only, so each blob has one name.
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let digits = text.as_bytes();
-        if digits.len() != 64 {
-            return Err(Sha256Error);
-        }
-        let digit = |c: u8| match c {
-            b'0'..=b'9' => Ok(c - b'0'),
-            b'a'..=b'f' => Ok(c - b'a' + 10),
-            _ => Err(Sha256Error),
-        };
-        let mut hash = [0; 32];
-        for (byte, [high, low]) in hash.iter_mut().zip(digits.as_chunks::<2>().0) {
-            *byte = digit(*high)? << 4 | digit(*low)?;
-        }
-        Ok(Self(hash))
-    }
-}
-
-impl Serialize for Sha256 {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for Sha256 {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
-    }
+/// The SHA-256 of `bytes`.
+pub fn sha256_of(bytes: &[u8]) -> Sha256 {
+    Sha256::from_bytes(sha2::Sha256::digest(bytes).into())
 }
 
 /// A blob in the store.
@@ -227,7 +163,7 @@ async fn write_temp(temp: &Path, mut body: Body) -> anyhow::Result<Blob> {
         .await
         .with_context(|| format!("flush {}", temp.display()))?;
     Ok(Blob {
-        sha256: Sha256(hasher.finalize().into()),
+        sha256: Sha256::from_bytes(hasher.finalize().into()),
         size,
     })
 }
@@ -256,16 +192,6 @@ pub async fn upload(
     .await
     .context("name a file in the content library")?;
     Ok(blob)
-}
-
-/// One file of a deployment's content: the `ContentRef` that a step names,
-/// and the blob that the library mapped it to when the deployment was
-/// planned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ManifestEntry {
-    pub content: ContentRef,
-    pub sha256: Sha256,
-    pub size: u64,
 }
 
 /// Why [`manifest`] failed.
@@ -410,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_sha256_reads_and_writes_as_64_lowercase_hex_digits() {
-        let hash = Sha256::of(b"abc");
+        let hash = sha256_of(b"abc");
         assert_eq!(hash.to_string(), ABC);
         assert_eq!(ABC.parse::<Sha256>(), Ok(hash));
         assert_eq!(serde_json::to_string(&hash).unwrap(), format!("\"{ABC}\""));
@@ -522,11 +448,11 @@ mod tests {
             manifest(&pool, &program).await.unwrap(),
             [ManifestEntry {
                 content: name("append.ps1"),
-                sha256: Sha256::of(M1_SCRIPT),
+                sha256: sha256_of(M1_SCRIPT),
                 size: M1_SCRIPT.len() as u64,
             }]
         );
-        assert_eq!(blob.sha256, Sha256::of(M1_SCRIPT));
+        assert_eq!(blob.sha256, sha256_of(M1_SCRIPT));
         pool.close().await;
     }
 
@@ -583,13 +509,13 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("data/a.txt", Sha256::of(b"a"), 1),
-                ("b.ps1", Sha256::of(b"b2"), 2),
-                ("c.txt", Sha256::of(b"c"), 1),
+                ("data/a.txt", sha256_of(b"a"), 1),
+                ("b.ps1", sha256_of(b"b2"), 2),
+                ("c.txt", sha256_of(b"c"), 1),
             ]
         );
         // The blob that `b.ps1` named before stays in the store.
-        assert!(store.path(&Sha256::of(b"b")).exists());
+        assert!(store.path(&sha256_of(b"b")).exists());
         pool.close().await;
     }
 }

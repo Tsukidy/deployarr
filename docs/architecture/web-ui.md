@@ -8,10 +8,21 @@ The web UI is the only admin interface in the first release. After it, a desktop
 
 - `cargo xtask ui` builds the UI (design decision). It builds `deployarr-ui` for `wasm32-unknown-unknown` in release mode, runs wasm-bindgen's library on the result, and writes `index.html`, `deployarr_ui.js`, and `deployarr_ui_bg.wasm` into a folder. The folder is `ui` in cargo's target folder, or the one that `--out` names. The command empties it first.
 - The build needs the `wasm32-unknown-unknown` target and nothing else. Trunk and `cargo-leptos` each need their own program installed, and download a `wasm-bindgen` command at build time. xtask instead links `wasm-bindgen-cli-support`, pinned to the exact version of the UI's `wasm-bindgen`, so the two change together in one pull request.
-- `deployarr-ui` builds as a library on every target, so `cargo build --workspace` and `cargo test --workspace` need no wasm step. Its tests render the shell to HTML on the host. CI on Linux runs `cargo xtask ui`.
+- `deployarr-ui` builds as a library on every target, so `cargo build --workspace` and `cargo test --workspace` need no wasm step. Its tests render the shell to HTML on the host, and drive the Task sequences screen against a fake admin API. CI on Linux runs `cargo xtask ui`.
 - The server serves the folder that the config's `ui_dir` names. See [Config file](server.md#config-file), which also says where the UI goes on an installed server, on Linux and on Windows. The UI answers every path that no other route takes. A path that names no file gets `index.html`, so a link such as `/task-sequences` opens the app.
 - Until M9 adds staff sign-in, the UI answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403, as the admin API does ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` in the config file it answers every address, and each start logs a warning.
 - The shell shows the product name and a link to each screen. M2 links Deployments and Task sequences.
+
+## Task sequences JSON editor
+
+M2's Task sequences screen edits a sequence as JSON. M8 replaces it with the tree editor and adds version history.
+
+- The screen lists each sequence with its latest version, from `GET /api/v1/admin/task-sequences` ([Admin API](server.md#admin-api)). A click on one opens that version as indented JSON, with its fields in the order that the server writes them. When the text holds edits that no open or save has kept, the browser asks before the open replaces them.
+- Each open and each save takes a number, and only the answer to the latest one changes the editor. A late answer to an earlier click never replaces what a later click asked for.
+- As the text changes, the editor runs `deployarr_core::save::check`, the function that the server's save runs, with the same catalog, images, and readiness defaults. It lists each finding with its severity, its path, and its message. JSON that does not parse shows one error at the field that failed.
+- The server reads no catalog and no images yet, so the editor uses empty ones too. When the server starts to read them, the editor must check with the same ones, or the two report different findings. A test in `deployarr-server` saves samples with errors and checks that the server's findings equal the browser's.
+- **Save** sends the text with `Content-Type: application/json`, and the screen shows the server's answer: the new version and its warnings, or every finding of a refused save. The button stays on while the browser shows an error ([Owner input on #775](https://github.com/Tsukidy/deployarr/issues/775#issuecomment-8001317895)), so the server's check stays the one that decides. It turns off while a save waits for its answer, so a double click stores one version, not two.
+- The browser reads each answer of the admin API into the `deployarr-core` types that the server writes, `SaveAnswer` and `SequenceSummary`. An answer whose status does not fit its body shows as an error, not as a save.
 
 ## Screens
 

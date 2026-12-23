@@ -749,6 +749,7 @@ dependencies = [
  "axum-server",
  "clap",
  "deployarr-core",
+ "deployarr-ui",
  "http-body-util",
  "rcgen",
  "rustls",
@@ -766,6 +767,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "windows-service",
  "windows-sys 0.61.2",
 ]
@@ -778,7 +780,10 @@ version = "0.0.0"
 name = "deployarr-ui"
 version = "0.0.0"
 dependencies = [
+ "deployarr-core",
+ "gloo-net",
  "leptos",
+ "serde_json",
  "wasm-bindgen",
 ]
 

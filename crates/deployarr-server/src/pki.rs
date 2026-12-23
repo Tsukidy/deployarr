@@ -59,7 +59,7 @@ pub struct Pki {
 
 /// The names that every server certificate covers besides the configured
 /// ones, because the admin API answers only loopback by default.
-fn loopback_names() -> [ServerName<'static>; 3] {
+pub(crate) fn loopback_names() -> [ServerName<'static>; 3] {
     [
         ServerName::try_from("localhost").expect("a DNS name"),
         ServerName::try_from("127.0.0.1").expect("an IP address"),

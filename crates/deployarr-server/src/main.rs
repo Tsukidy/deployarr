@@ -33,6 +33,13 @@ enum Command {
     /// Print the private CA's certificate in PEM form. Creates the CA first
     /// if the data folder has none.
     CaCert,
+    /// Write the agent config file, which holds the config's `server_url`
+    /// and the CA certificate. Creates the CA first if the data folder has
+    /// none.
+    AgentConfig {
+        /// The file to write. A file there is replaced.
+        output: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -50,7 +57,7 @@ fn main() -> ExitCode {
             .without_time()
             .init(),
         // The log goes to standard error, so `ca-cert` prints only the PEM.
-        Command::Serve | Command::CaCert => tracing_subscriber::fmt()
+        Command::Serve | Command::CaCert | Command::AgentConfig { .. } => tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(std::io::stderr)
             .with_ansi(std::io::stderr().is_terminal())
@@ -84,6 +91,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::CaCert => {
             let config = Config::load(&cli.config)?;
             print!("{}", deployarr_server::ca_cert_pem(&config)?);
+            Ok(())
+        }
+        Command::AgentConfig { output } => {
+            let config = Config::load(&cli.config)?;
+            deployarr_server::write_agent_config(&config, &output)?;
+            info!(file = %output.display(), "wrote the agent config file");
             Ok(())
         }
     }
