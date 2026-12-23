@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
 use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
+use deployarr_core::deployment::DeploymentId;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Program;
@@ -56,7 +57,7 @@ pub enum Outcome {
     /// The PC already had a running deployment whose agent had made a call
     /// with its credential. It holds the deployment's ID, and no
     /// credential.
-    Running(Uuid),
+    Running(DeploymentId),
     /// It created a deployment and stored it as Failed.
     Failed(FailedDeployment),
     /// No pre-staged record matches a usable MAC address, and it created no
@@ -251,14 +252,14 @@ async fn insert(
     } = planned;
     Ok(Some(match result {
         Ok((program, manifest)) => Outcome::Created(Registered {
-            deployment_id: id,
+            deployment_id: DeploymentId(id),
             program,
             variables,
             manifest,
             credential,
         }),
         Err(error) => Outcome::Failed(FailedDeployment {
-            deployment_id: id,
+            deployment_id: DeploymentId(id),
             error,
         }),
     }))
@@ -280,8 +281,9 @@ async fn resume(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<Option<Out
     let Some((id, program, variables, used)) = row else {
         return Ok(None);
     };
-    let deployment_id =
-        Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?;
+    let deployment_id = DeploymentId(
+        Uuid::try_parse(&id).with_context(|| format!("the stored deployment ID {id:?}"))?,
+    );
     if used {
         return Ok(Some(Outcome::Running(deployment_id)));
     }
@@ -539,7 +541,7 @@ mod tests {
             panic!("no deployment");
         };
 
-        let id = registered.deployment_id;
+        let id = registered.deployment_id.0;
         assert!(authorize(&pool, id, &registered.credential).await.unwrap());
         let other = Credential::from_random_bytes([7; 32]);
         assert!(!authorize(&pool, id, &other).await.unwrap());
@@ -559,7 +561,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            matches!(again, Outcome::Running(running) if running == id),
+            matches!(again, Outcome::Running(running) if running.0 == id),
             "{again:?}"
         );
         assert!(authorize(&pool, id, &registered.credential).await.unwrap());
