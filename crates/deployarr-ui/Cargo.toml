@@ -11,11 +11,18 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The editor checks a task sequence with the save check that the server runs.
+deployarr-core = { path = "../deployarr-core" }
 leptos = { version = "0.8", features = ["csr"] }
+serde_json = "1"
 # `cargo xtask ui` runs wasm-bindgen's library, which must be the exact
 # version of this crate. Change both together, with xtask's
 # `wasm-bindgen-cli-support`.
 wasm-bindgen = "=0.2.130"
+
+# The screens call the admin API with the browser's `fetch`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-net = { version = "0.6", default-features = false, features = ["http"] }
 
 # The tests render the shell to HTML on the host, which takes `ssr`.
 [dev-dependencies]

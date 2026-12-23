@@ -50,6 +50,9 @@ windows-service = "0.8"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_EventLog"] }
 
 [dev-dependencies]
+# A test checks that the web UI's editor reports the same findings as a
+# save.
+deployarr-ui = { path = "../deployarr-ui" }
 # The health test reads the route with the platform's own verifier, which
 # trusts the system roots alone, to show that the server is refused.
 rustls-platform-verifier = "0.7"

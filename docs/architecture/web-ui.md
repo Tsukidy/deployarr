@@ -13,6 +13,16 @@ The web UI is the only admin interface in the first release. After it, a desktop
 - Until M9 adds staff sign-in, the UI answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403, as the admin API does ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` in the config file it answers every address, and each start logs a warning.
 - The shell shows the product name and a link to each screen. M2 links Deployments and Task sequences.
 
+## Task sequences JSON editor
+
+M2's Task sequences screen edits a sequence as JSON. M8 replaces it with the tree editor and adds version history.
+
+- The screen lists each sequence with its latest version, from `GET /api/v1/admin/task-sequences` ([Admin API](server.md#admin-api)). A click on one opens that version as indented JSON, with its fields in the order that the server writes them.
+- As the text changes, the editor runs `deployarr_core::save::check`, the function that the server's save runs, with the same catalog, images, and readiness defaults. It lists each finding with its severity, its path, and its message. JSON that does not parse shows one error at the field that failed.
+- The server reads no catalog and no images yet, so the editor uses empty ones too. When the server starts to read them, the editor must check with the same ones, or the two report different findings. A test in `deployarr-server` saves samples with errors and checks that the server's findings equal the browser's.
+- **Save** sends the text with `Content-Type: application/json`, and the screen shows the server's answer: the new version and its warnings, or every finding of a refused save. The button stays on while the browser shows an error (design decision), so the server's check stays the one that decides.
+- The browser reads each answer of the admin API into the `deployarr-core` types that the server writes, `SaveAnswer` and `SequenceSummary`. An answer whose status does not fit its body shows as an error, not as a save.
+
 ## Screens
 
 The screens are these:
