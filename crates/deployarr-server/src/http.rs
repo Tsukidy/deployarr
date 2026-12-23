@@ -278,7 +278,9 @@ async fn upload_content(
 /// facts the body holds, as [`deployments::register`] says. Answers 201
 /// with a new deployment, 200 with the PC's running deployment and a new
 /// credential while its agent has made no call, 409 with the running
-/// deployment's ID and no credential after that call, 404 with no match,
+/// deployment's ID and no credential after that call, 201 with a new Failed
+/// deployment, 200 with the PC's latest Failed deployment when the plan
+/// failed the same way from the same inputs, 404 with no match,
 /// 409 when records match more than one MAC address, or 422 when the body
 /// does not parse.
 ///
@@ -330,6 +332,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
             RegisterAnswer::Running { deployment_id },
         ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::FailedAgain(failed)) => (StatusCode::OK, RegisterAnswer::Failed(failed)),
         Ok(Outcome::NoMatch) => (StatusCode::NOT_FOUND, RegisterAnswer::NoMatch),
         Ok(Outcome::Ambiguous(macs)) => (
             StatusCode::CONFLICT,
@@ -1592,11 +1595,189 @@ mod tests {
             (state.as_str(), error.as_str(), program),
             ("failed", expected, None)
         );
-        // A failed deployment is not running, so the next registration makes
-        // a new one, which fails too.
+        // Registrations that fail the same way from the same inputs answer
+        // that deployment and store nothing.
+        for _ in 0..4 {
+            let (status, again) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again["failed"], *failed);
+        }
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "failed".to_owned())]
+        );
+    }
+
+    /// The error of a registration whose sequence names `name`, which the
+    /// content library does not hold.
+    fn missing(name: &str) -> String {
+        format!("the content library holds no file named `{name}`, which a step names")
+    }
+
+    impl Api {
+        /// Registers, expects a new Failed deployment, and returns the
+        /// `failed` answer.
+        async fn failed(&self, macs: &[&str]) -> Value {
+            let (status, answer) = self.register(macs).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            answer["failed"].clone()
+        }
+
+        /// Each stored deployment as `(id, sequence_id, sequence_version,
+        /// state)`.
+        async fn pinned(&self) -> Vec<(String, String, i64, String)> {
+            sqlx::query_as(
+                "SELECT id, sequence_id, sequence_version, state FROM deployments \
+                 ORDER BY rowid",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repeated_failing_registration_stores_one_failed_deployment() {
+        let api = Api::new("http-register-failed-again", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+
+        let failed = api.failed(&[PC_MAC]).await;
+        assert_eq!(failed["error"], missing("scripts/append.ps1"));
+        for _ in 0..4 {
+            let (status, again) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            assert_eq!(again, json!({ "failed": failed }));
+        }
+        let id = failed["deployment_id"].as_str().unwrap();
+        assert_eq!(
+            api.deployments().await,
+            [(id.to_owned(), PC_MAC.to_owned(), "failed".to_owned())]
+        );
+
+        // The upload of the missing content takes effect at once.
+        api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        assert_ne!(registered["deployment_id"], failed["deployment_id"]);
+        assert_eq!(api.deployments().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_sequence_version_that_still_fails_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-version", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let first = api.failed(&[PC_MAC]).await;
+
+        api.save(&script_sequence_json("W11", "[]")).await;
+        let second = api.failed(&[PC_MAC]).await;
+
+        assert_ne!(second["deployment_id"], first["deployment_id"]);
+        assert_eq!(second["error"], first["error"]);
+        let pinned: Vec<(String, i64)> = api
+            .pinned()
+            .await
+            .into_iter()
+            .map(|(id, _, version, _)| (id, version))
+            .collect();
+        assert_eq!(
+            pinned,
+            [
+                (first["deployment_id"].as_str().unwrap().to_owned(), 1),
+                (second["deployment_id"].as_str().unwrap().to_owned(), 2),
+            ]
+        );
+        // The next registration answers the deployment that pins version 2.
         let (status, again) = api.register(&[PC_MAC]).await;
-        assert_eq!(status, StatusCode::CREATED);
-        assert_ne!(again["failed"]["deployment_id"], failed["deployment_id"]);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["failed"], second);
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_another_error_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-error", false).await;
+        // The sequence names two scripts, and the content library holds
+        // neither, so the error names the first.
+        let mut document: Value = serde_json::from_str(&script_sequence_json("W11", "[]")).unwrap();
+        let mut second = document["root"]["children"][0].clone();
+        second["step"]["meta"]["id"] = json!("00000000-0000-4000-8000-000000000003");
+        second["step"]["action"]["run_powershell"]["script"] = json!("scripts/second.ps1");
+        document["root"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        let (status, answer) = api.save(&document.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let record = json!({ "mac": PC_MAC, "task_sequence": "W11" });
+        api.create_record(&record.to_string()).await;
+        let first = api.failed(&[PC_MAC]).await;
+        assert_eq!(first["error"], missing("scripts/append.ps1"));
+
+        api.upload("scripts/append.ps1", APPEND, LOOPBACK_V4).await;
+        let again = api.failed(&[PC_MAC]).await;
+
+        assert_eq!(again["error"], missing("scripts/second.ps1"));
+        assert_ne!(again["deployment_id"], first["deployment_id"]);
+        assert_eq!(api.deployments().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_record_made_again_with_other_inputs_stores_a_new_failed_deployment() {
+        let api = Api::new("http-register-failed-record", false).await;
+        api.save(&script_sequence_json("W11", "[]")).await;
+        api.save(&script_sequence_json("W10", "[]")).await;
+        let record = |sequence: &str, name: &str| {
+            json!({
+                "mac": PC_MAC,
+                "task_sequence": sequence,
+                "variables": [{ "name": "ComputerName", "value": { "scalar": name } }],
+            })
+            .to_string()
+        };
+        let delete = async || {
+            let (status, _) = api
+                .send(
+                    Method::DELETE,
+                    &format!("/pre-staged-records/{PC_MAC}"),
+                    "",
+                    LOOPBACK_V4,
+                )
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        };
+        api.create_record(&record("W11", "PC-042")).await;
+        let first = api.failed(&[PC_MAC]).await;
+
+        // A changed variable.
+        delete().await;
+        api.create_record(&record("W11", "PC-043")).await;
+        let changed = api.failed(&[PC_MAC]).await;
+
+        // Another task sequence that fails with the same error, at the same
+        // version.
+        delete().await;
+        api.create_record(&record("W10", "PC-043")).await;
+        let other = api.failed(&[PC_MAC]).await;
+
+        assert_eq!(first["error"], changed["error"]);
+        assert_eq!(changed["error"], other["error"]);
+        let ids: std::collections::BTreeSet<&str> = [&first, &changed, &other]
+            .into_iter()
+            .map(|failed| failed["deployment_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        let sequences: Vec<(String, i64)> = api
+            .pinned()
+            .await
+            .into_iter()
+            .map(|(_, sequence, version, _)| (sequence, version))
+            .collect();
+        assert_eq!(
+            sequences,
+            [("W11".into(), 1), ("W11".into(), 1), ("W10".into(), 1)]
+        );
     }
 
     #[tokio::test]

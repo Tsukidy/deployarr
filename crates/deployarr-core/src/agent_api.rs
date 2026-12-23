@@ -192,7 +192,9 @@ pub enum RegisterAnswer {
     /// The PC has a running deployment. The agent runs its program.
     Registered(Registered),
     /// The server created the deployment and stored it as Failed before the
-    /// PC's disk changed, such as when a sequence default fails.
+    /// PC's disk changed, such as when a sequence default fails. A
+    /// registration that fails the same way from the same inputs gets the
+    /// same deployment again.
     Failed(FailedDeployment),
     /// No pre-staged record matches a usable fact, and the server created no
     /// deployment.
