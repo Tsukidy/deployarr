@@ -843,6 +843,9 @@ def timer(d, request="missing.sdi"):
     if prev is not None:
         black = " black" if prev["black"] else ""
         out.append(f"frame_before={prev['n']:04d} time={prev['time']} text_set={prev['tid']}{black}")
+        # A lit frame before with the same text set: the screen was already up before the request.
+        if not prev["black"] and prev["tid"] == err["tid"]:
+            out.append("NOTE the first lit frame at or after the request continues a screen that was up before it")
     else:
         out.append("frame_before=none")
     t_err = err["t"] if err else None

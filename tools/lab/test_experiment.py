@@ -698,6 +698,20 @@ class TimerTest(unittest.TestCase):
         self.assertEqual(self.line(out, "error_earliest="),
                          f"error_earliest={iso(T0)} (the later of the request and the frame before)")
 
+    def test_a_screen_that_was_up_before_the_request_gives_a_note(self):
+        note = "NOTE the first lit frame at or after the request continues a screen that was up before it"
+        # The screen before the request is still up in the first frame after it. The frame chosen stays.
+        shots = [(1, T0 - 1, "aaa"), (2, T0 + 0.4, "aaa"), (3, T0 + 1.4, "bbb")]
+        d = timer_run(self.d, "error+180", shots, self.RRQS, stamps={"stop": T0 + 10.5})
+        out = experiment.timer(d)
+        self.assertTrue(self.line(out, "error_frame=").startswith(f"error_frame=0002 time={iso(T0 + 0.4)} text_set=aaa "))
+        self.assertEqual(out[out.index(self.line(out, "frame_before=")) + 1], note)
+        # A lit frame before with another text set, or a black one, gives no note.
+        for name, first in (("other", "ccc"), ("black", None)):
+            d = timer_run(Path(self.tmp.name) / name, "error+180", [(1, T0 - 1, first)] + shots[1:], self.RRQS,
+                          stamps={"stop": T0 + 10.5})
+            self.assertNotIn(note, experiment.timer(d))
+
     def test_a_missing_part_gives_a_line_that_names_it(self):
         self.d.mkdir()
         (self.d / "times.txt").write_text("stop-rule=error+180 shots=0\n")
