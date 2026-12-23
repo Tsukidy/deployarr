@@ -6,24 +6,14 @@
 //! the number that the server gave it.
 
 use anyhow::{Context, bail};
+use deployarr_core::save::SequenceSummary as Summary;
 use deployarr_core::sequence::{AuthoredSequence, TaskSequenceId};
-use serde::Serialize;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 
 /// How many times a save retries when another save took its version number
 /// first.
 const SAVE_ATTEMPTS: usize = 16;
-
-/// A sequence in the list that the admin API gives.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Summary {
-    pub id: TaskSequenceId,
-    /// The name in the latest version.
-    pub name: String,
-    /// The latest version. Every version from 1 to this one is stored.
-    pub latest_version: u32,
-}
 
 /// Stores `sequence` as the next version of its ID, and returns the version
 /// number. The stored document holds that number as its `version`.

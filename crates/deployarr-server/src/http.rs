@@ -687,6 +687,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_browser_and_the_server_report_the_same_findings() {
+        let api = Api::new("http-same-findings", false).await;
+        let mut with_warning: Value = serde_json::from_str(&with_restart_in_win_pe(
+            &sequence_json("W11", "Windows 11", 1),
+        ))
+        .unwrap();
+        // The server's catalog is empty, so an add-on step is a warning, and
+        // the sample holds both severities.
+        with_warning["root"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "step": {
+                "meta": {
+                    "id": "00000000-0000-4000-8000-000000000005",
+                    "name": "Register",
+                    "enabled": true,
+                    "continue_on_error": false,
+                },
+                "run_in": "full_os",
+                "action": { "add_on": {
+                    "addon": "acme.autopilot",
+                    "kind": "register",
+                    "config_version": 1,
+                    "config": {},
+                } },
+            } }));
+        let samples = [
+            with_restart_in_win_pe(&sequence_json("W11", "Windows 11", 1)),
+            with_warning.to_string(),
+            sequence_json("W11", "Windows 11", 1).replace("\"win_pe\"", "\"nowhere\""),
+        ];
+
+        let mut severities = Vec::new();
+        for sample in samples {
+            let (status, body) = api
+                .send(Method::POST, "/task-sequences", &sample, LOOPBACK_V4)
+                .await;
+            let from_server = deployarr_ui::editor::read_save(status.as_u16(), &body).unwrap();
+            let in_browser = deployarr_ui::editor::check(&sample).unwrap_err();
+
+            assert_eq!(in_browser, from_server, "{sample}");
+            assert_eq!(
+                deployarr_ui::editor::check_findings(&sample),
+                deployarr_ui::editor::shown(&from_server),
+                "{sample}"
+            );
+            severities.push(
+                deployarr_ui::editor::shown(&from_server)
+                    .iter()
+                    .map(deployarr_ui::editor::Shown::severity_text)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(
+            severities,
+            [
+                vec!["error", "error"],
+                vec!["error", "error", "warning"],
+                vec!["error"],
+            ]
+        );
+        assert_eq!(api.get("/task-sequences").await.1, "[]");
+    }
+
+    #[tokio::test]
     async fn a_save_needs_a_json_content_type() {
         let api = Api::new("http-content-type", false).await;
         let document = sequence_json("W11", "Windows 11", 1);

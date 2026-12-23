@@ -1,6 +1,6 @@
-//! The serde forms of a save: each finding of [`validate`], and the answer
-//! that the admin API gives to a save. The server writes them, and the web UI
-//! reads them, so both share these types.
+//! The serde forms of a save: each finding of [`validate`], the answer that
+//! the admin API gives to a save, and each sequence in its list. The server
+//! writes them, and the web UI reads them, so both share these types.
 //!
 //! [`check`] runs the save check that the server runs: it parses the JSON
 //! with [`AuthoredSequence::from_json`], checks it with [`validate`], and
@@ -77,6 +77,21 @@ pub enum SaveAnswer {
     /// The JSON does not parse as a task sequence, so the server stored
     /// nothing.
     Unreadable(ParseError),
+}
+
+/// A sequence in the list that the admin API gives.
+///
+/// ```json
+/// {"id": "W11-PRO-STD", "name": "Windows 11 Pro", "latest_version": 3}
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceSummary {
+    pub id: TaskSequenceId,
+    /// The name in the latest version.
+    pub name: String,
+    /// The latest version. Every version from 1 to this one is stored.
+    pub latest_version: u32,
 }
 
 /// A sequence that passed [`check`], with its warnings.
