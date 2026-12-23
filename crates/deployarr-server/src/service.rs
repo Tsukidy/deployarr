@@ -28,6 +28,8 @@ use windows_service::{define_windows_service, service_dispatcher};
 use crate::{Config, STOP_GRACE};
 
 pub mod event_log;
+#[cfg(test)]
+mod tests;
 
 /// The service's name.
 pub const NAME: &str = "DeployarrServer";
@@ -76,6 +78,11 @@ define_windows_service!(ffi_service_main, service_main);
 /// and `run` would read no outcome. The report is the thread's last step, so
 /// `run` needs no way to wait for the thread, which the dispatcher starts
 /// and does not hand to `run`.
+///
+/// When the thread cannot report the stopped state, the dispatcher would
+/// wait for it forever and `run` would not return. So the thread ends the
+/// process with [`UNREPORTED_EXIT`] instead, after it logs the errors. See
+/// [`report_stopped`].
 fn service_main(_arguments: Vec<OsString>) {
     let mut status = None;
     let outcome = serve(&mut status);
@@ -84,16 +91,48 @@ fn service_main(_arguments: Vec<OsString>) {
     }
     let exit = if outcome.is_ok() { 0 } else { FAILED };
     *OUTCOME.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
-    // Without a status handle the service control manager never saw the
-    // service start, and the thread has nothing to report.
+    let end = report_stopped(status, |status| {
+        report(status, ServiceState::Stopped, exit, Duration::ZERO)
+    });
+    if let End::Exit(code) = end {
+        std::process::exit(code);
+    }
+}
+
+/// The process exit code when the service's thread cannot report the stopped
+/// state: [`FAILED`].
+const UNREPORTED_EXIT: i32 = FAILED as i32;
+
+/// How the service's thread ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The thread returns, and `run` returns the stored outcome.
+    Return,
+    /// The thread ends the process with this exit code, because the
+    /// dispatcher would wait for a stopped report that never comes.
+    Exit(i32),
+}
+
+/// Reports the stopped state through `status` with `report`, and says how
+/// the thread ends.
+///
+/// With no status handle, the control handler did not register or the
+/// service started twice, so the service control manager never saw the
+/// service start and cannot read a stopped state. When `report` fails, the
+/// service control manager did not read it either. Both end the process with
+/// [`UNREPORTED_EXIT`]. A failed report's error is logged first. The service
+/// control manager then sees a process that ended without reporting the
+/// stopped state, and gets no service-specific exit code.
+fn report_stopped<H>(status: Option<H>, report: impl FnOnce(H) -> anyhow::Result<()>) -> End {
     let Some(status) = status else {
-        return;
+        return End::Exit(UNREPORTED_EXIT);
     };
-    if let Err(error) = report(status, ServiceState::Stopped, exit, Duration::ZERO) {
-        // The service control manager did not read the stopped state, so the
-        // dispatcher keeps waiting for it and `run` does not return. The
-        // process does not exit, and the error is only logged.
-        log(&error);
+    match report(status) {
+        Ok(()) => End::Return,
+        Err(error) => {
+            log(&error);
+            End::Exit(UNREPORTED_EXIT)
+        }
     }
 }
 

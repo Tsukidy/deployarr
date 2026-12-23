@@ -13,11 +13,13 @@ use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use axum_server::Handle;
 use deployarr_core::agent_api::AgentConfig;
+use deployarr_core::save::CheckInputs;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tokio::task::JoinSet;
@@ -85,6 +87,11 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         admin_allow_remote: config.admin_allow_remote,
         ui_dir: config.ui_dir.clone(),
         content,
+        // The server stores no images, add-ons, or readiness settings yet,
+        // so the save check and planning read an empty catalog, no images,
+        // and the built-in readiness defaults. The tickets that store them
+        // fill them in here.
+        check_inputs: Arc::new(CheckInputs::default()),
     };
     let tls = http::tls_config(&pki)?;
     let handle = Handle::new();

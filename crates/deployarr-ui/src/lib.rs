@@ -7,11 +7,11 @@
 pub mod api;
 pub mod editor;
 
-use deployarr_core::save::{SaveAnswer, SequenceSummary};
+use deployarr_core::save::{CheckInputs, SaveAnswer, SequenceSummary};
 use deployarr_core::sequence::TaskSequenceId;
 use leptos::prelude::*;
 
-use crate::editor::{ApiError, Shown};
+use crate::editor::{ApiError, BrowserCheck, Shown};
 
 /// A screen that the shell links to.
 pub struct Screen {
@@ -92,6 +92,8 @@ pub fn Shell() -> impl IntoView {
 struct SequenceEditor {
     /// `None` until the list loads.
     sequences: RwSignal<Option<Result<Vec<SequenceSummary>, ApiError>>>,
+    /// The save check's inputs from the server. `None` until they load.
+    inputs: RwSignal<Option<Result<CheckInputs, ApiError>>>,
     /// The text in the editor.
     text: RwSignal<String>,
     /// The text as the last open or save left it.
@@ -108,6 +110,7 @@ impl SequenceEditor {
     fn new() -> Self {
         Self {
             sequences: RwSignal::new(None),
+            inputs: RwSignal::new(None),
             text: RwSignal::new(String::new()),
             kept: RwSignal::new(String::new()),
             server: RwSignal::new(None),
@@ -135,6 +138,12 @@ impl SequenceEditor {
     fn reload(self) {
         api::spawn(async move {
             self.sequences.set(Some(api::list().await));
+        });
+    }
+
+    fn load_inputs(self) {
+        api::spawn(async move {
+            self.inputs.set(Some(api::check_inputs().await));
         });
     }
 
@@ -210,7 +219,11 @@ fn confirm_discard() -> bool {
 pub fn TaskSequences() -> impl IntoView {
     let editor = SequenceEditor::new();
     let text = editor.text;
-    let findings = Memo::new(move |_| text.with(|text| editor::check_findings(text)));
+    let inputs = editor.inputs;
+    let check = Memo::new(move |_| {
+        text.with(|text| inputs.with(|inputs| editor::browser_check(text, inputs.as_ref())))
+    });
+    editor.load_inputs();
     editor.reload();
 
     let open = move |id: TaskSequenceId, version: u32| {
@@ -260,12 +273,34 @@ pub fn TaskSequences() -> impl IntoView {
                 on:input=move |event| text.set(event_target_value(&event))
             ></textarea>
             <h3>"Findings in this browser"</h3>
-            {move || view! { <Findings findings=findings.get()/> }}
+            {move || view! { <BrowserFindings check=check.get()/> }}
             <button on:click=move |_| editor.save() disabled=move || editor.saving.get()>
                 "Save"
             </button>
             {move || editor.server.get().map(|answer| view! { <ServerAnswer answer/> })}
         </section>
+    }
+}
+
+/// The findings of the check in the browser, or why the browser does not
+/// check. Save stays on either way, because the server checks every save.
+#[component]
+pub fn BrowserFindings(check: BrowserCheck) -> impl IntoView {
+    match check {
+        BrowserCheck::Loading => view! {
+            <p class="findings">
+                "The browser does not check yet, because the server's save check inputs have not loaded."
+            </p>
+        }
+        .into_any(),
+        BrowserCheck::Unavailable(error) => view! {
+            <p class="error">
+                "The browser cannot check, because the server's save check inputs did not load: "
+                {error.to_string()}
+            </p>
+        }
+        .into_any(),
+        BrowserCheck::Findings(findings) => view! { <Findings findings/> }.into_any(),
     }
 }
 
@@ -466,6 +501,73 @@ mod tests {
 
             assert_eq!(fake::posted(), Vec::<String>::new());
         });
+    }
+
+    const INPUTS: &str = r#"{"catalog": {}, "images": {}, "readiness": READINESS}"#;
+
+    fn inputs_body() -> String {
+        INPUTS.replace(
+            "READINESS",
+            &serde_json::to_string(&CheckInputs::default().readiness).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_screen_loads_the_check_inputs_from_the_admin_api() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let screen = SequenceEditor::new();
+            assert_eq!(screen.inputs.get_untracked(), None);
+            fake::answer("GET", editor::CHECK_INPUTS_URL, 200, &inputs_body());
+
+            screen.load_inputs();
+
+            assert_eq!(
+                screen.inputs.get_untracked(),
+                Some(Ok(CheckInputs::default()))
+            );
+
+            fake::answer("GET", editor::CHECK_INPUTS_URL, 500, "");
+            screen.load_inputs();
+            assert_eq!(
+                screen.inputs.get_untracked(),
+                Some(Err(ApiError::new("the server answered 500")))
+            );
+        });
+    }
+
+    #[test]
+    fn the_browser_lists_no_findings_until_the_inputs_load() {
+        let html = view! { <BrowserFindings check=BrowserCheck::Loading/> }.to_html();
+
+        assert!(html.contains("The browser does not check yet"), "{html}");
+        assert!(!html.contains("No findings."), "{html}");
+        assert!(!html.contains("<ul"), "{html}");
+
+        // A sequence with an error shows no finding while the inputs have not
+        // loaded.
+        let check = editor::browser_check("{ not json", None);
+        let html = view! { <BrowserFindings check/> }.to_html();
+        assert!(!html.contains("<li"), "{html}");
+    }
+
+    #[test]
+    fn a_failed_load_of_the_inputs_shows_its_error_and_keeps_save() {
+        let html = view! { <Page path=TASK_SEQUENCES.to_owned()/> }.to_html();
+
+        // Outside a browser and with no fake answer, the call fails.
+        assert!(
+            html.contains(
+                r#"<p class="error">The browser cannot check, because the server's save check inputs did not load: "#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("the UI calls the admin API only in a browser</p>"),
+            "{html}"
+        );
+        assert!(!html.contains("No findings."), "{html}");
+        assert!(html.contains(">Save</button>"), "{html}");
     }
 
     #[test]

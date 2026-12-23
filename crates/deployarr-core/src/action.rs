@@ -1407,7 +1407,8 @@ pub struct ProcessorCheck {
 }
 
 /// The readiness check defaults of one image kind: every check set.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KindDefaults {
     pub memory: MemoryCheck,
     pub disk: DiskCheck,
@@ -1440,7 +1441,8 @@ impl KindDefaults {
 /// minimum inside each kind, with the UEFI and TPM checks set to warn. The
 /// Secure Boot check warns for every kind, because Windows 11 requires
 /// firmware that can run Secure Boot, not Secure Boot turned on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReadinessDefaults {
     pub windows_11: KindDefaults,
     pub windows_10: KindDefaults,

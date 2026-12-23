@@ -4,8 +4,8 @@ This page records whether a Windows 10 22H2 image has inbox drivers for virtio d
 
 ## The lab's image was not read
 
-- The ESD stands in for the lab's Windows 10 22H2 ISO, which this page did not read. [Test lab](../roadmap.md#test-lab) names that ISO as the Windows 10 22H2 multi-edition x64 ISO from Microsoft's download page. The repository records no file name, hash, or build for the ISO that the lab uses.
-- The ESD's file name gives build 19045.3803, and its XML gives version 10.0.19041 with `SPBUILD` 3803. How the lab's ISO's build differs from it is not recorded.
+- The ESD stands in for the lab's Windows 10 22H2 ISO, which this page did not read. [Test lab](../roadmap.md#test-lab) names that ISO as the Windows 10 22H2 multi-edition x64 ISO from Microsoft's download page. The table under [The Windows 10 and Windows Server images](../lab-setup.md#the-windows-10-and-windows-server-images) records the lab's ISO as `Win10_22H2_English_x64v1.iso`, with its size and SHA-256. It records that the ISO's `sources\install.wim` gives build 19041 with service build 2965.
+- The ESD's file name gives build 19045.3803, and its XML gives version 10.0.19041 with `SPBUILD` 3803. So the lab's ISO is an older service build than the ESD, 2965 against 3803.
 - An agent fetches the lab's ISO only from a link that a person gives it ([6. Get the Windows files](../lab-setup.md#6-get-the-windows-files)). The owner chose this ESD as a same-release stand-in in the [Owner input comment on #615](https://github.com/Tsukidy/deployarr/issues/615#issuecomment-7578252119).
 - Any claim about the lab's own Windows 10 ISO that rests on this page is inferred.
 
@@ -53,5 +53,5 @@ The other images the lab uses are on [Windows Server 2025 evaluation ISO 26100.1
 
 ## What changes in deployarr
 
-1. The virtio bullet in [Test lab](../roadmap.md#test-lab) says that Windows 10 22H2 has no inbox drivers for the virtio devices it meets, as an inference that rests on general statements, and that nobody has read the INF files. For Windows 10 22H2, cite this page instead. No INF file in the WinPE, Setup, Home, or Pro image of the 22H2 ESD 19045.3803 names a `PCI\VEN_1AF4` ID. The claim about the lab's ISO stays inferred, because its build is not recorded, as [The lab's image was not read](#the-labs-image-was-not-read) says. The wording that covers all three releases belongs in the roadmap pull request that follows #615.
+1. The virtio bullet in [Test lab](../roadmap.md#test-lab) says that Windows 10 22H2 has no inbox drivers for the virtio devices it meets, as an inference that rests on general statements, and that nobody has read the INF files. For Windows 10 22H2, cite this page instead. No INF file in the WinPE, Setup, Home, or Pro image of the 22H2 ESD 19045.3803 names a `PCI\VEN_1AF4` ID. The claim about the lab's ISO stays inferred, because this page did not read the ISO and its service build differs from the ESD's, as [The lab's image was not read](#the-labs-image-was-not-read) says. The wording that covers all three releases belongs in the roadmap pull request that follows #615.
 2. Record the file name, SHA-256, and build of the lab's Windows 10 ISO in the table under [The Windows 10 and Windows Server images](../lab-setup.md#the-windows-10-and-windows-server-images), as that page does for the Windows Server ISO. A later reader can then tell whether this stand-in matches the lab's build.

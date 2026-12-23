@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
-    ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE,
-    NO_ERROR,
+    ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_HANDLE, ERROR_SERVICE_DOES_NOT_EXIST,
+    ERROR_SERVICE_MARKED_FOR_DELETE, NO_ERROR,
 };
 use windows::Win32::Storage::FileSystem::DELETE;
 use windows::Win32::System::Services::{
@@ -37,6 +37,9 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 use crate::deployment::{self, Paths};
 use crate::process::push_arg;
 use crate::reboot::WindowsReboot;
+
+#[cfg(test)]
+mod tests;
 
 /// What the end of a run does to the agent's service.
 ///
@@ -273,7 +276,9 @@ pub fn set_demand_start() -> windows::core::Result<()> {
 
 /// Hands the process to the service control manager, which runs the
 /// deployment with the content in `content` as the `DeployarrAgent` service.
-/// Returns when the service stops.
+/// Returns when the service stops. When the service cannot report the
+/// stopped state, its thread ends the process with exit code 1 instead, so
+/// this does not return.
 ///
 /// # Errors
 ///
@@ -297,15 +302,22 @@ pub fn dispatch(content: PathBuf) -> windows::core::Result<()> {
 
 /// The service's entry point, which the service control manager calls on a
 /// thread of its own.
+///
+/// The dispatcher in [`dispatch`] returns only after the service reports
+/// `SERVICE_STOPPED`. So when the thread cannot make that report, it ends the
+/// process with [`UNREPORTED_EXIT`] instead of returning. The service control
+/// manager then counts a failure.
 extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
-    // SAFETY: the name is NUL-terminated, and the handler needs no context.
-    let Ok(status) = (unsafe { RegisterServiceCtrlHandlerExW(NAME_W, Some(handler), None) }) else {
-        return;
-    };
-    set_status(status, SERVICE_RUNNING, NO_ERROR.0, 0);
-    // `deployment::run` writes why a run failed to the agent's log. A run
-    // that restarts Windows has not failed.
-    let finished = match (CONTENT.get(), Paths::system()) {
+    if let End::Exit(code) = serve(&mut WindowsStatus::default(), run_deployment) {
+        std::process::exit(code);
+    }
+}
+
+/// Runs the deployment in the service's content folder, and returns whether
+/// it ended without an error. `deployment::run` writes why a run failed to
+/// the agent's log. A run that restarts Windows has not failed.
+fn run_deployment() -> bool {
+    match (CONTENT.get(), Paths::system()) {
         (Some(content), Ok(paths)) => deployment::run(
             content,
             &paths,
@@ -314,16 +326,108 @@ extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         )
         .is_ok(),
         _ => false,
-    };
-    if finished {
-        set_status(status, SERVICE_STOPPED, NO_ERROR.0, 0);
+    }
+}
+
+/// The process exit code when the service's thread cannot report the stopped
+/// state.
+const UNREPORTED_EXIT: i32 = 1;
+
+/// How the service's thread ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The thread returns, and the dispatcher returns after it.
+    Return,
+    /// The thread ends the process with this exit code, because the
+    /// dispatcher would wait for a stopped report that never comes.
+    Exit(i32),
+}
+
+/// The calls through which the service's thread reports its state to the
+/// service control manager.
+///
+/// [`WindowsStatus`] is the real one. Tests use a fake that fails on
+/// request.
+trait StatusReport {
+    /// Registers the service's control handler.
+    ///
+    /// # Errors
+    ///
+    /// Any error from the registration.
+    fn register(&mut self) -> windows::core::Result<()>;
+
+    /// Reports `state`, with `exit` as the Win32 exit code and `specific` as
+    /// the service-specific exit code.
+    ///
+    /// # Errors
+    ///
+    /// Any error from the report.
+    fn report(
+        &mut self,
+        state: SERVICE_STATUS_CURRENT_STATE,
+        exit: u32,
+        specific: u32,
+    ) -> windows::core::Result<()>;
+}
+
+/// Registers the control handler, reports the running state, runs `run`,
+/// and reports the stopped state with its result.
+///
+/// A failed report of the running state changes nothing, because the run
+/// still goes on and ends with the stopped report. When the handler does not
+/// register, the thread runs no deployment. When the handler does not
+/// register or the stopped report fails, the service control manager never
+/// gets the stopped state, so the thread must end the process.
+fn serve(status: &mut dyn StatusReport, run: impl FnOnce() -> bool) -> End {
+    if status.register().is_err() {
+        return End::Exit(UNREPORTED_EXIT);
+    }
+    let _ = status.report(SERVICE_RUNNING, NO_ERROR.0, 0);
+    let (exit, specific) = if run() {
+        (NO_ERROR.0, 0)
     } else {
-        set_status(
-            status,
-            SERVICE_STOPPED,
-            ERROR_SERVICE_SPECIFIC_ERROR,
-            RUN_FAILED,
-        );
+        (ERROR_SERVICE_SPECIFIC_ERROR, RUN_FAILED)
+    };
+    match status.report(SERVICE_STOPPED, exit, specific) {
+        Ok(()) => End::Return,
+        Err(_) => End::Exit(UNREPORTED_EXIT),
+    }
+}
+
+/// The [`StatusReport`] of the `DeployarrAgent` service, through
+/// `RegisterServiceCtrlHandlerExW` and `SetServiceStatus`.
+#[derive(Debug, Default)]
+struct WindowsStatus(Option<SERVICE_STATUS_HANDLE>);
+
+impl StatusReport for WindowsStatus {
+    fn register(&mut self) -> windows::core::Result<()> {
+        // SAFETY: the name is NUL-terminated, and the handler needs no
+        // context.
+        self.0 = Some(unsafe { RegisterServiceCtrlHandlerExW(NAME_W, Some(handler), None) }?);
+        Ok(())
+    }
+
+    fn report(
+        &mut self,
+        state: SERVICE_STATUS_CURRENT_STATE,
+        exit: u32,
+        specific: u32,
+    ) -> windows::core::Result<()> {
+        let handle = self
+            .0
+            .ok_or_else(|| windows::core::Error::from(ERROR_INVALID_HANDLE))?;
+        let status = SERVICE_STATUS {
+            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+            dwCurrentState: state,
+            dwControlsAccepted: 0,
+            dwWin32ExitCode: exit,
+            dwServiceSpecificExitCode: specific,
+            dwCheckPoint: 0,
+            dwWaitHint: 0,
+        };
+        // SAFETY: the handle came from `RegisterServiceCtrlHandlerExW`, and
+        // `status` is valid for the call.
+        unsafe { SetServiceStatus(handle, &raw const status) }
     }
 }
 
@@ -340,24 +444,4 @@ extern "system" fn handler(
     } else {
         ERROR_CALL_NOT_IMPLEMENTED.0
     }
-}
-
-fn set_status(
-    handle: SERVICE_STATUS_HANDLE,
-    state: SERVICE_STATUS_CURRENT_STATE,
-    exit: u32,
-    specific: u32,
-) {
-    let status = SERVICE_STATUS {
-        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-        dwCurrentState: state,
-        dwControlsAccepted: 0,
-        dwWin32ExitCode: exit,
-        dwServiceSpecificExitCode: specific,
-        dwCheckPoint: 0,
-        dwWaitHint: 0,
-    };
-    // SAFETY: the handle came from `RegisterServiceCtrlHandlerExW`, and
-    // `status` is valid for the call. A failed report leaves nothing to do.
-    let _ = unsafe { SetServiceStatus(handle, &raw const status) };
 }

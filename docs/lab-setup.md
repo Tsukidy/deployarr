@@ -304,9 +304,9 @@ A later version can have a different hash. Then the table does not apply. Report
 | `NetKVM/w11/amd64` | Net | virtio-net | WinPE and Windows 11 on the UEFI VMs |
 | `NetKVM/2k25/amd64` | Net | virtio-net | Windows Server 2025 on the UEFI VMs |
 
-The For column follows the folder names. That WinPE 10.0.26100 takes the `w11` packages is inferred from its build. Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the certificates were read from the files above on 2026-12-10.
+The For column follows the folder names. For WinPE, the column is measured for WinPE 10.0.26100, where `drvload` loaded both `w11` packages ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#result)). Microsoft's [Windows 11 release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) lists "Version 24H2 (OS build 26100)" (checked on 2026-12-10). The `w11` and `2k25` INFs list their devices under `NTamd64.10.0...16299`, so they apply from build 16299 on. The `w10` INF lists them under `NTamd64.10.0`. The INF values and the certificates were read from the files above on 2026-12-10. In 0.1.302, the `w11` and `2k25` folders of each driver hold byte-identical `.inf`, `.sys`, and `.cat` files ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#versions)).
 
-The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). So Windows Server 2025 may refuse the `2k25` packages (inferred). The page does not say whether WinPE loads attestation-signed drivers. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md) loaded `viostor/w11/amd64` in Windows Setup, with Secure Boot on (inferred from a read in the installed Windows, with the same firmware and keys). It installed `NetKVM/w11/amd64` in Windows 11 26300.9457, with Secure Boot on. The lab test in [#631](https://github.com/Tsukidy/deployarr/issues/631) records whether WinPE and Windows Server 2025 load them, as an item of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) says.
+The README says "Windows 10+ drivers are signed with Microsoft attestation signature" and not with Microsoft's WHQL signature. Microsoft's [Driver signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#attestation-signed-drivers-for-testing-scenarios) says "Attestation signing only works on Windows 10 Desktop and later versions of Windows" (checked on 2026-12-10). The same page's [Windows Server signed drivers](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings#windows-server-signed-drivers) section says "Windows Server 2016 and greater only loads dashboard signed drivers that successfully pass the HLK tests" (checked on 2026-12-10). These statements are why the lab tested the packages in WinPE and in Windows Server 2025. The [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md) loaded `viostor/w11/amd64` in Windows Setup, with Secure Boot on (inferred from a read in the installed Windows, with the same firmware and keys). It installed `NetKVM/w11/amd64` in Windows 11 26300.9457, with Secure Boot on. The lab test of [#631](https://github.com/Tsukidy/deployarr/issues/631) ran 0.1.302 on the `uefi` VM with Secure Boot on. `drvload` in base WinPE 10.0.26100 loaded `viostor/w11/amd64` and `NetKVM/w11/amd64`. Windows Server 2025 Setup loaded `viostor/2k25/amd64` through `DriverPaths`, and `pnputil` installed `NetKVM/2k25/amd64` in the installed Server. No package was refused ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#result), [virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#secure-boot)). The test does not show whether the packages are attestation-signed. Setup and the installed Server score their catalogs as WHQL ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#statements-in-the-virtio-drivers)).
 
 ## 7. Report the result
 
@@ -355,6 +355,8 @@ tools/lab/vm.sh uefi
 ```
 
 Use `uefi2023`, `bios`, or `uefi2` for the other VMs. On a desktop, the VM opens a window. On a server, the script prints a VNC address on `127.0.0.1`. Reach it through SSH, for example with `ssh -L 5901:127.0.0.1:5901 <host>`, and a VNC viewer. The firmware's console text goes to `~/deployarr-lab/<vm>/serial.log`. Close the window or press Ctrl-C to stop the VM.
+
+A run that collects records inside base WinPE saves them to a disk as well as to `COM1`. In run P of #631, `mode COM1:115200,n,8,1` in base WinPE 10.0.26100 on the `uefi` VM printed `Illegal device name - COM1`, although the VM has a serial port. The cause is not known, and the result rests on one run ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#other-winpe-findings), [virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](research/virtio-win-0.1.302.md#what-changes-in-deployarr)).
 
 The VMs use the host's CPU model, because QEMU's default model lacks processor features that Windows 11 requires (#75). The SeaBIOS VM runs with `smbios-entry-point-type=32`. On the lab's versions, its iPXE ROM sends option 97 without that property too, and also when the guest has only a 64-bit SMBIOS entry point ([iPXE option 97 in the PXE lab](research/pxe-lab/ipxe-option-97.md#result)). The property stays for the older ROM in ipxe-qemu 1.21.1+git-20220113.fbbdc3926, from Ubuntu 24.04, which sends option 97 only with a 32-bit entry point (#56). OVMF sends option 97 too ([DHCP](architecture/pxe.md#dhcp)), so no lab VM sends a PXE request without option 97, and the lab does not test the reply to such a request. The UEFI VMs use a virtio network card with no option ROM, so OVMF's own PXE client runs with Secure Boot on.
 
@@ -827,7 +829,7 @@ Microsoft says "Windows 11 Pro for personal use and Windows 11 Home require inte
 
 Windows is then not in audit mode. At each start, it signs in the user with no password prompt.
 
-The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. Whether the M1 and M2 checks can run in audit mode, and how the VM leaves it without a network, stay unknown.
+The owner reports that Home and Pro finish setup without internet through audit mode and the unattend file ([#25](https://github.com/Tsukidy/deployarr/issues/25#issuecomment-6837445895)). Microsoft's page [Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe) says "At the OOBE screen, press CTRL + SHIFT + F3. Windows reboots the computer into audit mode" (checked on 2026-12-10). Its [Audit mode overview](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/audit-mode-overview) says "When you boot to Audit mode, you log into the system using the built-in administrator account" (checked on 2026-12-10). The lab run of #633 did not try audit mode, because the steps above reached a desktop first. The M1 check needs no answer on audit mode, because the VM runs Windows with the local account, and the [lab run of #658](research/m1-check-windows-11-26300.9457.md#result) did the M1 check in it. Whether the M2 check can run in audit mode, and how the VM leaves it without a network, stay unknown, because the M2 check has not run.
 
 ### Install NetKVM
 
@@ -950,6 +952,96 @@ Run both steps again after you change the sequence or download a new agent. In t
 	The run and its three reboots then read the files from the disk, not from the CD. Microsoft's [xcopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/xcopy) page says "By default, xcopy removes the read-only attribute" (checked on 2026-12-12). So the copies can change, even though the files on the CD are read-only.
 
 `C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says. In the lab run for #658, the sample sequence then finished, and its log shows each step once ([Result](research/m1-check-windows-11-26300.9457.md#result)).
+
+## Carry files out of the M1 VM
+
+These steps bring files, such as the agent's log, out of the `uefi` VM on a small disk image. They do not use the VM's network. Windows begins to encrypt the disk in the boot that attaches it, so the steps turn BitLocker off on it before the VM shuts down. The lab run for #658 carried its files out this way on 2026-12-22, but it turned BitLocker off in a second boot. [BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk) says what the run did. A step marked "inferred, not run" is one that the run did not run as written.
+
+You need:
+
+- Windows 11 on the `uefi` VM, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm), and the lab network, as [Put the agent and its task sequence on the M1 VM](#put-the-agent-and-its-task-sequence-on-the-m1-vm) says.
+- The `fdisk` package, which holds `sfdisk`, and the `dosfstools` package, which holds `mkfs.fat`. Neither is in the package list of [step 1](#1-install-the-packages):
+
+	```bash
+	sudo apt-get install -y fdisk dosfstools
+	```
+
+### Make the transfer disk
+
+Make a 64 MiB raw disk image with an MBR and one FAT partition labeled `M1XFER`. The command uses `~/deployarr-m1-xfer.img`. Use a new image for each run:
+
+```bash
+truncate -s 64M ~/deployarr-m1-xfer.img
+printf 'label: dos\nstart=2048, type=e\n' | /usr/sbin/sfdisk --no-reread --no-tell-kernel -q ~/deployarr-m1-xfer.img
+/usr/sbin/mkfs.fat -F 16 --offset 2048 -n M1XFER ~/deployarr-m1-xfer.img 64512
+```
+
+The run's own tool made its transfer disk with these commands. The partition starts at sector 2048 and fills the 64,512 KiB after it.
+
+### Attach the transfer disk
+
+1. Start the `uefi` VM with the transfer disk on `ide.1`, with the same `LAB_DIR` as the install. To bring the media CD of [Attach the media and copy the files](#attach-the-media-and-copy-the-files) in the same boot, keep its two arguments too:
+
+	```bash
+	LAB_DIR=$HOME/deployarr-lab-m1 tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m1-media.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0 \
+	    -drive if=none,id=xfer0,format=raw,file="$HOME/deployarr-m1-xfer.img" \
+	    -device ide-hd,drive=xfer0,bus=ide.1
+	```
+
+	The run used these arguments, with its own paths, and also three `-qmp` sockets ([Commands](research/m1-check-windows-11-26300.9457.md#commands)).
+
+2. In Windows, open Command Prompt as administrator, and find the transfer disk's drive letter by its label, `M1XFER`:
+
+	```bat
+	powershell -NoProfile -Command "Get-Volume | Format-Table DriveLetter,FileSystemLabel,FileSystem,Size"
+	```
+
+	Do not assume a letter. In the run, with the media CD attached, the transfer disk was `D:` and the CD was `E:`. The commands below use `<letter>`.
+
+### Copy the files and turn BitLocker off
+
+1. Copy the files to the transfer disk, for example the agent's log and the check file:
+
+	```bat
+	copy /y C:\Windows\Temp\Deployarr\deployarr-agent.log <letter>:\
+	copy /y C:\Windows\Temp\Deployarr\m1-check.txt <letter>:\
+	```
+
+2. Turn BitLocker off on the transfer disk, after the copies and before the VM shuts down:
+
+	```bat
+	manage-bde -off <letter>:
+	```
+
+	Windows encrypts a data disk that is attached later. In the run, `manage-bde -status` showed the transfer disk at `Encryption in Progress`, with `XTS-AES 128` and `Protection Off`. The host's `cryptsetup` cannot open a volume that is still encrypting. It failed with `BITLK devices with type 'encrypt-on-write' cannot be activated.` ([BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk)). The run ran `manage-bde -off` in a second boot, so in the boot that copies the files it is inferred, not run.
+
+3. Check the state, and run the command again until it shows `Fully Decrypted`:
+
+	```bat
+	manage-bde -status <letter>:
+	```
+
+	In the run, on the 64 MiB volume, `manage-bde -off` printed `Decryption is now in progress.`, and the status read `Fully Decrypted` and `0.0%` right after it.
+
+4. Shut down the VM:
+
+	```bat
+	shutdown /s /t 0
+	```
+
+### Read the files on the host
+
+Extract the partition from the image, then the files from the partition (inferred, not run). `7z` comes from the `7zip` package of step 1:
+
+```bash
+mkdir -p ~/deployarr-m1-xfer
+7z x -tmbr ~/deployarr-m1-xfer.img -o"$HOME/deployarr-m1-xfer"
+7z x -tfat ~/deployarr-m1-xfer/0.fat -o"$HOME/deployarr-m1-xfer/files"
+```
+
+The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. In the run, `7z` failed with `Can't open as archive` on a partition that BitLocker was still encrypting. The run then started the VM again with a copy of the transfer disk and ran steps 2 to 4 of [Copy the files and turn BitLocker off](#copy-the-files-and-turn-bitlocker-off) there, and the host read the files after that.
 
 ## Troubleshooting
 

@@ -5,6 +5,10 @@
 //! [`check`] runs the save check that the server runs: it parses the JSON
 //! with [`AuthoredSequence::from_json`], checks it with [`validate`], and
 //! refuses it when a finding is an error.
+//!
+//! [`CheckInputs`] holds what the check reads besides the JSON: the catalog,
+//! the images, and the readiness defaults. The server serves the ones it
+//! uses, and the web UI checks with them.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -92,6 +96,22 @@ pub struct SequenceSummary {
     pub name: String,
     /// The latest version. Every version from 1 to this one is stored.
     pub latest_version: u32,
+}
+
+/// What the save check reads besides the JSON: the add-on catalog, the
+/// images, and the readiness defaults. The server's save check and its
+/// planning take them from one source, the admin API serves them, and the
+/// web UI's editor checks with the ones it reads.
+///
+/// It is written as `{"catalog": {...}, "images": {"<image>": {...}},
+/// "readiness": {...}}`. `Default` gives an empty catalog, no images, and
+/// [`ReadinessDefaults::default`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckInputs {
+    pub catalog: Catalog,
+    pub images: Images,
+    pub readiness: ReadinessDefaults,
 }
 
 /// A sequence that passed [`check`], with its warnings.

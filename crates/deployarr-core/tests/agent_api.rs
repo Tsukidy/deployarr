@@ -8,6 +8,7 @@ use deployarr_core::agent_api::{
     Event, EventBatch, FailedDeployment, ManifestEntry, NumberedEvent, RegisterAnswer, Registered,
     Registration, ServerUrl, ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
 };
+use deployarr_core::deployment::DeploymentId;
 use deployarr_core::image::Images;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, Resolver};
 use deployarr_core::plan::{Expansions, plan};
@@ -111,7 +112,7 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
         )
         .unwrap();
     let answer = RegisterAnswer::Registered(Registered {
-        deployment_id: Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef),
+        deployment_id: DeploymentId(Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef)),
         program,
         variables,
         manifest: vec![ManifestEntry {
@@ -143,7 +144,7 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
 
 #[test]
 fn the_other_answers_have_their_own_forms() {
-    let id = Uuid::from_u128(1);
+    let id = DeploymentId(Uuid::from_u128(1));
     for (answer, written) in [
         (RegisterAnswer::NoMatch, json!("no_match")),
         (
@@ -309,6 +310,49 @@ fn an_action_kind_is_written_as_its_actions_tag() {
 }
 
 #[test]
+fn a_deployment_id_reads_only_the_guid_forms_of_a_task_sequence() {
+    let id = DeploymentId(Uuid::from_u128(0xe2b6a5f1_4c3d_4b2a_9f8e_7d6c5b4a3f21));
+    let failed = |text: &str| json!({ "failed": { "deployment_id": text, "error": "e" } });
+    let running = |text: &str| json!({ "running": { "deployment_id": text } });
+    for text in [
+        "e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21",
+        "E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21",
+        "{e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21}",
+        "{E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21}",
+    ] {
+        assert_eq!(
+            serde_json::from_value::<RegisterAnswer>(failed(text)).unwrap(),
+            RegisterAnswer::Failed(FailedDeployment {
+                deployment_id: id,
+                error: "e".into(),
+            }),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_value::<RegisterAnswer>(running(text)).unwrap(),
+            RegisterAnswer::Running { deployment_id: id },
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_value::<DeploymentId>(json!(text)).unwrap(),
+            id
+        );
+    }
+    for text in [
+        "urn:uuid:e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21",
+        "e2b6a5f14c3d4b2a9f8e7d6c5b4a3f21",
+    ] {
+        for written in [failed(text), running(text)] {
+            assert!(
+                serde_json::from_value::<RegisterAnswer>(written.clone()).is_err(),
+                "{written}"
+            );
+        }
+        assert!(serde_json::from_value::<DeploymentId>(json!(text)).is_err());
+    }
+}
+
+#[test]
 fn a_deployment_result_is_succeeded_or_failed_with_a_reason() {
     for (result, written) in [
         (DeploymentResult::Succeeded, json!("succeeded")),
@@ -326,6 +370,40 @@ fn a_deployment_result_is_succeeded_or_failed_with_a_reason() {
         );
     }
     assert!(serde_json::from_value::<DeploymentResult>(json!("running")).is_err());
+}
+
+#[test]
+fn a_registered_answer_refuses_a_deployment_id_in_the_urn_or_simple_form() {
+    let program = plan(
+        &AuthoredSequence::from_json(M1_SAMPLE).unwrap(),
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .unwrap();
+    let answer = RegisterAnswer::Registered(Registered {
+        deployment_id: DeploymentId(Uuid::from_u128(0xe2b6a5f1_4c3d_4b2a_9f8e_7d6c5b4a3f21)),
+        program,
+        variables: Vars::new(),
+        manifest: vec![],
+        credential: Credential::from_random_bytes([1; 32]),
+    });
+    let written = serde_json::to_value(&answer).unwrap();
+    for (text, reads) in [
+        ("{E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21}", true),
+        ("E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21", true),
+        ("urn:uuid:e2b6a5f1-4c3d-4b2a-9f8e-7d6c5b4a3f21", false),
+        ("e2b6a5f14c3d4b2a9f8e7d6c5b4a3f21", false),
+    ] {
+        let mut changed = written.clone();
+        changed["registered"]["deployment_id"] = json!(text);
+        let read = serde_json::from_value::<RegisterAnswer>(changed);
+        if reads {
+            assert_eq!(read.unwrap(), answer, "{text}");
+        } else {
+            assert!(read.is_err(), "{text}");
+        }
+    }
 }
 
 /// A PEM block in the form that the server's CA writes.
