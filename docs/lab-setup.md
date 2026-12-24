@@ -503,11 +503,13 @@ Each `[run <run>]` section sets one run. A run name holds lowercase letters, dig
 | `base` and `store` | The lab root under `~/deployarr-lab/tftp/`, such as `2023`, and the run's store. The `root` command builds the run's TFTP root from them. |
 | `root` | Instead of `base` and `store`, a TFTP root that the ticket built itself in the run folder |
 | `store_sha256` | The SHA-256 of the store that the root serves at `boot/uefi.bcd` or `boot/bios.bcd` |
-| `loader_wait` | Seconds to run on after the first `UnlockToken` request, the OS loader's first request |
-| `no_loader_cap` | Seconds after the VM start to stop when no `UnlockToken` request came |
-| `hard_cap` | Seconds after the VM start to stop in any case. QEMU's time limit is 120 seconds more, the capture's 300 seconds more, and the prototype's 360 seconds more. |
-| `quiet_after` and `quiet_wait` | Optional, both or neither. Once the VM asks for this file name, stop after `quiet_wait` seconds with no new prototype log line. |
+| `loader_wait` | Seconds to run on after the harness sees the first `UnlockToken` request, the OS loader's first request |
+| `no_loader_cap` | Seconds after the harness's loop starts, once QEMU runs, to stop when no `UnlockToken` request came |
+| `hard_cap` | Seconds after the harness's loop starts to stop in any case. QEMU's time limit is 120 seconds more, the capture's 300 seconds more, and the prototype's 360 seconds more. |
+| `quiet_after` and `quiet_wait` | Optional, both or neither. Once the harness sees the VM ask for this file name, stop after `quiet_wait` seconds with no new prototype log line. |
 | `hold_screen` | Optional. The name of the hold screen in `selected.txt`, `hold` by default, such as `menu` for a boot menu |
+
+`loader_wait`, `no_loader_cap`, `hard_cap`, and `quiet_wait` are each a floor in real time. The harness checks the stop rules once in each pass of its loop, which takes a screendump and then sleeps 1 second. It counts in microseconds of real time from bash's `EPOCHREALTIME`, not in whole seconds. A rule's start point is the pass that saw its request or the last new log line, or the loop's start. That pass comes after the prototype wrote the line. So a rule never fires before its value in seconds has passed since its start point, or since the log line. A stop can come up to about one pass, a little over 1 second, later. The `loader-request` and `quiet-request` stamps in `times.txt` show the time that the rule counts from.
 
 A relative path is relative to the run folder. `store` must be in the run folder or the worktree, and `root` in the run folder, after links are followed. The config file must be in one of them too. A missing parameter, an unknown one, a bad value, or a path outside stops the harness before it starts any process. It exits with code 2 and names the value.
 

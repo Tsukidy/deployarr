@@ -232,8 +232,10 @@ printf '%s\n' "$pre" >"$out/preflight.txt"
 # The tools this run uses, from the checkout that lab_pin pins.
 (cd "$repo" && sha256sum tools/lab/*.sh tools/lab/*.py tools/lab/lab.conf tools/pxe-prototype/*.py) >"$out/tools.sha256"
 
+# stamp <label> [<EPOCHREALTIME reading>]: one line of times.txt. A stop
+# rule passes the reading it counts from, so the stamp shows that time.
 stamp() {
-    local t=$EPOCHREALTIME up _
+    local t=${2:-$EPOCHREALTIME} up _
     local us=${t#*.}
     read -r up _ </proc/uptime
     printf '%s %(%FT%T)T.%sZ epoch=%s uptime=%s\n' "$1" "${t%.*}" "${us:0:3}" "$t" "$up" >>"$times"
@@ -613,33 +615,45 @@ printf 'n\tepoch_before\tepoch_after\treason\thmp_reply\n' >"$shots/shots.tsv"
 event_re='(kind=RRQ|transfer-finished).* file=[^ ]*(\\fonts\\|\\resources\\|\.ttf |\.mui |missing\.sdi |UnlockToken)'
 quiet_re=''
 [[ -n $quiet_after ]] && quiet_re="kind=RRQ file=[^ ]*${quiet_after//./\\.} "
-start=$SECONDS
-done_at=0 quiet_at=0 seen=0 last_change=$SECONDS rule=''
+# The stop rules count microseconds of real time from EPOCHREALTIME, so each
+# value is a floor in real time from its start point. A rule can fire up to
+# one pass of the loop, about 1 s, late.
+realtime() {
+    now_raw=$EPOCHREALTIME
+    now_us=$((10#${now_raw//[!0-9]/}))
+}
+realtime
+start=$now_us
+done_at=0 quiet_at=0 seen=0 last_change=$now_us rule=''
 while running "$qpid"; do
     shoot tick
     total=$(wc -l <"$log")
     if ((total > seen)); then
         new=$(tail -n +"$((seen + 1))" "$log" | head -n "$((total - seen))")
         seen=$total
-        last_change=$SECONDS
+        realtime
+        last_change=$now_us
         ev=$(grep -i -E "$event_re" <<<"$new" | grep -o -E ' file=[^ ]*' | head -n 1)
         [[ -n $ev ]] && shoot "event${ev}"
         if ((done_at == 0)) && grep -q 'UnlockToken' <<<"$new"; then
-            done_at=$SECONDS
-            stamp loader-request
+            realtime
+            done_at=$now_us
+            stamp loader-request "$now_raw"
         fi
         if [[ -n $quiet_re ]] && ((quiet_at == 0)) && grep -q "$quiet_re" <<<"$new"; then
-            quiet_at=$SECONDS
-            stamp quiet-request
+            realtime
+            quiet_at=$now_us
+            stamp quiet-request "$now_raw"
         fi
     fi
-    if ((done_at > 0 && SECONDS - done_at >= loader_wait)); then rule="loader+$loader_wait"; break; fi
-    if ((done_at == 0 && quiet_at > 0 && SECONDS - quiet_at >= quiet_wait && SECONDS - last_change >= quiet_wait)); then
+    realtime
+    if ((done_at > 0 && now_us - done_at >= loader_wait * 1000000)); then rule="loader+$loader_wait"; break; fi
+    if ((done_at == 0 && quiet_at > 0 && now_us - quiet_at >= quiet_wait * 1000000 && now_us - last_change >= quiet_wait * 1000000)); then
         rule="error-quiet+$quiet_wait"
         break
     fi
-    if ((done_at == 0 && SECONDS - start >= no_loader_cap)); then stamp no-loader-request; rule="cap+$no_loader_cap"; break; fi
-    if ((SECONDS - start >= hard_cap)); then rule="hard-cap+$hard_cap"; break; fi
+    if ((done_at == 0 && now_us - start >= no_loader_cap * 1000000)); then stamp no-loader-request "$now_raw"; rule="cap+$no_loader_cap"; break; fi
+    if ((now_us - start >= hard_cap * 1000000)); then rule="hard-cap+$hard_cap"; break; fi
     sleep 1
 done
 if running "$qpid"; then
