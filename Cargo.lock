@@ -755,6 +755,7 @@ dependencies = [
  "clap",
  "deployarr-core",
  "deployarr-ui",
+ "futures-util",
  "http-body-util",
  "rcgen",
  "rustls",
