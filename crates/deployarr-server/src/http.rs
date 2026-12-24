@@ -29,6 +29,8 @@ use deployarr_core::action::ContentRef;
 use deployarr_core::agent_api::{
     Credential, DeploymentResult, EventBatch, RegisterAnswer, Registration,
 };
+use deployarr_core::deployment::DeploymentId;
+use deployarr_core::monitor::{DeploymentSummary, StoredEvent};
 use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
 use futures_util::stream::{self, Stream, StreamExt};
@@ -44,7 +46,7 @@ use tracing::error;
 
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Outcome};
-use crate::monitor::{self, StoredEvent, Summary};
+use crate::monitor;
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, MacAddress, Refusal};
 use crate::reports::{self, Ended};
@@ -610,7 +612,8 @@ async fn put_log(
     }
 }
 
-/// `GET /deployments`: each deployment as a [`Summary`], newest first.
+/// `GET /deployments`: each deployment as a [`DeploymentSummary`], newest
+/// first.
 async fn list_deployments(State(state): State<AppState>) -> Response {
     match monitor::list(&state.pool).await {
         Ok(list) => json(StatusCode::OK, &list),
@@ -686,15 +689,15 @@ where
 
 /// `GET /deployments/stream`: a server-sent event stream of the deployment
 /// list. It first sends each deployment, newest first. Then after each
-/// change it sends each deployment whose [`Summary`] changed, and each new
-/// one. Each event's data is a [`Summary`], and the events carry no ID: a
-/// client that reconnects gets the whole list again.
+/// change it sends each deployment whose [`DeploymentSummary`] changed, and
+/// each new one. Each event's data is a [`DeploymentSummary`], and the events
+/// carry no ID: a client that reconnects gets the whole list again.
 async fn stream_deployments(State(state): State<AppState>) -> Response {
     struct Cursor {
         pool: SqlitePool,
         changes: watch::Receiver<()>,
         stopping: watch::Receiver<bool>,
-        sent: BTreeMap<String, Summary>,
+        sent: BTreeMap<DeploymentId, DeploymentSummary>,
         first: bool,
     }
     let cursor = Cursor {
@@ -728,7 +731,7 @@ async fn stream_deployments(State(state): State<AppState>) -> Response {
                     continue;
                 }
                 batch.push(sse_event(&summary)?);
-                cursor.sent.insert(summary.id.clone(), summary);
+                cursor.sent.insert(summary.id, summary);
             }
             if !batch.is_empty() {
                 return Some((batch, cursor));

@@ -95,7 +95,7 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
 
 ### Deployments
 
-The admin API shows each deployment and the events that its agent sent ([#769](https://github.com/Tsukidy/deployarr/issues/769)). Live progress reaches the web UI on two server-sent event streams.
+The admin API shows each deployment and the events that its agent sent ([#769](https://github.com/Tsukidy/deployarr/issues/769)). Live progress reaches the web UI on two server-sent event streams. `deployarr_core::monitor` holds the types of a deployment in the list and a stored event, `DeploymentSummary` and `StoredEvent`, so the web UI reads what the server writes ([Deployments screen](web-ui.md#deployments-screen)).
 
 - A deployment in the list gives its `state`, which is `running`, `succeeded`, or `failed`, the `error` of a failed one, the `task_sequence` and the pinned `version`, the `current_step`, and `last_heartbeat_at`. `mac` is the MAC address of the record that matched. Times are whole seconds since the Unix epoch, as the database stores them.
 - `current_step` is `{"node", "kind"}` from the step start event of the step that runs, such as `{"node": "...", "kind": "run_powershell"}`. It is the step of the agent's latest step event, by the agent's number, when that event is a step start ([Owner input on #769](https://github.com/Tsukidy/deployarr/issues/769#issuecomment-8037597345)). It is `null` before the first step starts, and after a step ends until the next one starts, so a deployment that ended shows none.

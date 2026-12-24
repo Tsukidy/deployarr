@@ -23,6 +23,9 @@ wasm-bindgen = "=0.2.130"
 # The screens call the admin API with the browser's `fetch`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gloo-net = { version = "0.6", default-features = false, features = ["http"] }
+# The Deployments screen follows the admin API's server-sent event streams
+# with the browser's `EventSource`.
+web-sys = { version = "0.3", features = ["EventSource", "MessageEvent"] }
 
 # The tests render the shell to HTML on the host, which takes `ssr`.
 [dev-dependencies]

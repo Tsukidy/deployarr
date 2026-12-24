@@ -23,6 +23,7 @@ pub mod image;
 pub mod join;
 pub mod lifecycle;
 pub mod lookup;
+pub mod monitor;
 pub mod non_empty;
 pub mod plan;
 pub mod program;

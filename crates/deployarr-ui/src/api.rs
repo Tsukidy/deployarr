@@ -5,6 +5,10 @@
 //!
 //! Each call reads the answer into typed values with the functions in
 //! [`crate::editor`].
+//!
+//! [`subscribe`] opens a server-sent event stream with the browser's
+//! `EventSource`, which reconnects by itself after a dropped connection. On
+//! any other target the crate's tests feed recorded events through it.
 
 use core::future::Future;
 
@@ -41,6 +45,37 @@ pub async fn save(json: String) -> Result<SaveAnswer, ApiError> {
 /// Runs `task` in the browser's event loop.
 pub fn spawn(task: impl Future<Output = ()> + 'static) {
     imp::spawn(task);
+}
+
+/// What a server-sent event stream delivers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Feed {
+    /// The stream opened, or opened again after it dropped.
+    Open,
+    /// The data of one event.
+    Message(String),
+    /// The connection dropped, and the browser reconnects.
+    Reconnecting,
+    /// The stream closed for good, such as when the server answered 404.
+    Closed,
+}
+
+/// Opens the server-sent event stream at `url` and hands each [`Feed`] to
+/// `on_feed`. The stream closes when the reactive owner that opened it is
+/// cleaned up, such as when its screen goes.
+pub fn subscribe(url: &str, on_feed: impl Fn(Feed) + 'static) {
+    imp::subscribe(url, on_feed);
+}
+
+/// The time in the browser, in whole seconds since the Unix epoch.
+pub fn now() -> i64 {
+    imp::now()
+}
+
+/// Runs `tick` every `secs` seconds until the reactive owner that called
+/// this is cleaned up. Outside a browser it never runs.
+pub fn every(secs: u64, tick: impl Fn() + 'static) {
+    imp::every(secs, tick);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -85,6 +120,70 @@ mod imp {
     pub fn spawn(task: impl Future<Output = ()> + 'static) {
         leptos::task::spawn_local(task);
     }
+
+    pub fn subscribe(url: &str, on_feed: impl Fn(super::Feed) + 'static) {
+        use std::rc::Rc;
+
+        use leptos::prelude::{StoredValue, WithValue, on_cleanup};
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen::closure::Closure;
+        use web_sys::{EventSource, MessageEvent};
+
+        use super::Feed;
+
+        let source = match EventSource::new(url) {
+            Ok(source) => source,
+            Err(_) => {
+                on_feed(Feed::Closed);
+                return;
+            }
+        };
+        let on_feed = Rc::new(on_feed);
+        let feed = Rc::clone(&on_feed);
+        let on_open = Closure::<dyn Fn()>::new(move || feed(Feed::Open));
+        let feed = Rc::clone(&on_feed);
+        let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |event: MessageEvent| {
+            if let Some(data) = event.data().as_string() {
+                feed(Feed::Message(data));
+            }
+        });
+        let feed = on_feed;
+        let errored = source.clone();
+        let on_error = Closure::<dyn Fn()>::new(move || {
+            feed(if errored.ready_state() == EventSource::CLOSED {
+                Feed::Closed
+            } else {
+                Feed::Reconnecting
+            });
+        });
+        source.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+        source.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        // The closures live as long as the stream.
+        let open = StoredValue::new_local((source, on_open, on_message, on_error));
+        on_cleanup(move || {
+            open.try_with_value(|(source, ..)| {
+                source.set_onopen(None);
+                source.set_onmessage(None);
+                source.set_onerror(None);
+                source.close();
+            });
+        });
+    }
+
+    pub fn now() -> i64 {
+        // `Date.now()` counts milliseconds, well inside an `f64`'s exact
+        // integers, and `as` drops the fraction of a second.
+        (web_sys::js_sys::Date::now() / 1000.0) as i64
+    }
+
+    pub fn every(secs: u64, tick: impl Fn() + 'static) {
+        use leptos::prelude::{on_cleanup, set_interval_with_handle};
+
+        if let Ok(handle) = set_interval_with_handle(tick, core::time::Duration::from_secs(secs)) {
+            on_cleanup(move || handle.clear());
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -123,6 +222,30 @@ mod imp {
         let task = pin!(task);
         let _ = task.poll(&mut Context::from_waker(Waker::noop()));
     }
+
+    /// Outside a browser no stream opens, so the stream closes at once.
+    #[cfg(not(test))]
+    pub fn subscribe(_url: &str, on_feed: impl Fn(super::Feed) + 'static) {
+        on_feed(super::Feed::Closed);
+    }
+
+    /// In the tests, the fake hands over the stream's recorded feed at once.
+    #[cfg(test)]
+    pub fn subscribe(url: &str, on_feed: impl Fn(super::Feed) + 'static) {
+        for feed in super::fake::take_stream(url) {
+            on_feed(feed);
+        }
+    }
+
+    pub fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            })
+    }
+
+    pub fn every(_secs: u64, _tick: impl Fn() + 'static) {}
 }
 
 /// A fake admin API for the crate's tests. Each test runs on its own
@@ -141,6 +264,28 @@ pub(crate) mod fake {
     std::thread_local! {
         static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
         static POSTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static STREAMS: RefCell<Vec<(String, Vec<Feed>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    use super::Feed;
+
+    /// Feeds the next stream that opens `url`: [`Feed::Open`], then each
+    /// event's `data`, in order.
+    pub fn stream(url: &str, data: &[&str]) {
+        let mut feed = vec![Feed::Open];
+        feed.extend(data.iter().map(|data| Feed::Message((*data).to_owned())));
+        STREAMS.with_borrow_mut(|streams| streams.push((url.to_owned(), feed)));
+    }
+
+    /// The recorded feed of the next stream that opens `url`. With none,
+    /// the stream closes at once, as a 404 closes it in a browser.
+    pub(super) fn take_stream(url: &str) -> Vec<Feed> {
+        STREAMS.with_borrow_mut(|streams| {
+            match streams.iter().position(|(stream, _)| stream == url) {
+                Some(at) => streams.remove(at).1,
+                None => vec![Feed::Closed],
+            }
+        })
     }
 
     /// Answers the next `method` request to `url` with `status` and `body`.

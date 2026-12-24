@@ -1,11 +1,12 @@
 //! What the admin API shows of deployments: the list, each deployment's
 //! stored events, and the signals that wake its server-sent event streams.
 //!
-//! A [`Summary`] gives a deployment's state, task sequence, pinned version,
-//! current step, and last heartbeat. A [`StoredEvent`] is an event that the
-//! agent sent, with its place in the server's store. That place grows with
-//! each event that the server stores, so a stream that reconnects with the
-//! last place it got reads each missed event once.
+//! A [`DeploymentSummary`] gives a deployment's state, task sequence, pinned
+//! version, current step, and last heartbeat. A [`StoredEvent`] is an event
+//! that the agent sent, with its place in the server's store. That place
+//! grows with each event that the server stores, so a stream that reconnects
+//! with the last place it got reads each missed event once. Both types live
+//! in `deployarr_core::monitor`, so the web UI reads what the server writes.
 //!
 //! [`Live`] holds two signals. The agent API marks a change after each write
 //! that a stream shows, and each stream reads the database again then. A
@@ -13,63 +14,12 @@
 //! grace period.
 
 use anyhow::Context;
-use deployarr_core::action::ActionKind;
 use deployarr_core::agent_api::Event;
-use deployarr_core::sequence::NodeId;
-use serde::Serialize;
+use deployarr_core::deployment::DeploymentId;
+use deployarr_core::monitor::{CurrentStep, DeploymentState, DeploymentSummary, StoredEvent};
 use sqlx::SqlitePool;
 use tokio::sync::watch;
 use uuid::Uuid;
-
-/// One deployment in the admin API's list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Summary {
-    /// The deployment's ID.
-    pub id: String,
-    /// The MAC address of the pre-staged record that matched.
-    pub mac: String,
-    /// `running`, `succeeded`, or `failed`.
-    pub state: String,
-    /// Why a failed deployment failed. `None` in another state.
-    pub error: Option<String>,
-    /// The ID of the task sequence.
-    pub task_sequence: String,
-    /// The version of the task sequence that the deployment pins.
-    pub version: i64,
-    /// The step that runs, when the agent's latest step event is a step
-    /// start. `None` before the first step starts, and after a step ends
-    /// until the next one starts.
-    pub current_step: Option<CurrentStep>,
-    /// The time of the agent's last heartbeat, in seconds since the Unix
-    /// epoch. `None` until the first one.
-    pub last_heartbeat_at: Option<i64>,
-    /// When the server created the deployment, in seconds since the Unix
-    /// epoch.
-    pub created_at: i64,
-}
-
-/// The step that a deployment runs, as its step start event names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct CurrentStep {
-    /// The step's node in the task sequence.
-    pub node: NodeId,
-    /// The step's action, such as `run_powershell`.
-    pub kind: ActionKind,
-}
-
-/// An event that a deployment's agent sent, as the server stored it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StoredEvent {
-    /// The event's place in the server's store. It grows with each event
-    /// that the server stores, for every deployment, and the streams send it
-    /// as the event's ID.
-    pub seq: i64,
-    /// The number that the agent gave the event.
-    pub number: i64,
-    /// When the server stored the event, in seconds since the Unix epoch.
-    pub received_at: i64,
-    pub event: Event,
-}
 
 type SummaryRow = (
     String,
@@ -85,7 +35,7 @@ type SummaryRow = (
 
 /// Each deployment, newest first. `created_at` holds whole seconds, so the
 /// row ID, which grows with each insert, breaks a tie.
-pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<Summary>> {
+pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<DeploymentSummary>> {
     // The latest step event, by the agent's number, is a step start while
     // that step runs.
     let rows: Vec<SummaryRow> = sqlx::query_as(
@@ -112,13 +62,20 @@ pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<Summary>> {
                     },
                     None => None,
                 };
-                Ok(Summary {
-                    id,
+                Ok(DeploymentSummary {
+                    id: DeploymentId(
+                        Uuid::try_parse(&id)
+                            .with_context(|| format!("the stored deployment ID {id:?}"))?,
+                    ),
                     mac,
-                    state,
+                    state: DeploymentState::from_name(&state)
+                        .with_context(|| format!("the stored state {state:?} of {id}"))?,
                     error,
-                    task_sequence,
-                    version,
+                    task_sequence: task_sequence.parse().with_context(|| {
+                        format!("the stored task sequence ID {task_sequence:?} of {id}")
+                    })?,
+                    version: u32::try_from(version)
+                        .with_context(|| format!("the stored version {version} of {id}"))?,
                     current_step,
                     last_heartbeat_at: heartbeat,
                     created_at,
