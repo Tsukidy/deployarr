@@ -18,11 +18,9 @@ use std::thread;
 use common::{TestDir, Tls, connect, get_health};
 use deployarr_core::action::ActionKind;
 use deployarr_core::agent_api::{
-    DeploymentResult, Event, EventBatch, NumberedEvent, RegisterAnswer, Registered, Severity,
-    StepEnd,
+    DeploymentResult, Event, EventBatch, NumberedEvent, RegisterAnswer, Registered,
 };
 use deployarr_core::monitor::{DeploymentState, DeploymentSummary, StoredEvent};
-use deployarr_core::sequence::NodeId;
 use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -349,23 +347,15 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
 
     // One event reaches the server before the deployment's stream opens, and
     // the others after.
-    let node: NodeId = parse(json!(STEP).to_string().as_bytes());
-    let sent = [
-        Event::StepStart {
-            node,
-            kind: ActionKind::RunPowerShell,
-            templates: vec!["%ComputerName%".to_owned()],
-        },
-        Event::Log {
-            node,
-            severity: Severity::Info,
-            text: "PC-042".to_owned(),
-        },
-        Event::StepEnd {
-            node,
-            end: StepEnd::Succeeded,
-        },
-    ];
+    let sent: Vec<Event> = parse(&to_json(&json!([
+        { "step_start": {
+            "node": STEP,
+            "kind": "run_powershell",
+            "templates": ["%ComputerName%"],
+        } },
+        { "log": { "node": STEP, "severity": "info", "text": "PC-042" } },
+        { "step_end": { "node": STEP, "end": "succeeded" } },
+    ])));
     let send_events = |first: u64, events: &[Event]| {
         let batch = EventBatch {
             events: (first..)
@@ -392,7 +382,7 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
     let (_, started) = list.next();
     assert_eq!(started.id, deployment_id);
     let step = started.current_step.expect("the list shows the step");
-    assert_eq!(step.node, node);
+    assert_eq!(step.node.0.to_string(), STEP);
     assert_eq!(step.kind, ActionKind::RunPowerShell);
 
     client.expect(

@@ -855,48 +855,6 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
     drop(cleanup);
 }
 
-#[test]
-#[ignore = "runs the install command at the fixed paths. CI runs it on its Windows job."]
-fn install_with_no_match_names_the_mac_addresses_and_installs_nothing() {
-    let _serial = serial();
-    let paths = Paths::system().expect("read the Windows folder");
-    assert!(
-        !paths.state.join(FileStorage::STATE).exists(),
-        "{} already holds a deployment",
-        paths.state.display()
-    );
-    let server =
-        agent_api::TestServer::start(|_| (404, "application/json", b"\"no_match\"".to_vec()));
-    let (dir, config) = server_folder("server-no-match", &server);
-    let _cleanup = ServerCleanup {
-        dir,
-        paths: paths.clone(),
-    };
-
-    let install = agent(&["install", "--config", &text(&config)]);
-    assert!(!install.status.success(), "the install command succeeded");
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1, "{requests:?}");
-    let stderr = String::from_utf8_lossy(&install.stderr);
-    assert!(stderr.contains("no pre-staged record"), "{stderr}");
-    for mac in registered_macs(&requests[0]) {
-        assert!(stderr.contains(&mac), "{mac} is not in: {stderr}");
-    }
-    assert!(!installed(), "the install command installed the service");
-    assert!(
-        !paths.state.join(FileStorage::STATE).exists(),
-        "the install command wrote a state file"
-    );
-    assert!(
-        !paths.server_file().exists(),
-        "the install command kept a credential"
-    );
-    assert!(
-        !paths.config_file().exists(),
-        "the install command kept the agent config file"
-    );
-}
-
 /// The script of the real server's `RunPowerShell` step. It writes its first
 /// argument to a file.
 const REAL_SERVER_SCRIPT: &str = "param($Text, $Out)\r
@@ -1039,5 +997,47 @@ fn the_service_runs_a_deployment_from_a_real_server_and_its_events_reach_it() {
             ("start", id_text(3)),
             ("succeeded", id_text(3)),
         ]
+    );
+}
+
+#[test]
+#[ignore = "runs the install command at the fixed paths. CI runs it on its Windows job."]
+fn install_with_no_match_names_the_mac_addresses_and_installs_nothing() {
+    let _serial = serial();
+    let paths = Paths::system().expect("read the Windows folder");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "{} already holds a deployment",
+        paths.state.display()
+    );
+    let server =
+        agent_api::TestServer::start(|_| (404, "application/json", b"\"no_match\"".to_vec()));
+    let (dir, config) = server_folder("server-no-match", &server);
+    let _cleanup = ServerCleanup {
+        dir,
+        paths: paths.clone(),
+    };
+
+    let install = agent(&["install", "--config", &text(&config)]);
+    assert!(!install.status.success(), "the install command succeeded");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let stderr = String::from_utf8_lossy(&install.stderr);
+    assert!(stderr.contains("no pre-staged record"), "{stderr}");
+    for mac in registered_macs(&requests[0]) {
+        assert!(stderr.contains(&mac), "{mac} is not in: {stderr}");
+    }
+    assert!(!installed(), "the install command installed the service");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "the install command wrote a state file"
+    );
+    assert!(
+        !paths.server_file().exists(),
+        "the install command kept a credential"
+    );
+    assert!(
+        !paths.config_file().exists(),
+        "the install command kept the agent config file"
     );
 }
