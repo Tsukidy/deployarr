@@ -36,6 +36,13 @@ server_url = "https://deploy.example.lan:8443"
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
 
+SQLite gives its write lock to one connection at a time.
+
+- A write that meets a held write lock waits up to 30 seconds for it, the busy timeout that `deployarr-server`'s `db::BUSY_TIMEOUT` holds, and then fails (design decision). It is half the 60 seconds that the agent waits for an answer, as [Agent](agent.md#agent) says. So an agent whose request waits that long once still gets the server's answer. The database is in WAL mode, so a read does not wait for the write lock.
+- The transaction that stores a new deployment begins with `BEGIN IMMEDIATE`. It takes the write lock before its first statement, so it waits for the lock only there. It is the only write that uses an immediate transaction. The transaction that stores an event batch starts with a write, so it also takes the lock before it reads. Each other write that a request makes is one statement.
+- A transaction that reads before it writes must use `BEGIN IMMEDIATE`. In a deferred transaction, SQLite refuses the write at once, with no wait, when another connection wrote after the read ([Isolation in SQLite](https://www.sqlite.org/isolation.html)).
+- A registration whose wait passes the busy timeout answers 500 and stores nothing. The server's log says that another connection held the write lock for longer than the busy timeout.
+
 ## Admin API
 
 The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a route changes in a way that breaks a client (design decision). A path under `/api/v1/admin` that names no route gets 404, not the web UI's page.
@@ -192,7 +199,7 @@ ca_certificate = """
 
 ## Stop
 
-A stop request closes the listeners, gives open connections up to 10 seconds to finish, closes the database, logs `stopped`, and exits with code 0.
+A stop request closes the listeners, gives open connections up to 10 seconds to finish, closes the database, logs `stopped`, and exits with code 0. The close waits for a write that still waits for the write lock, up to the 30 seconds of the [busy timeout](#config-file).
 
 - On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`. The unit's header comment also names `ui_dir = "/usr/local/share/deployarr/ui"`, the folder that the output of `cargo xtask ui` goes in. Without it, the server looks in `/usr/local/bin/ui`.
 - On Windows, `deployarr-server --config <file> service` runs the server under the service control manager through `windows-service`. The service is named `DeployarrServer`, and its command line gives the config file's full path. A stop request or a system shutdown stops it, and it reports exit code 0. A config file that does not load, a failed start, or a failed listener reports the service-specific exit code 1. The service process's own exit code matches the service's result, 0 after a stop and 1 after a failure, because the service hands its result to the process before it reports the stopped state. A service that cannot report the stopped state, because its control handler did not register, it started twice, or the report failed, logs the error to the Event Log and ends its process with exit code 1. The dispatcher "does not return until all running services in the process have entered the SERVICE_STOPPED state" ([`StartServiceCtrlDispatcherW`](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-startservicectrldispatcherw)), so the process would otherwise stay with no server running. The service control manager then reads no stopped state, so it gets no service-specific exit code, and it counts the end as a failure ([`SERVICE_FAILURE_ACTIONSW`](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_failure_actionsw)). In a console, `serve` stops on Ctrl+C.
