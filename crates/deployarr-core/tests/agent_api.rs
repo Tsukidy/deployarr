@@ -218,6 +218,7 @@ fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
                     node,
                     kind: ActionKind::RunPowerShell,
                     templates: vec!["%ComputerName%".into()],
+                    truncated: false,
                 },
             },
             NumberedEvent {
@@ -226,6 +227,7 @@ fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
                     node,
                     severity: Severity::Warning,
                     text: "a line".into(),
+                    truncated: false,
                 },
             },
             NumberedEvent {
@@ -234,6 +236,7 @@ fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
                     node,
                     end: StepEnd::Failed {
                         reason: "the step failed with code 5".into(),
+                        truncated: false,
                     },
                 },
             },
@@ -282,6 +285,34 @@ fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
             serde_json::from_value::<EventBatch>(bad.clone()).is_err(),
             "{bad}"
         );
+    }
+}
+
+#[test]
+fn a_shortened_event_is_marked_and_an_event_without_the_mark_is_whole() {
+    let node = "00000000-0000-0000-0000-000000000002";
+    for (mut written, fields) in [
+        (
+            json!({ "step_start": { "node": node, "kind": "run_command", "templates": ["cmd"] } }),
+            "/step_start",
+        ),
+        (
+            json!({ "step_end": { "node": node, "end": { "failed": { "reason": "it" } } } }),
+            "/step_end/end/failed",
+        ),
+        (
+            json!({ "log": { "node": node, "severity": "info", "text": "a line" } }),
+            "/log",
+        ),
+    ] {
+        // The form that an agent without the mark sent and the server stored.
+        let whole: Event = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&whole).unwrap(), written);
+
+        written.pointer_mut(fields).unwrap()["truncated"] = json!(true);
+        let shortened: Event = serde_json::from_value(written.clone()).unwrap();
+        assert_ne!(shortened, whole);
+        assert_eq!(serde_json::to_value(&shortened).unwrap(), written);
     }
 }
 

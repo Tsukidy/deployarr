@@ -10,7 +10,10 @@ use deployarr_core::agent_api::{
 use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
 use uuid::Uuid;
 
-use super::{EVENTS_FILE, Reporter, SENT_FILE, Settings, read_log, wire};
+use super::{
+    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, Reporter, SENT_FILE, Settings, admit,
+    json_size, read_log, take_batch, wire,
+};
 use crate::server::Retry;
 use crate::testing::{Request, TestDir, TestServer, id};
 
@@ -80,6 +83,7 @@ fn each_engine_event_has_its_wire_form() {
                 node,
                 kind: ActionKind::RunCommand,
                 templates: vec!["cmd.exe".to_owned()],
+                truncated: false,
             },
         ),
         (
@@ -93,6 +97,7 @@ fn each_engine_event_has_its_wire_form() {
                 node,
                 end: api::StepEnd::Failed {
                     reason: "no".to_owned(),
+                    truncated: false,
                 },
             },
         ),
@@ -116,6 +121,7 @@ fn each_engine_event_has_its_wire_form() {
                 node,
                 severity: api::Severity::Warning,
                 text: "careful".to_owned(),
+                truncated: false,
             },
         ),
     ];
@@ -359,6 +365,250 @@ fn the_end_reports_give_up_after_their_tries_when_the_server_stays_down() {
     // The event stays in the queue file for a later run.
     let queue = std::fs::read_to_string(dir.file(EVENTS_FILE)).expect("read the queue file");
     assert!(queue.contains("line 1"), "{queue}");
+}
+
+#[test]
+fn a_log_event_over_the_batch_cap_is_sent_shortened_and_marked_in_one_batch() {
+    let dir = TestDir::create("report-large");
+    let server = TestServer::start();
+    let (reporter, mut events) = Reporter::start(
+        server.client(&dir),
+        deployment(),
+        credential(),
+        dir.path(),
+        QUICK,
+    )
+    .expect("start the reports");
+    let long = "0123456789".repeat(300_000);
+    events.event(&Event::Log {
+        node: id(2),
+        severity: Severity::Info,
+        text: long.clone(),
+    });
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert!(end.events.is_ok(), "{end:?}");
+
+    let requests = server.requests();
+    let batches: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path == route("events"))
+        .collect();
+    assert_eq!(batches.len(), 1);
+    let sent = batches[0].body.len();
+    assert!(sent <= BATCH_BYTES, "the batch is {sent} bytes");
+    let received = received(&requests);
+    assert_eq!(received.len(), 1);
+    let api::Event::Log {
+        text, truncated, ..
+    } = &received[0].event
+    else {
+        panic!("not a log line");
+    };
+    assert!(*truncated);
+    assert!(long.starts_with(text.as_str()));
+    assert_eq!(sent, BATCH_BYTES, "the text fills the batch");
+    let warnings = events.take_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].contains("event 1, a log line of node") && warnings[0].contains("is 3000"),
+        "{}",
+        warnings[0]
+    );
+    assert!(!warnings[0].contains("0123456789"), "{}", warnings[0]);
+}
+
+#[test]
+fn an_event_that_an_earlier_agent_queued_over_the_batch_cap_does_not_block_the_queue() {
+    let dir = TestDir::create("report-large-queued");
+    let node = "00000000-0000-4000-8000-000000000002";
+    let text = "x".repeat(3_000_000);
+    std::fs::write(
+        dir.file(EVENTS_FILE),
+        format!(
+            r#"
+{{"number":1,"event":{{"log":{{"node":"{node}","severity":"info","text":"{text}"}}}}}}
+{{"number":2,"event":{{"step_end":{{"node":"{node}","end":{{"failed":{{"reason":"no"}}}}}}}}}}"#
+        ),
+    )
+    .expect("write the queue file");
+    let server = TestServer::start();
+    let (reporter, mut events) = Reporter::start(
+        server.client(&dir),
+        deployment(),
+        credential(),
+        dir.path(),
+        QUICK,
+    )
+    .expect("start the reports");
+    assert_eq!(events.take_warnings().len(), 1);
+    events.event(&log_event(3));
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert!(end.events.is_ok(), "{end:?}");
+
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.body.len() <= BATCH_BYTES)
+    );
+    let marks: Vec<_> = received(&requests)
+        .into_iter()
+        .map(|event| {
+            let truncated = matches!(
+                event.event,
+                api::Event::Log {
+                    truncated: true,
+                    ..
+                }
+            );
+            (event.number, truncated)
+        })
+        .collect();
+    assert_eq!(marks, [(1, true), (2, false), (3, false)]);
+}
+
+/// The event, as [`admit`] shortens it to at most `limit` bytes, and the
+/// size of its JSON.
+fn admitted(event: api::Event, limit: usize) -> (api::Event, usize) {
+    let mut warnings = Vec::new();
+    let event = admit(NumberedEvent { number: 1, event }, limit, &mut warnings)
+        .expect("the event can be shortened");
+    let size = json_size(&event);
+    assert!(size <= limit, "{size} bytes, over {limit}");
+    assert_eq!(warnings.len(), 1);
+    (event.event, size)
+}
+
+#[test]
+fn a_text_is_cut_between_two_characters_at_every_limit() {
+    // JSON writes these characters as 1 to 6 bytes: some are 2, 3, or 4
+    // bytes of UTF-8, and the quote and the control characters are escaped.
+    let text = "aé€😀\"\n\u{1}z".repeat(8);
+    let log = |text: &str, truncated| api::Event::Log {
+        node: id(2),
+        severity: api::Severity::Info,
+        text: text.to_owned(),
+        truncated,
+    };
+    let size = |event| json_size(&NumberedEvent { number: 1, event });
+    let whole = size(log(&text, false));
+    let mut warnings = Vec::new();
+    assert_eq!(
+        admit(
+            NumberedEvent {
+                number: 1,
+                event: log(&text, false)
+            },
+            whole,
+            &mut warnings
+        )
+        .map(|event| event.event),
+        Some(log(&text, false))
+    );
+    assert!(warnings.is_empty());
+
+    for limit in size(log("", true))..whole {
+        let (event, _) = admitted(log(&text, false), limit);
+        let api::Event::Log {
+            text: cut,
+            truncated: true,
+            ..
+        } = &event
+        else {
+            panic!("not a truncated log line: {event:?}");
+        };
+        // The text is the longest start that fits: one more character does
+        // not.
+        let rest = text.strip_prefix(cut.as_str()).expect("a start of it");
+        if let Some(next) = rest.chars().next() {
+            assert!(size(log(&format!("{cut}{next}"), true)) > limit);
+        }
+    }
+}
+
+#[test]
+fn a_step_start_keeps_its_first_templates_and_a_step_end_the_start_of_its_reason() {
+    let start = |templates: &[&str], truncated| api::Event::StepStart {
+        node: id(2),
+        kind: ActionKind::RunCommand,
+        templates: templates.iter().map(|&text| text.to_owned()).collect(),
+        truncated,
+    };
+    let size = |event| json_size(&NumberedEvent { number: 1, event });
+    let whole = start(&["first", "second", "a third that is much longer"], false);
+    let limit = size(start(&["first", "sec"], true));
+    assert_eq!(
+        admitted(whole.clone(), limit).0,
+        start(&["first", "sec"], true)
+    );
+    let limit = size(start(&[], true));
+    assert_eq!(admitted(whole, limit).0, start(&[], true));
+
+    let failed = |reason: &str, truncated| api::Event::StepEnd {
+        node: id(2),
+        end: api::StepEnd::Failed {
+            reason: reason.to_owned(),
+            truncated,
+        },
+    };
+    let whole = failed(&"the step failed ".repeat(4), false);
+    let limit = size(failed("the step", true));
+    assert_eq!(admitted(whole, limit).0, failed("the step", true));
+}
+
+#[test]
+fn an_event_that_cannot_be_shortened_enough_is_left_out_with_a_warning() {
+    for end in [
+        api::StepEnd::Succeeded,
+        api::StepEnd::Failed {
+            reason: "it broke".to_owned(),
+            truncated: false,
+        },
+    ] {
+        let event = NumberedEvent {
+            number: 4,
+            event: api::Event::StepEnd { node: id(2), end },
+        };
+        let mut warnings = Vec::new();
+        assert_eq!(admit(event, 20, &mut warnings), None);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("event 4, a step end of node"),
+            "{}",
+            warnings[0]
+        );
+        assert!(!warnings[0].contains("it broke"), "{}", warnings[0]);
+    }
+}
+
+#[test]
+fn a_batch_of_several_events_stays_within_the_batch_cap() {
+    let event = |number, bytes: usize| NumberedEvent {
+        number,
+        event: api::Event::Log {
+            node: id(2),
+            severity: api::Severity::Info,
+            text: "x".repeat(bytes),
+            truncated: false,
+        },
+    };
+    let empty = json_size(&event(1, 0));
+    // Two events that fill a batch to the byte, with the comma between them.
+    let first = 1000;
+    let second = EVENT_BYTES - 2 * empty - first - 1;
+    let size = |queue: &Vec<NumberedEvent>| {
+        serde_json::to_vec(&EventBatch {
+            events: queue.clone(),
+        })
+        .expect("serialize")
+        .len()
+    };
+    let batch = take_batch(&[event(1, first), event(2, second)].into());
+    assert_eq!((batch.len(), size(&batch)), (2, BATCH_BYTES));
+    let batch = take_batch(&[event(1, first), event(2, second + 1)].into());
+    assert_eq!(batch.len(), 1);
+    let small = (0..300).map(|_| event(1, 0)).collect();
+    assert_eq!(take_batch(&small).len(), BATCH_EVENTS);
 }
 
 #[test]

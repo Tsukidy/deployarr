@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, FromRequest, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
@@ -58,6 +58,10 @@ pub const ADMIN_API: &str = "/api/v1/admin";
 
 /// The prefix of every agent API route, versioned as [`ADMIN_API`] is.
 pub const AGENT_API: &str = "/api/v1/agent";
+
+/// The largest event batch that the agent API takes, in bytes. A larger one
+/// gets 413. The agent keeps its batches at or under 1 MiB.
+pub const EVENTS_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The largest final log that the agent API takes, in bytes. A larger one
 /// gets 413.
@@ -114,7 +118,10 @@ pub fn router(state: AppState) -> Router {
     let agent = Router::new()
         .route("/registrations", post(register))
         .route("/deployments/{id}/blobs/{sha256}", get(get_blob))
-        .route("/deployments/{id}/events", post(post_events))
+        .route(
+            "/deployments/{id}/events",
+            post(post_events).layer(DefaultBodyLimit::max(EVENTS_LIMIT)),
+        )
         .route("/deployments/{id}/heartbeat", post(post_heartbeat))
         .route("/deployments/{id}/result", put(put_result))
         .route("/deployments/{id}/log", put(put_log))
@@ -482,9 +489,10 @@ fn not_json(what: &str) -> Response {
 
 /// `POST /deployments/{id}/events` on the agent API: stores each event of
 /// the [`EventBatch`] in the body whose number the deployment has not
-/// stored yet. Answers 204, 401 without the deployment's credential, 415
-/// when the body is not marked `application/json`, or 422 when it does not
-/// parse or a number is above `i64::MAX`.
+/// stored yet. Answers 204, 401 without the deployment's credential, 413
+/// when the body is larger than [`EVENTS_LIMIT`], 415 when the body is not
+/// marked `application/json`, or 422 when it does not parse or a number is
+/// above `i64::MAX`.
 async fn post_events(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2735,6 +2743,52 @@ mod tests {
                 "text": "first 0",
             } })
         );
+    }
+
+    #[tokio::test]
+    async fn an_event_batch_over_2_mib_is_refused_and_one_of_2_mib_is_stored() {
+        assert_eq!(EVENTS_LIMIT, 2 * 1024 * 1024);
+        let api = Api::with_record("http-report-events-limit", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let batch = |number: u64, bytes: usize| {
+            let frame = log_batch(&[number], "").len();
+            log_batch(&[number], &"x".repeat(bytes - frame))
+        };
+
+        let over = batch(1, EVENTS_LIMIT + 1);
+        assert_eq!(over.len(), EVENTS_LIMIT + 1);
+        assert_eq!(
+            api.send_events(&registered, &over).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert!(api.events_of(&registered).await.is_empty());
+
+        let largest = batch(2, EVENTS_LIMIT);
+        assert_eq!(largest.len(), EVENTS_LIMIT);
+        assert_eq!(
+            api.send_events(&registered, &largest).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(api.events_of(&registered).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_shortened_event_is_stored_and_shown_with_its_mark() {
+        let api = Api::with_record("http-report-truncated", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let event = json!({ "log": {
+            "node": "00000000-0000-4000-8000-000000000002",
+            "severity": "info",
+            "text": "the start",
+            "truncated": true,
+        } });
+        let batch = json!({ "events": [{ "number": 1, "event": event }] }).to_string();
+
+        assert_eq!(
+            api.send_events(&registered, &batch).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(api.events_of(&registered).await, [(1, event)]);
     }
 
     #[tokio::test]

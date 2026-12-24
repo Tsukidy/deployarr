@@ -813,6 +813,9 @@ fn run_with_log(
         *reporter = Some(started);
         events
     });
+    if let Some(events) = events.as_mut() {
+        note_warnings(log, events);
+    }
     let mut executor = WindowsExecutor::new(content.clone(), &paths.scripts);
     // Each step's folder is `<scripts>\<node ID>`, beside the scripts.
     let mut secrets = NoSecrets;
@@ -857,6 +860,14 @@ fn run_with_log(
     ))
 }
 
+/// Writes the warnings about events that were too large to send whole to the
+/// log.
+fn note_warnings(log: &mut Log, events: &mut ServerEvents) {
+    for warning in events.take_warnings() {
+        log.note(Severity::Warning, &warning);
+    }
+}
+
 /// The sink of a run's events: the CMTrace log, and for a deployment that
 /// the server sent, the server too.
 struct Tee<'a> {
@@ -869,6 +880,7 @@ impl EventSink for Tee<'_> {
         self.log.event(event);
         if let Some(server) = self.server.as_mut() {
             server.event(event);
+            note_warnings(self.log, server);
         }
     }
 }
