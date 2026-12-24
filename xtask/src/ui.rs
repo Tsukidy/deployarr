@@ -18,7 +18,7 @@ pub const OUT_NAME: &str = "deployarr_ui";
 pub const INDEX_HTML: &str = include_str!("../../crates/deployarr-ui/index.html");
 
 /// The workspace's root folder.
-fn workspace_root() -> PathBuf {
+pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask lives in the workspace")
