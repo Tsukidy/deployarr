@@ -564,7 +564,7 @@ The run's folder holds these files. The harness writes the full capture there as
 
 | File | What it holds |
 | --- | --- |
-| `times.txt` | Each step's time, with `epoch=` and `uptime=`. Also the stop rule that fired as `stop-rule=`, the host's boot ID before and after the VM, `journal_boot_markers=`, `qemu_exit=`, `capture_discovers=`, `store_served=`, and `run_exit=` |
+| `times.txt` | Each step's time, with `epoch=` and `uptime=`. Also the stop rule that fired as `stop-rule=`, the host's boot ID before and after the VM, `journal_boot_markers=`, `qemu_exit=`, `capture_discovers=`, `store_served=`, and `run_exit=`. `capture_discovers=` counts the VM's DISCOVERs per transaction ID (xid), so a DISCOVER that the firmware resends with the same xid counts once |
 | `env.txt` | The config, the lab network's names in a `lab_net=` line, the kernel, the package versions, the firmware hashes, the checkout's and the worktree's commits, and the size and SHA-256 of each file of the root but `boot.wim` |
 | `tools.sha256` | The SHA-256 of each file of `tools/lab/` and `tools/pxe-prototype/` that the run used |
 | `preflight.txt` | The idle check before the run |
