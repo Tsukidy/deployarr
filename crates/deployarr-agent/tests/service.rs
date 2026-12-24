@@ -6,7 +6,8 @@
 //!
 //! `install --config` registers with a test HTTPS server, and the service
 //! runs the deployment that the server sent with the content that it
-//! downloads, also after its process dies and the service starts again. A
+//! downloads, also after its process dies and the service starts again, and
+//! reports its events, its result, and its log to the server. A
 //! registration that the server matches to no record installs nothing.
 //!
 //! The tests install the service and run deployments at the agent's fixed
@@ -27,7 +28,7 @@ use deployarr_agent::deployment::{self, LOG_FILE, Paths};
 use deployarr_agent::service;
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{
-    Credential, ManifestEntry, RegisterAnswer, Registered, Registration, Sha256,
+    Credential, EventBatch, ManifestEntry, RegisterAnswer, Registered, Registration, Sha256,
 };
 use deployarr_core::image::Images;
 use deployarr_core::lookup::IdentityKind;
@@ -580,9 +581,11 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
     // path, so the server's answer is set once the folder exists.
     let answer = Arc::new(OnceLock::<Vec<u8>>::new());
     let blob = format!("/api/v1/agent/deployments/{}/blobs/{sha256}", deployment.0);
+    let reports = format!("/api/v1/agent/deployments/{}/", deployment.0);
     let server = {
         let answer = Arc::clone(&answer);
         let bearer = bearer.clone();
+        let reports = reports.clone();
         agent_api::TestServer::start(move |request| {
             match (request.method.as_str(), request.path.as_str()) {
                 ("POST", "/api/v1/agent/registrations") => (
@@ -593,6 +596,14 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
                 ("GET", path) if path == blob => {
                     if request.authorization.as_deref() == Some(bearer.as_str()) {
                         (200, "application/octet-stream", script.clone())
+                    } else {
+                        (401, "text/plain", Vec::new())
+                    }
+                }
+                // The events, the heartbeats, the result, and the log.
+                ("POST" | "PUT", path) if path.starts_with(&reports) => {
+                    if request.authorization.as_deref() == Some(bearer.as_str()) {
+                        (204, "text/plain", Vec::new())
                     } else {
                         (401, "text/plain", Vec::new())
                     }
@@ -797,6 +808,35 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
         1,
         "the service registered again"
     );
+    // The reports reached the server before the service went. The crash
+    // gave no number to two different events.
+    assert_eq!(
+        count(
+            &log_text,
+            "Sent the deployment's events, its result, and this log to the server"
+        ),
+        1,
+        "{log_text}"
+    );
+    let requests = server.requests();
+    let result = requests
+        .iter()
+        .find(|request| request.path == format!("{reports}result"))
+        .expect("the server got the result");
+    assert_eq!(result.body, b"\"succeeded\"");
+    let mut events = std::collections::BTreeMap::new();
+    for request in requests
+        .iter()
+        .filter(|request| request.path == format!("{reports}events"))
+    {
+        let batch: EventBatch = serde_json::from_slice(&request.body).expect("an event batch");
+        for event in batch.events {
+            let first = events.entry(event.number).or_insert_with(|| event.clone());
+            assert_eq!(*first, event, "two events have number {}", event.number);
+        }
+    }
+    let numbers: Vec<u64> = events.keys().copied().collect();
+    assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
     drop(cleanup);
 }
 
