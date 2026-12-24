@@ -17,10 +17,22 @@ import test_vm
 BAD = "LAB_NO_TPM must be 1 or empty, not '{}'."
 ON = "LAB_NO_TPM=1, so {} runs without a TPM."
 UEFI = ("uefi", "uefi2023", "uefi2")
-# test_vm's stubs, and an id that names no real user. vm.sh puts the uid in
-# the path of the swtpm socket that it removes, so a vm.sh that reaches its
-# TPM path, such as one without the check, removes no socket of a running VM.
-STUBS = {**test_vm.STUBS, "id": "echo stub\n"}
+# test_vm's stubs, with an id that names no real user, and a swtpm that keeps
+# its arguments and creates the socket of its --ctrl path. vm.sh puts the uid
+# in the path of the swtpm socket that it removes, so it removes no socket of a
+# running VM. It finds the stub's socket at once, so it does not wait for it.
+STUBS = {
+    **test_vm.STUBS,
+    "id": 'echo "$STUB_UID"\n',
+    "swtpm": test_vm.STUBS["swtpm"] + """printf '%s\\n' "$@" >"$STUB_OUT/swtpm.args"
+for arg; do
+    case $arg in
+        type=unixio,path=*)
+            python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "${arg#*path=}" ;;
+    esac
+done
+""",
+}
 
 
 def check(value):
@@ -34,10 +46,13 @@ def check(value):
 def run_vm(vm, no_tpm, prepare=True):
     """Runs vm.sh <vm> with the stubs. Returns the result, QEMU's arguments
     (None when the stub QEMU did not run), and the names of the stubs that ran.
-    no_tpm None leaves LAB_NO_TPM unset."""
+    no_tpm None leaves LAB_NO_TPM unset. The result's uid is the one that the
+    stub id printed, new for each run, and its swtpm_args are the stub swtpm's
+    arguments, None when it did not run."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         stubs, out, lab = tmp / "stubs", tmp / "out", tmp / "lab"
+        uid = f"stub_{tmp.name}"
         stubs.mkdir()
         out.mkdir()
         for name, body in STUBS.items():
@@ -58,18 +73,27 @@ def run_vm(vm, no_tpm, prepare=True):
             "LAB_MEM_MIB": "512",
             "LAB_CORES": "1",
             "STUB_OUT": str(out),
+            "STUB_UID": uid,
             "PATH": f"{stubs}:{os.environ.get('PATH', '/usr/bin:/bin')}",
         })
         if no_tpm is not None:
             env["LAB_NO_TPM"] = no_tpm
-        result = subprocess.run(
-            ["bash", str(test_vm.HERE / "vm.sh"), vm],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, env=env, check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["bash", str(test_vm.HERE / "vm.sh"), vm],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, env=env, check=False,
+            )
+        finally:
+            # Only this run's socket has this uid in its name.
+            for sock in Path("/tmp").glob(f"*-{uid}-*-swtpm.sock"):
+                sock.unlink()
         args_file = out / "qemu.args"
         args = args_file.read_text().splitlines() if args_file.exists() else None
         ran = {p.name.removesuffix(".ran") for p in out.glob("*.ran")}
         result.lab_exists = lab.exists()
+        result.uid = uid
+        swtpm_file = out / "swtpm.args"
+        result.swtpm_args = swtpm_file.read_text().splitlines() if swtpm_file.exists() else None
         return result, args, ran
 
 
@@ -82,9 +106,6 @@ def tpm_args(args):
 
 
 class CheckTest(unittest.TestCase):
-    # Empty reaches a UEFI VM's TPM path only here. vm.sh with an empty value
-    # for a UEFI VM waits 5 seconds for the socket of the stub swtpm, so the
-    # vm.sh tests below use bios for it.
     def test_empty_and_one_pass(self):
         for value in ("", "1"):
             with self.subTest(value=value):
@@ -124,6 +145,25 @@ class VmNoTpmTest(unittest.TestCase):
                 self.assertEqual(tpm_args(args), [])
                 self.assertEqual(no_tpm_lines(result.stderr), [ON.format(vm)])
 
+    def test_unset_or_empty_gives_a_uefi_vm_its_tpm(self):
+        for vm in UEFI:
+            for value in (None, ""):
+                with self.subTest(vm=vm, value=value):
+                    result, args, ran = run_vm(vm, value)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIsNotNone(args)
+                    self.assertEqual(no_tpm_lines(result.stderr), [])
+                    self.assertIn("swtpm", ran)
+                    self.assertIn("--tpm2", result.swtpm_args)
+                    ctrl = result.swtpm_args[result.swtpm_args.index("--ctrl") + 1]
+                    # The path of the stub uid, not of the real user.
+                    sock = f"/tmp/deployarr-lab-{result.uid}-{vm}-swtpm.sock"
+                    self.assertEqual(ctrl, f"type=unixio,path={sock}")
+                    options = list(zip(args, args[1:]))
+                    self.assertIn(("-chardev", f"socket,id=chrtpm,path={sock}"), options)
+                    self.assertIn(("-tpmdev", "emulator,id=tpm0,chardev=chrtpm"), options)
+                    self.assertIn(("-device", "tpm-crb,tpmdev=tpm0"), options)
+
     def test_one_changes_nothing_for_bios(self):
         result, args, _ = run_vm("bios", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -131,7 +171,7 @@ class VmNoTpmTest(unittest.TestCase):
         self.assertEqual(tpm_args(args), [])
         self.assertEqual(no_tpm_lines(result.stderr), [])
 
-    def test_unset_or_empty_passes(self):
+    def test_unset_or_empty_passes_for_bios(self):
         for value in (None, ""):
             with self.subTest(value=value):
                 result, args, _ = run_vm("bios", value)
