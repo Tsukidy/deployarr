@@ -91,8 +91,8 @@ impl Timeouts {
             .saturating_add(Duration::from_secs(size.div_ceil(rate)))
     }
 
-    /// The longest time that one report call with a body of `size` bytes can
-    /// take, from the lookup of the server's name to the end of the answer:
+    /// The longest time that one report call or the registration, with a
+    /// request body of `size` bytes, can take, from the lookup of the server's name to the end of the answer:
     /// the connect timeout, the head timeout, and the body budget of `size`.
     /// A call with a small body gets 2 minutes and 31 seconds.
     pub fn report_budget(&self, size: u64) -> Duration {
@@ -316,6 +316,10 @@ impl ServerClient {
 
     /// Sends `POST` for `path` under the agent API, with `body` as JSON and
     /// no credential.
+    ///
+    /// The whole call, from the lookup of the server's name to the end of
+    /// the answer's body, which the caller reads, must end within
+    /// [`Timeouts::report_budget`] for `body`'s size.
     pub(crate) fn post_json(
         &self,
         path: &str,
@@ -323,6 +327,9 @@ impl ServerClient {
     ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         self.agent
             .post(format!("{}{AGENT_API}{path}", self.server_url))
+            .config()
+            .timeout_per_call(Some(self.timeouts.report_budget(body.len() as u64)))
+            .build()
             .header("Content-Type", "application/json")
             .send(body)
     }
