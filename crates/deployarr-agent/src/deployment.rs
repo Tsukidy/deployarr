@@ -20,14 +20,14 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deployarr_core::action::{ContentRef, ReadinessDefaults};
-use deployarr_core::agent_api::{AgentConfig, Registered};
+use deployarr_core::agent_api::{AgentConfig, DeploymentResult, Registered};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, PlanErrors, plan};
 use deployarr_core::sequence::{AuthoredSequence, ParseError};
 use deployarr_core::store::Vars;
 use deployarr_engine::{
-    CmTrace, ContentSource, DeploymentId, FileStorage, LoadError, RunState, SaveError, Severity,
-    StepFolders, Stop, load, save,
+    CmTrace, ContentSource, DeploymentId, Event, EventSink, FileStorage, LoadError, RunState,
+    SaveError, Severity, StepFolders, Stop, load, save,
 };
 use time::{OffsetDateTime, UtcOffset};
 use windows::Win32::Foundation::{
@@ -48,6 +48,7 @@ use crate::folder::{self, FolderError};
 use crate::probe::WindowsProbe;
 use crate::reboot::Reboot;
 use crate::registration::{RegisterError, ServerFile, ServerFileError, write_replacing};
+use crate::report::{self, EndReports, Reporter, ServerEvents, Settings};
 use crate::server::{CaError, ConfigError, ServerClient, ServerContent, read_config};
 use crate::service::{self, ServiceControl};
 
@@ -468,6 +469,9 @@ pub enum RunError {
     Ca(CaError),
     /// The file with the credential and the manifest could not be read.
     ServerFile(ServerFileError),
+    /// The event queue file or the file of the events that the server
+    /// accepted could not be read, or the queue file could not be opened.
+    Events(io::Error),
     /// The run stopped before the end, for the reason that the text gives.
     /// The text holds no secret.
     Stopped(String),
@@ -512,6 +516,7 @@ impl fmt::Display for RunError {
             Self::Config(error) => write!(f, "{error}"),
             Self::Ca(error) => write!(f, "{error}"),
             Self::ServerFile(error) => write!(f, "{error}"),
+            Self::Events(error) => write!(f, "cannot open the event queue: {error}"),
             Self::Stopped(reason) => f.write_str(reason),
             Self::DeleteService(deployment, error) => write!(
                 f,
@@ -575,6 +580,14 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// returns [`Ended::Restarting`]. The next run after the restart goes on from
 /// the saved state.
 ///
+/// For a deployment that the server sent, each event also goes to the
+/// server through [`ServerEvents`], and a [`Reporter`] sends a heartbeat on a
+/// timer. No step waits for the server. When the deployment finishes or
+/// fails, the run sends the events that are still queued, the result, and
+/// the CMTrace log, before it changes `service` or the folder. A report that
+/// still fails after its retries leaves a warning in the log, and the run
+/// goes on.
+///
 /// When the deployment finishes, the run deletes `service`, and then the
 /// Deployarr folder `paths.root` with [`remove`]. The log stays. When the
 /// deployment fails, or a save fails, the run sets `service` to start on
@@ -593,6 +606,17 @@ pub fn run(
     reboot: &mut dyn Reboot,
     service: &mut dyn ServiceControl,
 ) -> Result<Ended, RunError> {
+    run_with_settings(content, paths, reboot, service, Settings::AGENT)
+}
+
+/// [`run`] with the reports' timing in `settings`, so a test can wait less.
+pub(crate) fn run_with_settings(
+    content: &Content,
+    paths: &Paths,
+    reboot: &mut dyn Reboot,
+    service: &mut dyn ServiceControl,
+    settings: Settings,
+) -> Result<Ended, RunError> {
     folder::ensure(&paths.log).map_err(RunError::Protect)?;
     let file = OpenOptions::new()
         .create(true)
@@ -602,7 +626,8 @@ pub fn run(
     // SAFETY: the call reads the calling thread's ID and needs no input.
     let thread = unsafe { GetCurrentThreadId() };
     let mut log: Log = CmTrace::new(file, LOG_COMPONENT, thread, local_now);
-    let result = run_with_log(content, paths, reboot, &mut log);
+    let mut reporter = None;
+    let result = run_with_log(content, paths, reboot, &mut log, settings, &mut reporter);
     match &result {
         Ok(Ended::Finished(deployment)) => log.note(
             Severity::Info,
@@ -616,6 +641,18 @@ pub fn run(
             ),
         ),
         Err(error) => log.note(Severity::Error, &error.to_string()),
+    }
+    let end = match &result {
+        Ok(Ended::Finished(_)) => Some(DeploymentResult::Succeeded),
+        Err(RunError::Stopped(reason)) => Some(DeploymentResult::Failed {
+            reason: reason.clone(),
+        }),
+        _ => None,
+    };
+    // A run that restarts Windows or stops on another error drops the
+    // reporter, and the next run sends what the queue still holds.
+    if let (Some(reporter), Some(end)) = (reporter, end) {
+        report_end(reporter, &end, paths, &mut log);
     }
     match result {
         Ok(Ended::Finished(deployment)) => clean_up(deployment, paths, service, &mut log),
@@ -639,6 +676,65 @@ pub fn run(
             result
         }
         result => result,
+    }
+}
+
+/// Sends the reports at the end of a run with `reporter`: the events that are
+/// still queued, `result`, and the CMTrace log as it is now. Each report that
+/// fails leaves a warning in the log, which stays on the PC.
+fn report_end(reporter: Reporter, result: &DeploymentResult, paths: &Paths, log: &mut Log) {
+    let log_file = paths.log.join(LOG_FILE);
+    let bytes = match report::read_log(&log_file) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            log.note(
+                Severity::Warning,
+                &format!("cannot read the log to upload it to the server: {error}"),
+            );
+            None
+        }
+    };
+    let EndReports {
+        events,
+        result,
+        log: upload,
+    } = reporter.finish(result, bytes.as_deref());
+    let mut sent = true;
+    if let Err(error) = events {
+        sent = false;
+        log.note(
+            Severity::Warning,
+            &format!(
+                "cannot send the deployment's last events to the server: {error}. This log holds them."
+            ),
+        );
+    }
+    if let Err(error) = result {
+        sent = false;
+        log.note(
+            Severity::Warning,
+            &format!("cannot send the deployment's result to the server: {error}"),
+        );
+    }
+    match upload {
+        Some(Err(error)) => {
+            sent = false;
+            log.note(
+                Severity::Warning,
+                &format!(
+                    "cannot upload this log to the server: {error}. The log stays in {}.",
+                    paths.log.display()
+                ),
+            );
+        }
+        None => sent = false,
+        Some(Ok(())) => {}
+    }
+    if sent {
+        log.note(
+            Severity::Info,
+            "Sent the deployment's events, its result, and this log to the server",
+        );
     }
 }
 
@@ -677,6 +773,8 @@ fn run_with_log(
     paths: &Paths,
     reboot: &mut dyn Reboot,
     log: &mut Log,
+    settings: Settings,
+    reporter: &mut Option<Reporter>,
 ) -> Result<Ended, RunError> {
     folder::ensure(&paths.root).map_err(RunError::Protect)?;
     let mut storage = FileStorage::new(&paths.state);
@@ -710,7 +808,11 @@ fn run_with_log(
             "SetThreadExecutionState failed, so the PC may sleep during the run",
         );
     }
-    let content = source(content, paths, deployment)?;
+    let (content, server) = source(content, paths, deployment, settings)?;
+    let mut events = server.map(|(started, events)| {
+        *reporter = Some(started);
+        events
+    });
     let mut executor = WindowsExecutor::new(content.clone(), &paths.scripts);
     // Each step's folder is `<scripts>\<node ID>`, beside the scripts.
     let mut secrets = NoSecrets;
@@ -722,8 +824,19 @@ fn run_with_log(
         &mut folders,
         &WindowsProbe,
         &mut storage,
-        log,
+        &mut Tee {
+            log: &mut *log,
+            server: events.as_mut(),
+        },
     );
+    if let Some(error) = events.as_mut().and_then(ServerEvents::take_error) {
+        log.note(
+            Severity::Warning,
+            &format!(
+                "cannot write an event to the event queue file, so a crash or a restart before the server accepts it loses it from the server: {error}"
+            ),
+        );
+    }
     let reason = match stop {
         Stop::Finished => return Ok(Ended::Finished(deployment)),
         // The engine saved the state before it stopped, so the order is the
@@ -744,6 +857,22 @@ fn run_with_log(
     ))
 }
 
+/// The sink of a run's events: the CMTrace log, and for a deployment that
+/// the server sent, the server too.
+struct Tee<'a> {
+    log: &'a mut Log,
+    server: Option<&'a mut ServerEvents>,
+}
+
+impl EventSink for Tee<'_> {
+    fn event(&mut self, event: &Event) {
+        self.log.event(event);
+        if let Some(server) = self.server.as_mut() {
+            server.event(event);
+        }
+    }
+}
+
 /// The content source of a run. The server's source is boxed because its
 /// client is much larger than a folder path.
 #[derive(Debug, Clone)]
@@ -762,20 +891,35 @@ impl ContentSource for Source {
 }
 
 /// The content source that `content` names for `deployment`. For the server,
-/// it reads the agent config file's copy and the file beside the state file.
-fn source(content: &Content, paths: &Paths, deployment: DeploymentId) -> Result<Source, RunError> {
+/// it reads the agent config file's copy and the file beside the state file,
+/// and starts the reports with `settings`.
+fn source(
+    content: &Content,
+    paths: &Paths,
+    deployment: DeploymentId,
+    settings: Settings,
+) -> Result<(Source, Option<(Reporter, ServerEvents)>), RunError> {
     match content {
-        Content::Folder(dir) => Ok(Source::Folder(ContentFolder::new(dir))),
+        Content::Folder(dir) => Ok((Source::Folder(ContentFolder::new(dir)), None)),
         Content::Server => {
             let config = read_config(&paths.config_file()).map_err(RunError::Config)?;
             let client = ServerClient::new(&config).map_err(RunError::Ca)?;
             let file = ServerFile::read(&paths.server_file()).map_err(RunError::ServerFile)?;
-            Ok(Source::Server(Box::new(ServerContent::new(
+            let reports = Reporter::start(
+                client.clone(),
+                deployment,
+                file.credential.clone(),
+                &paths.state,
+                settings,
+            )
+            .map_err(RunError::Events)?;
+            let source = Source::Server(Box::new(ServerContent::new(
                 client,
                 deployment,
                 file.credential,
                 file.manifest,
-            ))))
+            )));
+            Ok((source, Some(reports)))
         }
     }
 }

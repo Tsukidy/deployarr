@@ -90,6 +90,33 @@ impl Timeouts {
         self.body_base
             .saturating_add(Duration::from_secs(size.div_ceil(rate)))
     }
+
+    /// The longest time that one report call with a body of `size` bytes can
+    /// take, from the lookup of the server's name to the end of the answer:
+    /// the connect timeout, the head timeout, and the body budget of `size`.
+    /// A call with a small body gets 2 minutes and 31 seconds.
+    pub fn report_budget(&self, size: u64) -> Duration {
+        self.connect
+            .saturating_add(self.response)
+            .saturating_add(self.body_budget(size))
+    }
+}
+
+/// The method of a report call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReportMethod {
+    Post,
+    Put,
+}
+
+/// The body of a report call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ReportBody<'a> {
+    Empty,
+    /// JSON, sent with `Content-Type: application/json`.
+    Json(&'a [u8]),
+    /// Bytes, sent with `Content-Type: application/octet-stream`.
+    Bytes(&'a [u8]),
 }
 
 /// How a content read retries a download that timed out or lost its
@@ -193,7 +220,7 @@ impl ServerClient {
     }
 
     /// The client of [`Self::new`] with `timeouts`, so a test can wait less.
-    fn with_timeouts(config: &AgentConfig, timeouts: Timeouts) -> Result<Self, CaError> {
+    pub(crate) fn with_timeouts(config: &AgentConfig, timeouts: Timeouts) -> Result<Self, CaError> {
         let ca = ca_der(&config.ca_certificate)?;
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
@@ -237,6 +264,54 @@ impl ServerClient {
             .build()
             .header("Authorization", format!("Bearer {}", credential.expose()))
             .call()
+    }
+
+    /// Sends a report: `method` for `path` under the agent API, with
+    /// `credential` in the `Authorization` header and `body`, and returns
+    /// the answer's status. It reads the answer's body, up to 64 KiB, and
+    /// drops it.
+    ///
+    /// The whole call, from the lookup of the server's name to the end of
+    /// the answer's body, must end within [`Timeouts::report_budget`] for the
+    /// body's size, so a server that takes or sends a few bytes at a time
+    /// cannot hold the call.
+    pub(crate) fn report(
+        &self,
+        method: ReportMethod,
+        path: &str,
+        credential: &Credential,
+        body: ReportBody<'_>,
+    ) -> Result<u16, ureq::Error> {
+        let url = format!("{}{AGENT_API}{path}", self.server_url);
+        let request = match method {
+            ReportMethod::Post => self.agent.post(url),
+            ReportMethod::Put => self.agent.put(url),
+        };
+        let size = match body {
+            ReportBody::Empty => 0,
+            ReportBody::Json(bytes) | ReportBody::Bytes(bytes) => bytes.len() as u64,
+        };
+        let request = request
+            .config()
+            .timeout_per_call(Some(self.timeouts.report_budget(size)))
+            .build()
+            .header("Authorization", format!("Bearer {}", credential.expose()));
+        let mut response = match body {
+            ReportBody::Empty => request.send_empty(),
+            ReportBody::Json(bytes) => request
+                .header("Content-Type", "application/json")
+                .send(bytes),
+            ReportBody::Bytes(bytes) => request
+                .header("Content-Type", "application/octet-stream")
+                .send(bytes),
+        }?;
+        let status = response.status().as_u16();
+        response
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024)
+            .read_to_vec()?;
+        Ok(status)
     }
 
     /// Sends `POST` for `path` under the agent API, with `body` as JSON and
