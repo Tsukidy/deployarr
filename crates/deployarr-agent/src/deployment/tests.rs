@@ -17,8 +17,8 @@ use deployarr_engine::{DeploymentId, FileStorage, RunState, StepOutcome, StepRes
 use serde_json::{Value as Json, json};
 
 use super::{
-    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run,
-    run_with_settings,
+    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
+    remove, run, run_with_settings,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -936,8 +936,6 @@ fn server_deployment(
     children: Vec<Json>,
     vars: Vars,
 ) -> (Paths, DeploymentId) {
-    use super::new_deployment_id;
-
     let paths = Paths::in_folder(dir.path());
     folder::ensure(&paths.root).expect("create the Deployarr folder");
     std::fs::create_dir_all(&paths.state).expect("create the state folder");
