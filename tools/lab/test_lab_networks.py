@@ -338,6 +338,14 @@ class LabSizeCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.splitlines(), [self.MEM.format("4G"), self.CORES.format("0")])
 
+    def test_the_harness_unsets_the_size(self):
+        # Reads experiment.sh as text, because the harness does not run
+        # without root and the lab.
+        lines = (HERE / "experiment.sh").read_text().splitlines()
+        check = next(i for i, line in enumerate(lines) if line.startswith("values=$(py check"))
+        unsets = [set(line.split()[1:]) for line in lines[:check] if line.startswith("unset ")]
+        self.assertTrue(any({"LAB_MEM_MIB", "LAB_CORES"} <= words for words in unsets), unsets)
+
 
 class LabHoldTest(unittest.TestCase):
     def refusal(self, holder, net):

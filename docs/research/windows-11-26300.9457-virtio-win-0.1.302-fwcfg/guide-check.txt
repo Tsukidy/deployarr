@@ -1,0 +1,26 @@
+UTC 2026-12-23T18:01:10Z
+worktree /home/user/deployarr-wt/lab-807-fwcfg-driver head 2575ec66a7b21a4860624ebfdc701392068afac1 (lab-setup.md edited, uncommitted)
+guide step 3: 7z x -y -o"$HOME/deployarr-lab/drivers" ~/Downloads/virtio-win-0.1.302.iso 'viostor/w10/amd64/*' 'viostor/w11/amd64/*' 'viostor/2k25/amd64/*' 'NetKVM/w11/amd64/*' 'NetKVM/2k25/amd64/*' 'fwcfg/w11/amd64/*'
+ran: 7z x -y -o"/home/user/deployarr-lab/runs/807/guide-check/drivers" ~/Downloads/virtio-win-0.1.302.iso 'viostor/w10/amd64/*' 'viostor/w11/amd64/*' 'viostor/2k25/amd64/*' 'NetKVM/w11/amd64/*' 'NetKVM/2k25/amd64/*' 'fwcfg/w11/amd64/*'
+guide step 4: for cat in ~/deployarr-lab/drivers/{viostor,NetKVM,fwcfg}/*/amd64/*.cat; do echo "$cat"; openssl pkcs7 -inform DER -in "$cat" -print_certs -noout | grep subject=; done
+ran: for cat in /home/user/deployarr-lab/runs/807/guide-check/drivers/{viostor,NetKVM,fwcfg}/*/amd64/*.cat; do echo "$cat"; openssl pkcs7 -inform DER -in "$cat" -print_certs -noout | grep subject=; done
+step3 rc=0
+step4 rc=0
+/home/user/deployarr-lab/runs/807/guide-check/drivers/viostor/2k25/amd64/viostor.cat
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Hardware Compatibility Publisher
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Third Party Component CA 2014
+/home/user/deployarr-lab/runs/807/guide-check/drivers/viostor/w10/amd64/viostor.cat
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Hardware Compatibility Publisher
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Third Party Component CA 2014
+/home/user/deployarr-lab/runs/807/guide-check/drivers/viostor/w11/amd64/viostor.cat
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Hardware Compatibility Publisher
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Third Party Component CA 2014
+/home/user/deployarr-lab/runs/807/guide-check/drivers/NetKVM/2k25/amd64/netkvm.cat
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Hardware Compatibility Publisher
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Third Party Component CA 2014
+/home/user/deployarr-lab/runs/807/guide-check/drivers/NetKVM/w11/amd64/netkvm.cat
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Hardware Compatibility Publisher
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Third Party Component CA 2014
+/home/user/deployarr-lab/runs/807/guide-check/drivers/fwcfg/w11/amd64/fwcfg.cat
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Hardware Compatibility Publisher
+subject=C=US, ST=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows Third Party Component CA 2014

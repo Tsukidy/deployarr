@@ -1,0 +1,9 @@
+UTC 2026-12-23T17:41:27Z
+cwd /home/user/deployarr-wt/lab-807-fwcfg-driver
+worktree_head 2575ec66a7b21a4860624ebfdc701392068afac1
+vm_sh_sha256 c4c1d3f44c22ab5308b3a52dda789f5dc21081bf79914b79daad7161b9cc203d
+lab_conf_sha256 ad608600ed713a6528efe2ce57242576f756aed51c2bb69983af186f189e1987
+LAB_DIR=/home/user/deployarr-lab/runs/807/lab-a tools/lab/vm.sh uefi -drive if=none\,id=cd0\,media=cdrom\,readonly=on\,file=/home/user/deployarr-lab/runs/807/media/d807-tools.iso -device ide-cd\,drive=cd0\,bus=ide.0 -drive if=none\,id=cd1\,media=cdrom\,readonly=on\,file=/home/user/Downloads/virtio-win-0.1.302.iso -device ide-cd\,drive=cd1\,bus=ide.1 -drive if=none\,id=xfer0\,format=raw\,file=/home/user/deployarr-lab/runs/807/a/xfer.img -device ide-hd\,drive=xfer0\,bus=ide.2 -qmp unix:/home/user/deployarr-lab/runs/807/a/qmp-cmd.sock\,server\,nowait -qmp unix:/home/user/deployarr-lab/runs/807/a/qmp-shot.sock\,server\,nowait -qmp unix:/home/user/deployarr-lab/runs/807/a/qmp-events.sock\,server\,nowait
+tools_iso_sha256 586a09d83970a3f65cdeddc3842f4b179bdf00e486fe011c7caca18d4149c850
+virtio_iso_sha256 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
+overlay_backing /home/user/deployarr-lab-m1/uefi/disk.qcow2
