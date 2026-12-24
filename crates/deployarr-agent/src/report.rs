@@ -292,7 +292,7 @@ fn take_batch(queue: &VecDeque<NumberedEvent>) -> Vec<NumberedEvent> {
 /// and queues it for the [`Reporter`]'s thread. Neither waits for the
 /// server.
 pub struct ServerEvents {
-    file: Arc<File>,
+    file: File,
     next: u64,
     shared: Arc<Shared>,
     error: Option<io::Error>,
@@ -309,7 +309,7 @@ impl ServerEvents {
     fn append(&self, event: &NumberedEvent) -> io::Result<()> {
         let mut record = b"\n".to_vec();
         serde_json::to_writer(&mut record, event).map_err(io::Error::other)?;
-        (&*self.file).write_all(&record)
+        (&self.file).write_all(&record)
     }
 }
 
@@ -378,10 +378,18 @@ impl Reporter {
             .into_iter()
             .filter(|event| event.number > sent)
             .collect();
-        let file = Arc::new(
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&queue_path)
+            .map_err(|error| at(&queue_path, error))?;
+        // `FlushFileBuffers` asks for a handle with `GENERIC_WRITE`, and std
+        // opens an append handle without `FILE_WRITE_DATA`, so the flush
+        // uses a write handle of its own. It flushes the file's buffered
+        // data, whichever handle wrote it.
+        let flush = Arc::new(
             OpenOptions::new()
-                .create(true)
-                .append(true)
+                .write(true)
                 .open(&queue_path)
                 .map_err(|error| at(&queue_path, error))?,
         );
@@ -396,7 +404,7 @@ impl Reporter {
             client,
             deployment,
             credential,
-            queue_file: Arc::clone(&file),
+            queue_file: flush,
             sent_file,
         };
         let thread = {
