@@ -2,15 +2,19 @@
 //! `wasm32-unknown-unknown`. The server serves the built files.
 //!
 //! The app shows a shell with links to the screens, and the screen that the
-//! page's path names. The Task sequences screen edits a sequence as JSON.
+//! page's path names. The Deployments screen follows each deployment live,
+//! and the Task sequences screen edits a sequence as JSON.
 
 pub mod api;
+pub mod deployments;
 pub mod editor;
+pub mod monitor;
 
 use deployarr_core::save::{CheckInputs, SaveAnswer, SequenceSummary};
 use deployarr_core::sequence::TaskSequenceId;
 use leptos::prelude::*;
 
+use crate::deployments::{Deployment, Deployments};
 use crate::editor::{ApiError, BrowserCheck, Shown};
 
 /// A screen that the shell links to.
@@ -28,7 +32,7 @@ pub const TASK_SEQUENCES: &str = "/task-sequences";
 pub const SCREENS: [Screen; 2] = [
     Screen {
         name: "Deployments",
-        path: "/deployments",
+        path: monitor::DEPLOYMENTS,
     },
     Screen {
         name: "Task sequences",
@@ -55,10 +59,15 @@ fn current_path() -> String {
 }
 
 /// The shell, and the screen at `path`. A trailing `/` names the same
-/// screen. A path that names no screen shows the shell alone.
+/// screen. `/deployments/<id>` names the page of a deployment. A path that
+/// names no screen shows the shell alone.
 #[component]
 pub fn Page(path: String) -> impl IntoView {
-    let screen = (path.trim_end_matches('/') == TASK_SEQUENCES).then(|| view! { <TaskSequences/> });
+    let screen = match path.trim_end_matches('/') {
+        TASK_SEQUENCES => Some(view! { <TaskSequences/> }.into_any()),
+        monitor::DEPLOYMENTS => Some(view! { <Deployments/> }.into_any()),
+        _ => monitor::page_deployment(&path).map(|id| view! { <Deployment id/> }.into_any()),
+    };
     view! {
         <Shell/>
         <main>{screen}</main>
