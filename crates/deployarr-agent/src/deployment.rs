@@ -744,11 +744,12 @@ fn run_with_log(
     ))
 }
 
-/// The content source of a run.
+/// The content source of a run. The server's source is boxed because its
+/// client is much larger than a folder path.
 #[derive(Debug, Clone)]
 enum Source {
     Folder(ContentFolder),
-    Server(ServerContent),
+    Server(Box<ServerContent>),
 }
 
 impl ContentSource for Source {
@@ -769,12 +770,12 @@ fn source(content: &Content, paths: &Paths, deployment: DeploymentId) -> Result<
             let config = read_config(&paths.config_file()).map_err(RunError::Config)?;
             let client = ServerClient::new(&config).map_err(RunError::Ca)?;
             let file = ServerFile::read(&paths.server_file()).map_err(RunError::ServerFile)?;
-            Ok(Source::Server(ServerContent::new(
+            Ok(Source::Server(Box::new(ServerContent::new(
                 client,
                 deployment.0,
                 file.credential,
                 file.manifest,
-            )))
+            ))))
         }
     }
 }
