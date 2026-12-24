@@ -772,7 +772,7 @@ fn source(content: &Content, paths: &Paths, deployment: DeploymentId) -> Result<
             let file = ServerFile::read(&paths.server_file()).map_err(RunError::ServerFile)?;
             Ok(Source::Server(Box::new(ServerContent::new(
                 client,
-                deployment.0,
+                deployment,
                 file.credential,
                 file.manifest,
             ))))
