@@ -18,13 +18,13 @@ use std::time::Duration;
 
 use deployarr_core::action::ContentRef;
 use deployarr_core::agent_api::{AgentConfig, CaCertificate, Credential, ManifestEntry, Sha256};
+use deployarr_core::deployment::DeploymentId;
 use deployarr_engine::ContentSource;
 use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 use sha2::Digest;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
-use uuid::Uuid;
 
 /// The path of the agent API under the server URL.
 pub const AGENT_API: &str = "/api/v1/agent";
@@ -365,7 +365,7 @@ impl std::error::Error for CaError {}
 #[derive(Debug, Clone)]
 pub struct ServerContent {
     client: ServerClient,
-    deployment_id: Uuid,
+    deployment_id: DeploymentId,
     credential: Credential,
     manifest: HashMap<ContentRef, ManifestEntry>,
     retry: Retry,
@@ -374,7 +374,7 @@ pub struct ServerContent {
 impl ServerContent {
     pub fn new(
         client: ServerClient,
-        deployment_id: Uuid,
+        deployment_id: DeploymentId,
         credential: Credential,
         manifest: impl IntoIterator<Item = ManifestEntry>,
     ) -> Self {
@@ -415,7 +415,10 @@ impl ServerContent {
     }
 
     fn download(&self, entry: &ManifestEntry) -> Result<Vec<u8>, ContentFailure> {
-        let path = format!("/deployments/{}/blobs/{}", self.deployment_id, entry.sha256);
+        let path = format!(
+            "/deployments/{}/blobs/{}",
+            self.deployment_id.0, entry.sha256
+        );
         let body_budget = self.client.timeouts.body_budget(entry.size);
         let mut response = self
             .client

@@ -915,7 +915,7 @@ fn source(
             .map_err(RunError::Events)?;
             let source = Source::Server(Box::new(ServerContent::new(
                 client,
-                deployment.0,
+                deployment,
                 file.credential,
                 file.manifest,
             )));
