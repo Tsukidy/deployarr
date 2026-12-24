@@ -1,0 +1,594 @@
+//! The agent's reports to the server: the events of a run, a heartbeat on a
+//! timer, and at the end the deployment's result and the CMTrace log.
+//!
+//! [`ServerEvents`] is the [`EventSink`] of a deployment that the server
+//! sent. It numbers each event, which the engine has already redacted,
+//! appends it to the event queue file in the state folder, and queues it for
+//! the [`Reporter`]'s thread. That thread sends the queue in batches, with
+//! retries, and a heartbeat on a timer. A step never waits for the server.
+//!
+//! The queue file outlives a restart of Windows and a crash, so the next run
+//! sends the events that the server has not accepted, under their numbers.
+//! `docs/architecture/agent.md#agent` holds the rules.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use deployarr_core::agent_api::{
+    self as api, Credential, DeploymentResult, EventBatch, HEARTBEAT_INTERVAL_SECS, NumberedEvent,
+};
+use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
+
+use crate::registration::write_replacing;
+use crate::server::{ReportBody, ReportMethod, Retry, ServerClient};
+
+#[cfg(test)]
+mod tests;
+
+/// The event queue file in the state folder. Each record is one
+/// [`NumberedEvent`] as JSON, after a newline, so a record that a crash tore
+/// does not take the next one with it, and the reader skips it.
+pub const EVENTS_FILE: &str = "events.jsonl";
+
+/// The file in the state folder that holds the highest event number that the
+/// server has accepted, as decimal text.
+pub const SENT_FILE: &str = "events-sent";
+
+/// The most events in one batch.
+pub const BATCH_EVENTS: usize = 256;
+
+/// The most bytes of events in one batch, as JSON. A batch holds at least
+/// one event.
+pub const BATCH_BYTES: usize = 1024 * 1024;
+
+/// The most bytes of the CMTrace log that the agent uploads, the server's
+/// limit. A longer log is sent as its last this many bytes.
+pub const LOG_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// The wait before the thread sends a batch again after a failed send. Each
+/// later wait doubles it, up to [`SEND_MAX_RETRY_DELAY`].
+pub const SEND_FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// The longest wait between two tries of a batch.
+pub const SEND_MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
+
+/// How many times the agent tries each report at the end of a run, the first
+/// try included.
+pub const END_ATTEMPTS: u32 = 4;
+
+/// The wait before the second try of a report at the end of a run. Each
+/// later wait doubles it.
+pub const END_FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// The timing of the reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// The time between two heartbeats.
+    pub heartbeat: Duration,
+    /// The wait after the first failed send of a batch.
+    pub first_delay: Duration,
+    /// The longest wait between two tries of a batch.
+    pub max_delay: Duration,
+    /// How the agent tries each report at the end of a run.
+    pub end: Retry,
+}
+
+impl Settings {
+    /// The agent's timing, from the constants above.
+    pub const AGENT: Self = Self {
+        heartbeat: Duration::from_secs(HEARTBEAT_INTERVAL_SECS),
+        first_delay: SEND_FIRST_RETRY_DELAY,
+        max_delay: SEND_MAX_RETRY_DELAY,
+        end: Retry {
+            attempts: END_ATTEMPTS,
+            first_delay: END_FIRST_RETRY_DELAY,
+        },
+    };
+}
+
+/// The wire form of an engine event.
+pub fn wire(event: &Event) -> api::Event {
+    match event {
+        Event::StepStart {
+            node,
+            kind,
+            templates,
+        } => api::Event::StepStart {
+            node: *node,
+            kind: *kind,
+            templates: templates.clone(),
+        },
+        Event::StepEnd { node, end } => api::Event::StepEnd {
+            node: *node,
+            end: match end {
+                StepEnd::Succeeded => api::StepEnd::Succeeded,
+                StepEnd::Failed { reason } => api::StepEnd::Failed {
+                    reason: reason.clone(),
+                },
+                StepEnd::Reboot { rerun } => api::StepEnd::Reboot { rerun: *rerun },
+            },
+        },
+        Event::Log {
+            node,
+            severity,
+            text,
+        } => api::Event::Log {
+            node: *node,
+            severity: match severity {
+                Severity::Info => api::Severity::Info,
+                Severity::Warning => api::Severity::Warning,
+                Severity::Error => api::Severity::Error,
+            },
+            text: text.clone(),
+        },
+    }
+}
+
+/// A report that the server did not accept. Its text holds no credential.
+#[derive(Debug)]
+pub enum ReportError {
+    /// The server answered with this status.
+    Status(u16),
+    /// The call failed before an answer, such as a server that is down or a
+    /// call that timed out.
+    Send(ureq::Error),
+    /// The event queue file could not be flushed to disk, so the agent did
+    /// not send its events.
+    Queue(io::Error),
+}
+
+impl ReportError {
+    /// Whether a later try can succeed: a failed call, a timeout, or a
+    /// status that says the server could not take the report now.
+    fn is_transient(&self) -> bool {
+        match self {
+            Self::Status(status) => *status >= 500 || matches!(status, 408 | 429),
+            Self::Send(_) | Self::Queue(_) => true,
+        }
+    }
+}
+
+impl fmt::Display for ReportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status(status) => write!(f, "the server answered status {status}"),
+            Self::Send(error) => write!(f, "{error}"),
+            Self::Queue(error) => write!(f, "cannot flush the event queue file: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ReportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Status(_) => None,
+            Self::Send(error) => Some(error),
+            Self::Queue(error) => Some(error),
+        }
+    }
+}
+
+/// What the reports at the end of a run did.
+#[derive(Debug)]
+pub struct EndReports {
+    /// The events that were still queued.
+    pub events: Result<(), ReportError>,
+    pub result: Result<(), ReportError>,
+    /// The CMTrace log. `None` when the agent had no log to send.
+    pub log: Option<Result<(), ReportError>>,
+}
+
+/// The events that the queue holds and the server has not accepted, and the
+/// lock that guards them.
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+struct Queue {
+    events: VecDeque<NumberedEvent>,
+    /// Set when the [`Reporter`] stops its thread.
+    stop: bool,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The calls of the reports, with what each needs.
+#[derive(Debug, Clone)]
+struct Calls {
+    client: ServerClient,
+    deployment: DeploymentId,
+    credential: Credential,
+    /// The event queue file, flushed to disk before each batch is sent.
+    queue_file: Arc<File>,
+    /// The file that holds the highest number that the server accepted.
+    sent_file: PathBuf,
+}
+
+impl Calls {
+    fn path(&self, route: &str) -> String {
+        format!("/deployments/{}/{route}", self.deployment.0)
+    }
+
+    fn call(
+        &self,
+        method: ReportMethod,
+        route: &str,
+        body: ReportBody<'_>,
+    ) -> Result<(), ReportError> {
+        match self
+            .client
+            .report(method, &self.path(route), &self.credential, body)
+        {
+            Ok(204) => Ok(()),
+            Ok(status) => Err(ReportError::Status(status)),
+            Err(error) => Err(ReportError::Send(error)),
+        }
+    }
+
+    /// Sends `batch`. The queue file is flushed to disk first, so a number
+    /// reaches the server only after the event that holds it is on disk,
+    /// and the next run never gives the number to another event. After the
+    /// server accepts it, the batch's last number goes to the sent file.
+    fn send_batch(&self, batch: &[NumberedEvent]) -> Result<(), ReportError> {
+        let Some(last) = batch.last() else {
+            return Ok(());
+        };
+        self.queue_file.sync_all().map_err(ReportError::Queue)?;
+        let body = serde_json::to_vec(&EventBatch {
+            events: batch.to_vec(),
+        })
+        .expect("an event batch serializes");
+        self.call(ReportMethod::Post, "events", ReportBody::Json(&body))?;
+        // A sent file that cannot be written makes the next run send the
+        // batch again, and the server stores each event once.
+        let _ = write_replacing(&self.sent_file, last.number.to_string().as_bytes());
+        Ok(())
+    }
+
+    fn heartbeat(&self) -> Result<(), ReportError> {
+        self.call(ReportMethod::Post, "heartbeat", ReportBody::Empty)
+    }
+
+    fn result(&self, result: &DeploymentResult) -> Result<(), ReportError> {
+        let body = serde_json::to_vec(result).expect("a result serializes");
+        self.call(ReportMethod::Put, "result", ReportBody::Json(&body))
+    }
+
+    fn log(&self, log: &[u8]) -> Result<(), ReportError> {
+        self.call(ReportMethod::Put, "log", ReportBody::Bytes(log))
+    }
+}
+
+/// The first events of `queue` that fit in one batch: at most
+/// [`BATCH_EVENTS`], and at most [`BATCH_BYTES`] of JSON, but at least one.
+fn take_batch(queue: &VecDeque<NumberedEvent>) -> Vec<NumberedEvent> {
+    let mut batch = Vec::new();
+    let mut bytes = 0;
+    for event in queue.iter().take(BATCH_EVENTS) {
+        let size = serde_json::to_vec(event).map_or(0, |json| json.len());
+        if !batch.is_empty() && bytes + size > BATCH_BYTES {
+            break;
+        }
+        bytes += size;
+        batch.push(event.clone());
+    }
+    batch
+}
+
+/// The [`EventSink`] of a deployment that the server sent.
+///
+/// It gives each event the next number, appends it to the event queue file,
+/// and queues it for the [`Reporter`]'s thread. Neither waits for the
+/// server.
+pub struct ServerEvents {
+    file: Arc<File>,
+    next: u64,
+    shared: Arc<Shared>,
+    error: Option<io::Error>,
+}
+
+impl ServerEvents {
+    /// The first error of an append to the event queue file, if any. The
+    /// event was still queued, so the server gets it, but a crash before
+    /// the end of the run can lose it.
+    pub fn take_error(&mut self) -> Option<io::Error> {
+        self.error.take()
+    }
+
+    fn append(&self, event: &NumberedEvent) -> io::Result<()> {
+        let mut record = b"\n".to_vec();
+        serde_json::to_writer(&mut record, event).map_err(io::Error::other)?;
+        (&*self.file).write_all(&record)
+    }
+}
+
+impl EventSink for ServerEvents {
+    fn event(&mut self, event: &Event) {
+        let numbered = NumberedEvent {
+            number: self.next,
+            event: wire(event),
+        };
+        self.next += 1;
+        if let Err(error) = self.append(&numbered) {
+            self.error.get_or_insert(error);
+        }
+        self.shared.lock().events.push_back(numbered);
+        self.shared.wake.notify_one();
+    }
+}
+
+/// The thread that sends a deployment's events and heartbeats while it
+/// runs, and the reports at the end of the run.
+///
+/// Dropping it stops the thread after the call that it is making, if any,
+/// and does not wait for it. The events that it did not send stay in the
+/// event queue file for the next run.
+pub struct Reporter {
+    shared: Arc<Shared>,
+    calls: Calls,
+    settings: Settings,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for Reporter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reporter")
+            .field("deployment", &self.calls.deployment)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Reporter {
+    /// Starts the reports of `deployment`, whose state folder is `state`.
+    ///
+    /// It reads the event queue file and the sent file there, queues every
+    /// event that the server has not accepted, and gives the next event the
+    /// number after the highest one that either file holds. Then it starts
+    /// the thread, which sends a heartbeat at once.
+    ///
+    /// # Errors
+    ///
+    /// An error that names the file when a file cannot be read, or the event
+    /// queue file cannot be opened.
+    pub fn start(
+        client: ServerClient,
+        deployment: DeploymentId,
+        credential: Credential,
+        state: &Path,
+        settings: Settings,
+    ) -> io::Result<(Self, ServerEvents)> {
+        let queue_path = state.join(EVENTS_FILE);
+        let sent_file = state.join(SENT_FILE);
+        let sent = read_sent(&sent_file)?;
+        let queued = read_queue(&queue_path)?;
+        let highest = queued.iter().map(|event| event.number).max().unwrap_or(0);
+        let next = highest.max(sent) + 1;
+        let unsent: VecDeque<NumberedEvent> = queued
+            .into_iter()
+            .filter(|event| event.number > sent)
+            .collect();
+        let file = Arc::new(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&queue_path)
+                .map_err(|error| at(&queue_path, error))?,
+        );
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                events: unsent,
+                stop: false,
+            }),
+            wake: Condvar::new(),
+        });
+        let calls = Calls {
+            client,
+            deployment,
+            credential,
+            queue_file: Arc::clone(&file),
+            sent_file,
+        };
+        let thread = {
+            let shared = Arc::clone(&shared);
+            let calls = calls.clone();
+            std::thread::spawn(move || send_while_running(&calls, &shared, settings))
+        };
+        let reporter = Self {
+            shared: Arc::clone(&shared),
+            calls,
+            settings,
+            thread: Some(thread),
+        };
+        let events = ServerEvents {
+            file,
+            next,
+            shared,
+            error: None,
+        };
+        Ok((reporter, events))
+    }
+
+    /// Sends the reports at the end of a run, after the run's last event:
+    /// every event that is still queued, then `result`, then `log`, the
+    /// CMTrace log. It first stops the thread, and waits for the call that
+    /// the thread is making, if any.
+    ///
+    /// It tries each report as [`Settings::end`] says, and stops trying a
+    /// report when the server answers a status that a later try cannot
+    /// change. A report that fails does not keep the next one from being
+    /// sent.
+    pub fn finish(mut self, result: &DeploymentResult, log: Option<&[u8]>) -> EndReports {
+        self.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let end = self.settings.end;
+        let events = loop {
+            let batch = take_batch(&self.shared.lock().events);
+            if batch.is_empty() {
+                break Ok(());
+            }
+            if let Err(error) = with_retry(&end, || self.calls.send_batch(&batch)) {
+                break Err(error);
+            }
+            self.shared.lock().events.drain(..batch.len());
+        };
+        let result = with_retry(&end, || self.calls.result(result));
+        let log = log.map(|log| with_retry(&end, || self.calls.log(log)));
+        EndReports {
+            events,
+            result,
+            log,
+        }
+    }
+
+    fn stop(&self) {
+        self.shared.lock().stop = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+impl Drop for Reporter {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Tries `call` up to `retry.attempts` times, with `retry`'s waits between
+/// the tries, while its error is one that a later try can get past.
+fn with_retry(
+    retry: &Retry,
+    mut call: impl FnMut() -> Result<(), ReportError>,
+) -> Result<(), ReportError> {
+    let mut attempt = 1;
+    loop {
+        match call() {
+            Err(error) if error.is_transient() && attempt < retry.attempts => {
+                std::thread::sleep(retry.delay(attempt));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The thread's loop: sends a heartbeat every `settings.heartbeat`, the
+/// first one at once, and each batch of queued events. After a failed send
+/// it waits before it sends the batch again, `settings.first_delay` at
+/// first and twice as long after each later failure, up to
+/// `settings.max_delay`. It ends when the [`Reporter`] stops it.
+fn send_while_running(calls: &Calls, shared: &Shared, settings: Settings) {
+    let mut next_heartbeat = Instant::now();
+    let mut next_send = Instant::now();
+    let mut delay = settings.first_delay;
+    loop {
+        let batch = {
+            let mut queue = shared.lock();
+            loop {
+                if queue.stop {
+                    return;
+                }
+                let now = Instant::now();
+                if !queue.events.is_empty() && now >= next_send {
+                    break Some(take_batch(&queue.events));
+                }
+                if now >= next_heartbeat {
+                    break None;
+                }
+                let until = if queue.events.is_empty() {
+                    next_heartbeat
+                } else {
+                    next_send.min(next_heartbeat)
+                };
+                queue = shared
+                    .wake
+                    .wait_timeout(queue, until - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        };
+        match batch {
+            Some(batch) => match calls.send_batch(&batch) {
+                Ok(()) => {
+                    // Only this thread removes events, and the sink adds them
+                    // at the back, so the batch is still at the front.
+                    shared.lock().events.drain(..batch.len());
+                    delay = settings.first_delay;
+                    next_send = Instant::now();
+                }
+                Err(_) => {
+                    next_send = Instant::now() + delay;
+                    delay = delay.saturating_mul(2).min(settings.max_delay);
+                }
+            },
+            None => {
+                // A failed heartbeat waits for the next one.
+                let _ = calls.heartbeat();
+                next_heartbeat = Instant::now() + settings.heartbeat;
+            }
+        }
+    }
+}
+
+/// The events in the event queue file at `path`, in the file's order. A
+/// record that does not parse, such as one that a crash tore, is skipped. A
+/// missing file holds none.
+fn read_queue(path: &Path) -> io::Result<Vec<NumberedEvent>> {
+    let text = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(at(path, error)),
+    };
+    Ok(text
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect())
+}
+
+/// The highest number that the sent file at `path` holds, or 0 when it is
+/// missing or holds no number, so every queued event is sent again.
+fn read_sent(path: &Path) -> io::Result<u64> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text.trim().parse().unwrap_or(0)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(at(path, error)),
+    }
+}
+
+/// `error` with `path` in its text. A path holds no secret.
+fn at(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// The CMTrace log at `path` to upload: the whole file, or its last
+/// [`LOG_LIMIT`] bytes when it is longer.
+///
+/// # Errors
+///
+/// An error that names the file when it cannot be read.
+pub fn read_log(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = File::open(path).map_err(|error| at(path, error))?;
+    let length = file.metadata().map_err(|error| at(path, error))?.len();
+    if length > LOG_LIMIT {
+        file.seek(SeekFrom::Start(length - LOG_LIMIT))
+            .map_err(|error| at(path, error))?;
+    }
+    let mut bytes = Vec::new();
+    file.take(LOG_LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(|error| at(path, error))?;
+    Ok(bytes)
+}

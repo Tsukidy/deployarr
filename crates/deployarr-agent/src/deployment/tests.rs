@@ -4,19 +4,33 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::agent_api::{Credential, DeploymentResult, EventBatch, NumberedEvent};
+use deployarr_core::image::Images;
+use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Instr;
-use deployarr_core::sequence::NodeId;
-use deployarr_engine::{FileStorage, StepOutcome, StepResult, load};
+use deployarr_core::sequence::{AuthoredSequence, NodeId};
+use deployarr_core::store::{Sensitivity, SetSource, Vars};
+use deployarr_engine::{DeploymentId, FileStorage, RunState, StepOutcome, StepResult, load, save};
 use serde_json::{Value as Json, json};
+use uuid::Uuid;
 
-use super::{CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run};
+use super::{
+    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run,
+    run_with_settings,
+};
 use crate::content::{Content, ContentFolder};
 use crate::folder;
 use crate::reboot::Reboot;
+use crate::registration::ServerFile;
+use crate::report::Settings;
+use crate::server::Retry;
 use crate::service::ServiceControl;
 use crate::testing::{
-    TestDir, command, id, id_text, powershell, restart, sequence, set_variable, step,
+    Request, TestDir, TestServer, command, id, id_text, powershell, restart, sequence,
+    set_variable, step,
 };
 
 /// A call of [`FakeReboot`], with what the state file held at the time.
@@ -900,4 +914,321 @@ fn a_marker_that_cannot_be_written_stops_the_run_before_the_restart() {
         state.program.instrs().get(state.pc.0),
         Some(Instr::Exec { node, .. }) if *node == id(3)
     ));
+}
+
+/// Short waits for the reports, so a test of a server that is down ends in
+/// seconds.
+const QUICK: Settings = Settings {
+    heartbeat: Duration::from_millis(200),
+    first_delay: Duration::from_millis(50),
+    max_delay: Duration::from_millis(200),
+    end: Retry {
+        attempts: 3,
+        first_delay: Duration::from_millis(50),
+    },
+};
+
+/// A deployment that `server` sent, as `install --config` leaves it: the
+/// agent config file's copy, the credential with an empty manifest, and the
+/// first state of these steps with `vars`.
+fn server_deployment(
+    dir: &TestDir,
+    server: &TestServer,
+    children: Vec<Json>,
+    vars: Vars,
+) -> (Paths, DeploymentId) {
+    let paths = Paths::in_folder(dir.path());
+    folder::ensure(&paths.root).expect("create the Deployarr folder");
+    std::fs::create_dir_all(&paths.state).expect("create the state folder");
+    std::fs::write(paths.config_file(), server.agent_config()).expect("write the config");
+    ServerFile {
+        credential: Credential::from_random_bytes([7; 32]),
+        manifest: Vec::new(),
+    }
+    .write(&paths.server_file())
+    .expect("write the server file");
+    let sequence = AuthoredSequence::from_json(&sequence(children)).expect("the sequence parses");
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .expect("the sequence plans");
+    let deployment = DeploymentId(Uuid::from_u128(0x6a4c_2f7e_0b1d_4e3a_9c58_d0e1_f2a3_b649));
+    save(
+        &mut FileStorage::new(&paths.state),
+        &RunState::new(deployment, program, vars),
+    )
+    .expect("save the first state");
+    (paths, deployment)
+}
+
+fn route(deployment: DeploymentId, name: &str) -> String {
+    format!("/api/v1/agent/deployments/{}/{name}", deployment.0)
+}
+
+/// The events of every batch that the server got, in the order it got
+/// them, each with the time the server got its batch.
+fn received(requests: &[Request], deployment: DeploymentId) -> Vec<(NumberedEvent, Instant)> {
+    requests
+        .iter()
+        .filter(|request| request.path == route(deployment, "events"))
+        .flat_map(|request| {
+            serde_json::from_slice::<EventBatch>(&request.body)
+                .expect("an event batch")
+                .events
+                .into_iter()
+                .map(|event| (event, request.at))
+        })
+        .collect()
+}
+
+/// A [`ServiceControl`] that records each call with the paths of the
+/// requests that the server had got by then, and changes no service.
+struct WatchingService<'a> {
+    server: &'a TestServer,
+    calls: Vec<(ServiceCall, Vec<String>)>,
+}
+
+impl WatchingService<'_> {
+    fn record(&mut self, call: ServiceCall) {
+        let paths = self
+            .server
+            .requests()
+            .into_iter()
+            .map(|request| request.path)
+            .collect();
+        self.calls.push((call, paths));
+    }
+}
+
+impl ServiceControl for WatchingService<'_> {
+    fn delete(&mut self) -> io::Result<()> {
+        self.record(ServiceCall::Delete);
+        Ok(())
+    }
+
+    fn set_demand_start(&mut self) -> io::Result<()> {
+        self.record(ServiceCall::SetDemandStart);
+        Ok(())
+    }
+}
+
+/// Waits up to 60 seconds for the file `path`.
+fn wait_for_file(path: &Path) {
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{} did not appear",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A `RunCommand` step's command that creates the file `create` and then
+/// waits until the file `wait` exists.
+fn signal_and_wait(dir: &TestDir, create: &str, wait: &str) -> String {
+    format!(
+        r#"powershell.exe -NoProfile -Command "New-Item -ItemType File -Path '{}' | Out-Null; while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 50 }}""#,
+        path(dir, create),
+        path(dir, wait)
+    )
+}
+
+#[test]
+fn a_run_sends_each_event_once_without_waiting_for_a_server_that_goes_down_and_comes_back() {
+    let dir = TestDir::create("deployment-reports");
+    let server = TestServer::start();
+    let mut steps = vec![command(2, &signal_and_wait(&dir, "down-please", "is-down"))];
+    for n in 3..=5 {
+        steps.push(command(
+            n,
+            &format!(
+                r#"cmd.exe /d /c "echo {n}> "{}"""#,
+                path(&dir, &format!("step{n}.txt"))
+            ),
+        ));
+    }
+    steps.push(command(6, &signal_and_wait(&dir, "up-please", "is-up")));
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    let up = std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            run_with_settings(
+                &Content::Server,
+                &paths,
+                &mut FakeReboot::new(&paths),
+                &mut service,
+                QUICK,
+            )
+        });
+        wait_for_file(&dir.file("down-please"));
+        server.set_down(true);
+        std::fs::write(dir.file("is-down"), "").expect("release step 2");
+        wait_for_file(&dir.file("up-please"));
+        // Steps 3 to 5 ran while the server was down.
+        for n in 3..=5 {
+            assert!(
+                dir.file(&format!("step{n}.txt")).exists(),
+                "step {n} did not run"
+            );
+        }
+        assert!(
+            server.refused() > 0,
+            "the agent sent nothing while the server was down"
+        );
+        let up = Instant::now();
+        server.set_down(false);
+        std::fs::write(dir.file("is-up"), "").expect("release step 6");
+        assert_eq!(
+            run.join()
+                .expect("the run's thread")
+                .expect("the run finishes"),
+            Ended::Finished(deployment)
+        );
+        up
+    });
+
+    let requests = server.requests();
+    let events = received(&requests, deployment);
+    let mut numbers: Vec<u64> = events.iter().map(|(event, _)| event.number).collect();
+    numbers.sort_unstable();
+    assert_eq!(
+        numbers,
+        (1..=numbers.len() as u64).collect::<Vec<_>>(),
+        "{events:?}"
+    );
+    // The events of steps 3 to 5 reached the server only after it came
+    // back, so the steps did not wait for it.
+    for n in 3..=5 {
+        let starts: Vec<_> = events
+            .iter()
+            .filter(|(event, _)| {
+                matches!(&event.event, deployarr_core::agent_api::Event::StepStart { node, .. } if *node == id(n))
+            })
+            .collect();
+        assert_eq!(starts.len(), 1, "{events:?}");
+        assert!(
+            starts[0].1 > up,
+            "step {n}'s start reached the server while it was down"
+        );
+    }
+    // The result and the log reached the server before the service was
+    // deleted, and the state folder went after that.
+    let result = requests
+        .iter()
+        .find(|request| request.path == route(deployment, "result"))
+        .expect("the server got the result");
+    assert_eq!(result.body, b"\"succeeded\"");
+    let log = requests
+        .iter()
+        .find(|request| request.path == route(deployment, "log"))
+        .expect("the server got the log");
+    let log = String::from_utf8_lossy(&log.body);
+    assert!(
+        log.contains(&format!("Deployment {} finished", deployment.0)),
+        "{log}"
+    );
+    assert_eq!(service.calls.len(), 1);
+    let (call, seen) = &service.calls[0];
+    assert_eq!(*call, ServiceCall::Delete);
+    let place = |name: &str| {
+        seen.iter()
+            .position(|path| *path == route(deployment, name))
+    };
+    let last_events = seen
+        .iter()
+        .rposition(|path| *path == route(deployment, "events"));
+    assert!(
+        last_events < place("result") && place("result") < place("log"),
+        "{seen:?}"
+    );
+    assert!(place("log").is_some(), "{seen:?}");
+    assert!(!paths.state.exists(), "the state folder is still there");
+}
+
+#[test]
+fn a_failed_run_sends_its_result_and_log_before_it_sets_the_service_and_no_secret_reaches_the_server()
+ {
+    const SECRET: &str = "s3cr3t-value-of-the-test";
+    let dir = TestDir::create("deployment-reports-secret");
+    let server = TestServer::start();
+    let mut vars = Vars::new();
+    vars.set(
+        "Token".parse().expect("a valid name"),
+        SECRET,
+        Sensitivity::Secret,
+        SetSource::Prompt,
+    )
+    .expect("set the secret");
+    let steps = vec![
+        command(
+            2,
+            &format!(
+                r#"cmd.exe /d /c "echo {SECRET}> "{}"""#,
+                path(&dir, "secret.txt")
+            ),
+        ),
+        command(3, "cmd.exe /d /c exit 5"),
+    ];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, vars);
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    let error = run_with_settings(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut service,
+        QUICK,
+    )
+    .expect_err("the deployment fails");
+    let RunError::Stopped(reason) = error else {
+        panic!("not a failed deployment: {error:?}");
+    };
+    // The step ran with the secret, so the events had it to redact.
+    assert_eq!(
+        std::fs::read_to_string(dir.file("secret.txt"))
+            .expect("step 2 wrote its file")
+            .trim_end(),
+        SECRET
+    );
+
+    let requests = server.requests();
+    for request in &requests {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(
+            !body.contains(SECRET),
+            "{} holds the secret: {body}",
+            request.path
+        );
+    }
+    let events = received(&requests, deployment);
+    assert!(
+        events.iter().any(|(event, _)| matches!(
+            &event.event,
+            deployarr_core::agent_api::Event::StepStart { node, templates, .. }
+                if *node == id(2) && templates.iter().any(|text| text.contains("echo "))
+        )),
+        "{events:?}"
+    );
+    let result = requests
+        .iter()
+        .find(|request| request.path == route(deployment, "result"))
+        .expect("the server got the result");
+    let result: DeploymentResult = serde_json::from_slice(&result.body).expect("a result");
+    assert_eq!(result, DeploymentResult::Failed { reason });
+    let (call, seen) = &service.calls[0];
+    assert_eq!(*call, ServiceCall::SetDemandStart);
+    assert!(seen.contains(&route(deployment, "result")), "{seen:?}");
+    assert!(seen.contains(&route(deployment, "log")), "{seen:?}");
+    // A failed run keeps the state folder with the queue of events.
+    assert!(paths.state.join(crate::report::EVENTS_FILE).exists());
 }
