@@ -13,6 +13,10 @@ Usage: python3 -I experiment.py <command> ...
   judge <run folder>         Apply the early-end rule to one run.
   same <run folder> <repeat run folder>
                              Check that a run and its repeat ended the same.
+  timer <run folder> [<file>]
+                             Measure from the first error-screen frame after
+                             the run's first request for <file> (missing.sdi
+                             by default) to each end of the run.
   qmp <socket> <log>         Log every QMP event of a VM. experiment.sh only.
   mon <socket> <command...>  Send one HMP command. experiment.sh only.
   procs                      List the lab processes: QEMU, dumpcap, swtpm, the
@@ -718,6 +722,209 @@ def same(a, b):
     return out
 
 
+# ---------- The timer ----------
+
+TIMER_STAMPS = ("vm-ended-early", "stop", "quit-sent", "vm-exited")
+
+
+def frame_rows(text, notes):
+    """The per-frame rows of frames.txt that have a time: [{n, t, time, black, tid}]."""
+    rows = []
+    for line in text.splitlines():
+        p = line.split("\t")
+        if len(p) >= 5 and p[0].isdigit() and p[1] != "-":
+            try:
+                t = iso_epoch(p[1])
+            except ValueError:
+                notes.append(f"NOTE unreadable frame row {line[:80]}")
+                continue
+            rows.append({"n": int(p[0]), "t": t, "time": p[1], "black": p[3] == "black", "tid": p[4]})
+    return rows
+
+
+def shot_times(text):
+    """{n: (epoch_before, epoch_after)} from shots/shots.tsv."""
+    taken = {}
+    for line in text.splitlines():
+        p = line.split("\t")
+        if len(p) >= 3 and p[0].isdigit():
+            try:
+                taken[int(p[0])] = (float(p[1]), float(p[2]))
+            except ValueError:
+                pass
+    return taken
+
+
+def qmp_events(text, notes):
+    """The SHUTDOWN and RESET events of qmp-events.log in log order, as (event, guest, reason, time)."""
+    events = []
+    for line in text.splitlines():
+        parts = line.split(" ", 1)
+        if len(parts) != 2 or not parts[1].startswith("{"):
+            continue
+        try:
+            e = json.loads(parts[1])
+        except ValueError:
+            notes.append(f"NOTE unreadable QMP line {line[:80]}")
+            continue
+        if not isinstance(e, dict) or e.get("event") not in ("SHUTDOWN", "RESET"):
+            continue
+        data = e.get("data") if isinstance(e.get("data"), dict) else {}
+        try:
+            t = e["timestamp"]["seconds"] + e["timestamp"]["microseconds"] / 1e6
+        except (KeyError, TypeError):
+            notes.append(f"NOTE QMP {e['event']} event with no timestamp {line[:80]}")
+            continue
+        events.append((e["event"], data.get("guest"), data.get("reason"), t))
+    return events
+
+
+def timer(d, request="missing.sdi"):
+    """Measure one run from its own files, from the first error-screen frame to each end of the run.
+
+    The method is The runs of docs/research/pxe-lab/error-screen-shutdown.md.
+    The first lit screendump at or after the run's first request for the file
+    is the first error-screen frame. The later of the request and the
+    screendump before it is the earliest time the screen can have appeared.
+    Returns the lines. A missing part gives a line that names it."""
+    want = base_name(request)
+    out = ["## timer: from the first error-screen frame to each end of the run, from the run's own files"]
+    notes = []
+    times = read(os.path.join(d, "times.txt"))
+    if times is None:
+        notes.append("NOTE no times.txt")
+        times = ""
+    rule = re.search(r"^stop-rule=(\S+)", times, re.M)
+    rule = rule.group(1) if rule else None
+    out.append(f"stop-rule={rule or 'missing'}")
+
+    # The request.
+    log, rrq, r = os.path.join(d, "prototype.log"), None, None
+    if not os.path.isfile(log):
+        out.append(f"request file={want} none: no prototype.log")
+    else:
+        try:
+            r = next((x for x in requests(log) if base_name(x["file"]) == want), None)
+            if r is None:
+                out.append(f"request file={want} none: no RRQ for {want} in prototype.log")
+        except OSError as e:
+            out.append(f"request file={want} none: cannot read prototype.log ({e})")
+    if r is not None:
+        try:
+            rrq = iso_epoch(r["time"])
+            out.append(f"request file={want} time={r['time']} logged={r['file']}")
+        except ValueError:
+            out.append(f"request file={want} none: unreadable time {r['time']} in prototype.log")
+
+    # The frames.
+    frames_txt = read(os.path.join(d, "derived", "frames.txt"))
+    rows = frame_rows(frames_txt or "", notes)
+    taken = shot_times(read(os.path.join(d, "shots", "shots.tsv")) or "")
+    no_rows = ("no derived/frames.txt" if frames_txt is None
+               else "no frame rows in derived/frames.txt" if not rows else None)
+
+    def when(row):
+        w = taken.get(row["n"])
+        return f"taken={iso(w[0])} to {iso(w[1])}" if w else "taken=none"
+
+    err = prev = None
+    if no_rows:
+        out.append(f"error_frame=none: {no_rows}")
+    elif rrq is None:
+        out.append("error_frame=none: no request to measure from")
+    else:
+        i = next((i for i, f in enumerate(rows) if not f["black"] and f["t"] >= rrq), None)
+        if i is None:
+            out.append("error_frame=none: no lit frame at or after the request")
+        else:
+            err, prev = rows[i], (rows[i - 1] if i > 0 else None)
+            out.append(f"error_frame={err['n']:04d} time={err['time']} text_set={err['tid']} {when(err)} "
+                       f"request_to_frame={err['t'] - rrq:.3f}")
+    if prev is not None:
+        black = " black" if prev["black"] else ""
+        out.append(f"frame_before={prev['n']:04d} time={prev['time']} text_set={prev['tid']}{black}")
+        # A lit frame before with the same text set: the screen was already up before the request.
+        if not prev["black"] and prev["tid"] == err["tid"]:
+            out.append("NOTE the first lit frame at or after the request continues a screen that was up before it")
+    else:
+        out.append("frame_before=none")
+    t_err = err["t"] if err else None
+    t_early = (max(rrq, prev["t"]) if prev else rrq) if err else None
+    if t_early is not None:
+        out.append(f"error_earliest={iso(t_early)} (the later of the request and the frame before)")
+    else:
+        out.append("error_earliest=none")
+
+    def deltas(t):
+        return " ".join(f"{k}={t - ref:.3f}" if t is not None and ref is not None else f"{k}=none"
+                        for k, ref in (("from_error", t_err), ("from_earliest", t_early), ("from_request", rrq)))
+
+    if no_rows:
+        out.append(f"last_shot=none: {no_rows}")
+    else:
+        last = rows[-1]
+        out.append(f"last_shot={last['n']:04d} time={last['time']} {when(last)} {deltas(last['t'])}")
+
+    # QMP.
+    qmp_text = read(os.path.join(d, "qmp-events.log"))
+    out.append("qmp_log=missing" if qmp_text is None else "qmp_log=yes")
+    events = qmp_events(qmp_text or "", notes)
+    for ev, guest, reason, t in events:
+        out.append(f"qmp {ev} guest={json.dumps(guest)} reason={reason} time={iso(t)} {deltas(t)}")
+    eof = re.search(r"^(\S+) EOF$", qmp_text or "", re.M)
+    try:
+        t_eof = float(eof.group(1)) if eof else None
+    except ValueError:
+        t_eof = None
+    out.append(f"qmp EOF time={iso(t_eof)} {deltas(t_eof)}" if t_eof is not None else "qmp EOF none")
+    shut = [e for e in events if e[0] == "SHUTDOWN"]
+    resets = [e for e in events if e[0] == "RESET"]
+    out.append(f"shutdown_events={len(shut)} reset_events={len(resets)}")
+
+    # The stamps of times.txt.
+    stamps = {}
+    for name in TIMER_STAMPS:
+        m = re.search(r"^" + re.escape(name) + r" .*?epoch=(\S+)", times, re.M)
+        try:
+            stamps[name] = float(m.group(1)) if m else None
+        except ValueError:
+            stamps[name] = None
+            notes.append(f"NOTE unreadable {name} stamp in times.txt")
+        t = stamps[name]
+        out.append(f"stamp {name} time={iso(t)} {deltas(t)}" if t is not None else f"stamp {name} none")
+
+    # The end of the run. For vm-ended-early it is the end that judge takes.
+    guest = [e for e in shut if e[1] is True and e[2] == "guest-shutdown"]
+    end, src = None, None
+    if rule is None:
+        why = "no stop-rule in times.txt"
+    elif rule == "vm-ended-early":
+        why = "no SHUTDOWN or vm-ended-early stamp"
+        if guest:
+            end, src = guest[0][3], "qmp-shutdown"
+        elif stamps["vm-ended-early"] is not None:
+            end, src = stamps["vm-ended-early"], "vm-ended-early-stamp"
+    else:
+        why = "no stop stamp"
+        if stamps["stop"] is not None:
+            end, src = stamps["stop"], "stop-stamp"
+    if end is None:
+        out.append(f"run_end=none: {why}")
+    else:
+        out.append(f"run_end={iso(end)} epoch={end:.3f} source={src} {deltas(end)}")
+
+    if resets:
+        kind = "guest-reset"
+    elif len(shut) == 1 and guest:
+        kind = "guest-shutdown"
+    elif len(shut) == 1 and shut[0][2] == "host-qmp-quit" and rule != "vm-ended-early":
+        kind = "script-quit"
+    else:
+        kind = "other"
+    out.append(f"END={kind}")
+    return out + notes
+
+
 # ---------- Derive ----------
 
 def lock(c):
@@ -922,6 +1129,9 @@ def derive(c):
                      "then experiment.py same.")
     if any("host_same_boot=NO" in x for x in early):
         notes.append("NOTE the host boot ID or journal changed during the run. Stop and report.")
+
+    # The timer, from the first error-screen frame to each end of the run.
+    write(os.path.join(d, "timer.txt"), timer(out))
 
     # Secure Boot, for a UEFI VM.
     if c["fw"] == "uefi":
@@ -1368,6 +1578,11 @@ def main(argv):
             return 0
         if len(a) == 3 and a[0] == "same":
             print("\n".join(same(a[1], a[2])))
+            return 0
+        if len(a) in (2, 3) and a[0] == "timer":
+            if not os.path.isdir(a[1]):
+                raise Refused(f"{a[1]} is not a folder")
+            print("\n".join(timer(*a[1:])))
             return 0
         if len(a) == 1 and a[0] == "procs":
             return procs()

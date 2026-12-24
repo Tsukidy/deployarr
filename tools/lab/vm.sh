@@ -12,6 +12,12 @@
 # in docs/lab-setup.md.
 # LAB_NO_TPM=1 starts a UEFI VM with no TPM: no swtpm and no TPM device. Its
 # TPM state stays as it is for the next start. The bios VM has no TPM anyway.
+# Unset or empty, a UEFI VM gets its TPM. Any other value, 0 included, stops
+# the script with exit code 2 before it creates or starts anything.
+# LAB_DISK_FIRST=1 puts the VM's disk ahead of its network device in the
+# boot order, so a VM whose disk holds Windows starts it with no network boot
+# attempt first. Unset or empty, the network device comes first. Any other
+# value stops the script before it creates or starts anything.
 # LAB_DISK_BYTES=<bytes> sets the size of the VM's disk image, a multiple of
 # 512, when the script creates it. Without it the disk is 64 GiB. The script
 # creates the disk only when none exists, and it stops if an existing disk has
@@ -19,6 +25,9 @@
 # LAB_MEM_MIB=<MiB> and LAB_CORES=<n> set the VM's memory and cores. Without
 # them it gets 4096 MiB and 2 cores. The script stops on a value outside 512 to
 # 65536 MiB or 1 to 16 cores, before it creates anything.
+# LAB_BALLOON=1 adds a virtio-balloon-pci device to a UEFI VM, for the M6
+# check. Unset or empty, the VM gets none. Any other value, or LAB_BALLOON=1
+# for the bios VM, stops the script before it creates or starts anything.
 set -euo pipefail
 # shellcheck source=lab.conf
 source "$(dirname "$0")/lab.conf"
@@ -36,6 +45,23 @@ dir=$VM_HOME/$name
 mem=${LAB_MEM_MIB:-$VM_MEM_MIB}
 cores=${LAB_CORES:-$VM_CORES}
 lab_size_check "$mem" "$cores" || exit 2
+lab_no_tpm_check "${LAB_NO_TPM:-}" || exit 2
+boot_order=$(lab_boot_order "${LAB_DISK_FIRST:-}") || exit 2
+read -r disk_boot net_boot <<<"$boot_order"
+case ${LAB_BALLOON:-} in
+    '') balloon=() ;;
+    1)
+        if [[ $firmware != uefi ]]; then
+            echo "LAB_BALLOON=1 works only for the UEFI VMs, not for $name." >&2
+            exit 2
+        fi
+        balloon=(-device virtio-balloon-pci)
+        ;;
+    *)
+        echo "LAB_BALLOON must be 1 or empty, not '$LAB_BALLOON'." >&2
+        exit 2
+        ;;
+esac
 # The lock holds from the count of the lab VMs until QEMU runs.
 lab_lock
 lab_check_hold || exit 1
@@ -86,6 +112,12 @@ fi
 if [[ -n ${LAB_CORES:-} ]]; then
     echo "LAB_CORES=$cores, so $name runs with $(lab_cores "$cores")." >&2
 fi
+if [[ -n ${LAB_DISK_FIRST:-} ]]; then
+    echo "LAB_DISK_FIRST=1, so $name boots from its disk before its network device." >&2
+fi
+if [[ -n ${LAB_BALLOON:-} ]]; then
+    echo "LAB_BALLOON=1, so $name runs with a virtio-balloon-pci device." >&2
+fi
 
 args=(
     -name "$VM_PREFIX-$name"
@@ -94,7 +126,7 @@ args=(
     -smbios "type=2,serial=DEPLOYARR-LAB-${name^^}"
     -netdev "tap,id=net0,ifname=${VM_TAP[$name]},script=no,downscript=no"
     -drive "if=none,id=disk0,format=qcow2,file=$disk"
-    -device "virtio-blk-pci,drive=disk0,bootindex=2"
+    -device "virtio-blk-pci,drive=disk0,bootindex=$disk_boot"
     -serial "file:$dir/serial.log"
 )
 
@@ -138,7 +170,8 @@ if [[ $firmware == uefi ]]; then
         "${tpm[@]}"
         # romfile= leaves out QEMU's unsigned iPXE ROM, so OVMF's own
         # virtio-net driver and PXE client run with Secure Boot on.
-        -device "virtio-net-pci,netdev=net0,mac=${VM_MAC[$name]},romfile=,bootindex=1"
+        -device "virtio-net-pci,netdev=net0,mac=${VM_MAC[$name]},romfile=,bootindex=$net_boot"
+        "${balloon[@]}"
     )
 else
     args+=(
@@ -146,7 +179,7 @@ else
         # without this property. The older fbbdc3926 ROM, from Ubuntu 24.04,
         # sends option 97 only with a 32-bit SMBIOS entry point (#56).
         -machine pc,smbios-entry-point-type=32
-        -device "e1000,netdev=net0,mac=${VM_MAC[$name]},bootindex=1"
+        -device "e1000,netdev=net0,mac=${VM_MAC[$name]},bootindex=$net_boot"
     )
 fi
 

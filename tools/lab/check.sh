@@ -24,6 +24,11 @@
 # lab.conf set, because it only network-boots. LAB_MEM_MIB and LAB_CORES, given
 # through sudo env, set another size for every VM. The check stops on a value
 # outside 512 to 65536 MiB or 1 to 16 cores, before it starts anything.
+# It needs $LAB_DIR/OVMF_VARS_4M.win23.fd only when it boots uefi2023.
+# It writes its evidence folder and zip to $LAB_DIR/checks, or to the folder
+# that LAB_CHECK_OUT names, given through sudo env as an absolute path. It
+# creates that folder when it is missing, and stops on a relative path
+# before it starts anything.
 # LAB_NET=<n> checks lab network <n>, whose PXE prototype runs in that
 # network's namespace. The check refuses to start when the host has no room
 # for its VMs, or while another lab network holds the host for a timing run.
@@ -43,6 +48,9 @@ HOME=$(getent passwd "$user" | cut -d: -f6)
 source "$here/lab.conf"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
+# The check boots each VM from the network, so a caller's LAB_DISK_FIRST never
+# reaches vm.sh.
+unset LAB_DISK_FIRST
 
 die() {
     echo "$*" >&2
@@ -65,6 +73,8 @@ fi
 mem=${LAB_MEM_MIB:-$WINPE_MEM_MIB}
 cores=${LAB_CORES:-$WINPE_CORES}
 lab_size_check "$mem" "$cores" || exit 2
+# The folder for the evidence folder and its zip.
+out_dir=$(lab_check_out) || exit 2
 
 # This lab network's VMs, and no other network's. Every UEFI VM's swtpm
 # socket path holds its QEMU name, so the pattern starts at QEMU's own name.
@@ -86,7 +96,13 @@ fi
 if ! [[ -s $RUN_DIR/dnsmasq.pid ]] || ! kill -0 "$(cat "$RUN_DIR/dnsmasq.pid")" 2>/dev/null; then
     die "dnsmasq is not running. Run $LAB_SUDO tools/lab/network.sh up first."
 fi
-[[ -f $OVMF_VARS_WIN23 ]] || die "Missing $OVMF_VARS_WIN23. docs/lab-setup.md says how to create it."
+# Only a VM whose firmware variables template is OVMF_VARS_WIN23 reads it,
+# which is uefi2023, so the check requires the file only when it boots one.
+for vm in "${checked[@]}"; do
+    if [[ ${VM_VARS[$vm]:-} == "$OVMF_VARS_WIN23" && ! -f $OVMF_VARS_WIN23 ]]; then
+        die "Missing $OVMF_VARS_WIN23. docs/lab-setup.md says how to create it."
+    fi
+done
 if pgrep -f "$own_vms" >/dev/null; then
     die "A VM of lab network $LAB_NUM is running. Stop it first."
 fi
@@ -99,7 +115,10 @@ lab_host_room "starting the check of lab network $LAB_NUM" $((${#checked[@]} * m
 exec 9<&-
 
 seconds=${LAB_CHECK_SECONDS:-60}
-out=$LAB_DIR/checks/lab$LAB_SUFFIX-check-$(date -u +%Y%m%dT%H%M%SZ)
+out=$out_dir/lab$LAB_SUFFIX-check-$(date -u +%Y%m%dT%H%M%SZ)
+# The folders that mkdir -p makes for the evidence, so that the cleanup gives
+# the user those and nothing else that was there before.
+mapfile -t out_new < <(lab_missing_dirs "$out_dir")
 root=$(mktemp -d)
 pids=()
 vm_pids=()
@@ -123,10 +142,16 @@ cleanup() {
         pkill -KILL -f "$own_vms" 2>/dev/null || true
     fi
     rm -rf "$root"
-    # The evidence belongs to the user who ran sudo, also after a failed run.
-    # The chown in Ubuntu 26.04, from uutils, leaves the group unchanged for
-    # "user:", so the group is named.
-    chown -R "$user:$(id -gn "$user")" "$LAB_DIR/checks" 2>/dev/null || true
+    # The evidence belongs to the user who ran sudo, also after a failed run:
+    # the evidence folder, its zip, and each folder the check made for them.
+    # Nothing else changes owner. The chown in Ubuntu 26.04, from uutils,
+    # leaves the group unchanged for "user:", so the group is named.
+    local owner f
+    owner="$user:$(id -gn "$user")"
+    chown -R "$owner" "$out" 2>/dev/null || true
+    for f in "$out.zip" "${out_new[@]}"; do
+        [[ ! -e $f ]] || chown "$owner" "$f" 2>/dev/null || true
+    done
 }
 trap cleanup EXIT
 mkdir -p "$out"
@@ -225,6 +250,9 @@ read_capture -Y dhcp -T fields -E separator=/t -E occurrence=f \
     done <"$here/packages.txt"
     echo "virt_firmware=$("$LAB_DIR/venv/bin/pip" show virt-firmware 2>/dev/null | sed -n 's/^Version: //p' || true)"
     for f in "$OVMF_CODE" "$OVMF_VARS_MS" "$OVMF_VARS_WIN23"; do
+        # The check requires OVMF_VARS_WIN23 only when it boots uefi2023, so
+        # the file can be missing. Its hash is written whenever it exists.
+        [[ $f != "$OVMF_VARS_WIN23" || -f $f ]] || continue
         echo "sha256 $(sha256sum "$f")"
     done
 } >"$out/versions.txt"
