@@ -3,19 +3,25 @@
 
 use std::error::Error;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use deployarr_core::action::ContentRef;
-use deployarr_core::agent_api::{Credential, ManifestEntry, Sha256};
+use deployarr_core::agent_api::{AgentConfig, Credential, ManifestEntry, Sha256};
 use deployarr_engine::ContentSource;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::Digest;
 use uuid::Uuid;
 
-use super::{ContentError, ContentFailure, ServerClient, ServerContent, read_config};
+use super::{
+    BODY_BUDGET_BASE, BODY_BUDGET_RATE, CONNECT_TIMEOUT, CONTENT_ATTEMPTS,
+    CONTENT_FIRST_RETRY_DELAY, ContentError, ContentFailure, READ_TIMEOUT, RESPONSE_TIMEOUT, Retry,
+    ServerClient, ServerContent, Timeouts, read_config,
+};
 use crate::testing::TestDir;
 
 /// A CA that signs test server certificates.
@@ -50,10 +56,8 @@ impl TestCa {
     }
 }
 
-/// An HTTPS server on loopback that answers one connection with `answer`,
-/// the whole HTTP response. Its thread returns the request's head, or the
-/// error that ended the connection, such as a refused handshake.
-fn serve_once(ca: &TestCa, answer: Vec<u8>) -> (SocketAddr, JoinHandle<io::Result<String>>) {
+/// A TLS server config with a certificate for `127.0.0.1` that `ca` signs.
+fn tls_config(ca: &TestCa) -> Arc<rustls::ServerConfig> {
     let (cert, key) = ca.server_cert();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
@@ -63,29 +67,92 @@ fn serve_once(ca: &TestCa, answer: Vec<u8>) -> (SocketAddr, JoinHandle<io::Resul
     .with_no_client_auth()
     .with_single_cert(vec![cert], key)
     .expect("a server config");
+    Arc::new(config)
+}
+
+/// Answers the request on `socket` over TLS with `answer`, the whole HTTP
+/// response, and returns the request's head, or the error that ended the
+/// connection, such as a refused handshake.
+fn answer_one(
+    socket: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    answer: &[u8],
+) -> io::Result<String> {
+    let connection = rustls::ServerConnection::new(config).map_err(io::Error::other)?;
+    let mut stream = rustls::StreamOwned::new(connection, socket);
+    let mut head = Vec::new();
+    let mut buf = [0; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let read = stream.read(&mut buf)?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        head.extend_from_slice(&buf[..read]);
+    }
+    stream.write_all(answer)?;
+    stream.conn.send_close_notify();
+    stream.flush()?;
+    Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
+/// An HTTPS server on loopback that answers one connection with `answer`,
+/// the whole HTTP response. Its thread returns the request's head, or the
+/// error that ended the connection, such as a refused handshake.
+fn serve_once(ca: &TestCa, answer: Vec<u8>) -> (SocketAddr, JoinHandle<io::Result<String>>) {
+    let config = tls_config(ca);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let addr = listener.local_addr().expect("the bound address");
     let thread = std::thread::spawn(move || {
         let (socket, _) = listener.accept()?;
-        let connection =
-            rustls::ServerConnection::new(Arc::new(config)).map_err(io::Error::other)?;
-        let mut stream = rustls::StreamOwned::new(connection, socket);
-        let mut head = Vec::new();
-        let mut buf = [0; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            let read = stream.read(&mut buf)?;
-            if read == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            head.extend_from_slice(&buf[..read]);
-        }
-        stream.write_all(&answer)?;
-        stream.conn.send_close_notify();
-        stream.flush()?;
-        Ok(String::from_utf8_lossy(&head).into_owned())
+        answer_one(socket, config, &answer)
     });
     (addr, thread)
 }
+
+/// A server on loopback that accepts every connection and never sends a
+/// byte. It holds each connection open until `stop` is set, and its thread
+/// returns how many connections it accepted.
+fn serve_silence() -> (SocketAddr, Arc<AtomicBool>, JoinHandle<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = listener.local_addr().expect("the bound address");
+    listener
+        .set_nonblocking(true)
+        .expect("a nonblocking listener");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while !stopped.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((socket, _)) => held.push(socket),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        }
+        held.len()
+    });
+    (addr, stop, thread)
+}
+
+/// Short timeouts, so a test of a silent server ends in seconds. The body
+/// budget is [`TEST_SECOND`] for any blob of a test.
+const TEST_TIMEOUTS: Timeouts = Timeouts {
+    connect: TEST_SECOND,
+    response: TEST_SECOND,
+    read: TEST_SECOND,
+    body_base: TEST_SECOND,
+    body_rate: u64::MAX,
+};
+
+const TEST_SECOND: Duration = Duration::from_secs(1);
+
+/// Three attempts with short waits between them.
+const TEST_RETRY: Retry = Retry {
+    attempts: 3,
+    first_delay: Duration::from_millis(100),
+};
 
 fn ok(body: &[u8]) -> Vec<u8> {
     let mut answer = format!(
@@ -98,17 +165,27 @@ fn ok(body: &[u8]) -> Vec<u8> {
     answer
 }
 
-/// A client from an agent config file that holds `ca`'s certificate and the
-/// URL of `addr`.
-fn client_from_file(dir: &TestDir, ca: &TestCa, addr: SocketAddr) -> ServerClient {
+/// The agent config file that holds `ca`'s certificate and the URL of
+/// `addr`, written to `dir` and read back.
+fn config_file(dir: &TestDir, ca: &TestCa, addr: SocketAddr) -> AgentConfig {
     let file = dir.file("agent.toml");
     let text = format!(
         "server_url = \"https://{addr}\"\nca_certificate = \"\"\"\n{}\"\"\"\n",
         ca.pem
     );
     std::fs::write(&file, text).expect("write the agent config file");
-    let config = read_config(&file).expect("read the agent config file");
-    ServerClient::new(&config).expect("a client")
+    read_config(&file).expect("read the agent config file")
+}
+
+/// A client from an agent config file that holds `ca`'s certificate and the
+/// URL of `addr`.
+fn client_from_file(dir: &TestDir, ca: &TestCa, addr: SocketAddr) -> ServerClient {
+    ServerClient::new(&config_file(dir, ca, addr)).expect("a client")
+}
+
+/// A client like [`client_from_file`]'s with `timeouts`.
+fn quick_client(dir: &TestDir, ca: &TestCa, addr: SocketAddr, timeouts: Timeouts) -> ServerClient {
+    ServerClient::with_timeouts(&config_file(dir, ca, addr), timeouts).expect("a client")
 }
 
 fn credential() -> Credential {
@@ -289,4 +366,187 @@ fn an_error_never_holds_the_credential() {
     let text = format!("{error} {error:?}");
     assert!(!text.contains(&credential().expose()), "{text}");
     server.join().unwrap().unwrap();
+}
+
+#[test]
+fn the_agent_timeouts_and_retry_are_the_values_of_the_agent_page() {
+    assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(RESPONSE_TIMEOUT, Duration::from_secs(60));
+    assert_eq!(READ_TIMEOUT, Duration::from_secs(60));
+    assert_eq!(BODY_BUDGET_BASE, Duration::from_secs(60));
+    assert_eq!(BODY_BUDGET_RATE, 1024 * 1024);
+    assert_eq!(CONTENT_ATTEMPTS, 4);
+    assert_eq!(CONTENT_FIRST_RETRY_DELAY, Duration::from_secs(5));
+
+    let client = Timeouts::AGENT;
+    assert_eq!(client.body_budget(0), Duration::from_secs(60));
+    assert_eq!(client.body_budget(1), Duration::from_secs(61));
+    assert_eq!(client.body_budget(1024 * 1024), Duration::from_secs(61));
+    assert_eq!(client.body_budget(1024 * 1024 + 1), Duration::from_secs(62));
+    // A 4 GiB image may take 69 minutes and 16 seconds.
+    assert_eq!(
+        client.body_budget(4 << 30),
+        Duration::from_secs(60 + 4 * 1024)
+    );
+    assert_eq!(
+        client.body_budget(u64::MAX),
+        Duration::from_secs(60 + (1 << 44))
+    );
+
+    let retry = Retry::CONTENT;
+    assert_eq!(retry.delay(1), Duration::from_secs(5));
+    assert_eq!(retry.delay(2), Duration::from_secs(10));
+    assert_eq!(retry.delay(3), Duration::from_secs(20));
+    // Four attempts of a 1 MiB blob, each with 30 + 60 + 61 seconds, and
+    // 5 + 10 + 20 seconds of waits.
+    assert_eq!(
+        retry.worst_case(&client, 1024 * 1024),
+        Duration::from_secs(4 * 151 + 35)
+    );
+}
+
+#[test]
+fn a_server_that_accepts_and_sends_nothing_fails_the_read_after_every_attempt() {
+    let dir = TestDir::create("server-silent");
+    let ca = TestCa::new("deployarr test CA");
+    let (addr, stop, server) = serve_silence();
+    let entry = entry("images/install.wim", b"image");
+    let size = entry.size;
+    let mut content = ServerContent::new(
+        quick_client(&dir, &ca, addr, TEST_TIMEOUTS),
+        deployment_id(),
+        credential(),
+        [entry],
+    );
+    content.retry = TEST_RETRY;
+
+    let start = Instant::now();
+    let error = content
+        .read(&content_ref("images/install.wim"))
+        .unwrap_err();
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::SeqCst);
+
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert!(
+        matches!(
+            content_error(&error).failure,
+            ContentFailure::Retries {
+                attempts: 3,
+                last: ureq::Error::Timeout(_),
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("`images/install.wim`"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("3 times"), "{error}");
+    assert_eq!(server.join().unwrap(), 3);
+    // Each attempt waits for the connect timeout, and the waits between
+    // them add 100 and 200 ms.
+    assert!(elapsed >= 3 * TEST_SECOND, "{elapsed:?}");
+    assert!(
+        elapsed <= TEST_RETRY.worst_case(&TEST_TIMEOUTS, size),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn a_body_that_stops_after_the_head_fails_within_the_body_budget() {
+    let dir = TestDir::create("server-stalled-body");
+    let ca = TestCa::new("deployarr test CA");
+    let config = tls_config(&ca);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    // The head promises five bytes, and the body never comes. The server
+    // holds the connection open, so only the body budget ends the wait.
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let connection = rustls::ServerConnection::new(config).unwrap();
+        let mut stream = rustls::StreamOwned::new(connection, socket);
+        let mut head = Vec::new();
+        let mut buf = [0; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(stream.read(&mut buf).unwrap(), 1);
+            head.extend_from_slice(&buf);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        while !stopped.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    // A read timeout longer than the test, so the body budget is what fails.
+    let timeouts = Timeouts {
+        read: Duration::from_secs(120),
+        ..TEST_TIMEOUTS
+    };
+    let mut content = ServerContent::new(
+        quick_client(&dir, &ca, addr, timeouts),
+        deployment_id(),
+        credential(),
+        [entry("data.bin", b"12345")],
+    );
+    content.retry = Retry {
+        attempts: 1,
+        ..TEST_RETRY
+    };
+
+    let start = Instant::now();
+    let error = content.read(&content_ref("data.bin")).unwrap_err();
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::SeqCst);
+
+    assert!(
+        matches!(
+            content_error(&error).failure,
+            ContentFailure::Retries {
+                attempts: 1,
+                last: ureq::Error::Timeout(ureq::Timeout::RecvBody),
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("`data.bin`"), "{error}");
+    assert!(elapsed < Duration::from_secs(60), "{elapsed:?}");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_read_whose_first_attempt_stalls_succeeds_on_a_later_one() {
+    let dir = TestDir::create("server-retry");
+    let ca = TestCa::new("deployarr test CA");
+    let config = tls_config(&ca);
+    let blob = b"Write-Output 'again'\r\n";
+    let answer = ok(blob);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // The first connection gets no byte. The server holds it while it
+    // answers the second one, so the first attempt can only time out.
+    let server = std::thread::spawn(move || {
+        let (first, _) = listener.accept()?;
+        let (second, _) = listener.accept()?;
+        let head = answer_one(second, config, &answer);
+        drop(first);
+        head
+    });
+    let mut content = ServerContent::new(
+        quick_client(&dir, &ca, addr, TEST_TIMEOUTS),
+        deployment_id(),
+        credential(),
+        [entry("scripts/again.ps1", blob)],
+    );
+    content.retry = TEST_RETRY;
+
+    let bytes = content.read(&content_ref("scripts/again.ps1")).unwrap();
+
+    assert_eq!(bytes, blob);
+    let head = server.join().unwrap().unwrap();
+    assert!(head.starts_with("GET /api/v1/agent/deployments/"), "{head}");
 }
