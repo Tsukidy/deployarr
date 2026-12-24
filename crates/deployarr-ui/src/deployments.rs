@@ -499,7 +499,7 @@ mod tests {
     fn a_refused_version_leaves_the_action_and_node_id() {
         let owner = Owner::new();
         owner.with(|| {
-            for (status, body) in [(404, ""), (200, "{}")] {
+            for (tried, (status, body)) in [(404, ""), (200, "{}")].into_iter().enumerate() {
                 fake::stream(monitor::LIST_STREAM_URL, &LIST);
                 fake::stream(&events_url(), &EVENTS);
                 fake::answer("GET", VERSION_3, status, body);
@@ -508,6 +508,9 @@ mod tests {
                     .to_html()
                     .replace("<!>", "");
 
+                // The stream sends the deployment again after the failed
+                // fetch, and the page does not ask for the version again.
+                assert_eq!(fake::fetched(), vec![VERSION_3; tried + 1]);
                 // The events after the failed fetch still show.
                 assert!(
                     html.contains(&format!("<td>run_command {STEP_B}</td>")),
