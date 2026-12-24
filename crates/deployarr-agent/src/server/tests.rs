@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use deployarr_core::action::ContentRef;
 use deployarr_core::agent_api::{AgentConfig, Credential, ManifestEntry, Sha256};
+use deployarr_core::deployment::DeploymentId;
 use deployarr_engine::ContentSource;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -204,9 +205,14 @@ fn entry(content: &str, blob: &[u8]) -> ManifestEntry {
     }
 }
 
-fn deployment_id() -> Uuid {
-    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001)
+/// A deployment ID whose hyphenated lowercase text is
+/// [`DEPLOYMENT_ID_TEXT`].
+fn deployment_id() -> DeploymentId {
+    DeploymentId(Uuid::from_u128(0x6a4c_2f7e_0b1d_4e3a_9c58_d0e1_f2a3_b649))
 }
+
+/// The text that the blob path holds for [`deployment_id`].
+const DEPLOYMENT_ID_TEXT: &str = "6a4c2f7e-0b1d-4e3a-9c58-d0e1f2a3b649";
 
 /// The `rustls` error somewhere in `error`'s chain.
 fn tls_error<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a rustls::Error> {
@@ -253,10 +259,8 @@ fn a_server_with_a_certificate_from_the_files_ca_is_accepted() {
 
     assert_eq!(bytes, blob);
     let head = server.join().unwrap().unwrap();
-    let request_line = format!(
-        "GET /api/v1/agent/deployments/{}/blobs/{sha256} HTTP/1.1\r\n",
-        deployment_id()
-    );
+    let request_line =
+        format!("GET /api/v1/agent/deployments/{DEPLOYMENT_ID_TEXT}/blobs/{sha256} HTTP/1.1\r\n");
     assert!(head.starts_with(&request_line), "{head}");
     let authorization = format!("\r\nauthorization: bearer {}\r\n", "07".repeat(32));
     assert!(head.to_ascii_lowercase().contains(&authorization), "{head}");
