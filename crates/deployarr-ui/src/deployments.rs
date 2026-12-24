@@ -7,7 +7,7 @@ use leptos::prelude::*;
 
 use crate::api::{self, Feed};
 use crate::editor::ApiError;
-use crate::monitor::{self, DeploymentList, LogLine, Step, Timeline};
+use crate::monitor::{self, DeploymentList, LogLine, PinnedNames, Step, StepNames, Timeline};
 
 /// How often the screens read the clock again, in seconds, so a deployment
 /// that stops sending heartbeats shows as not heard from with no event.
@@ -31,12 +31,36 @@ fn clock() -> RwSignal<i64> {
     now
 }
 
-/// Opens the list stream, and keeps `list` current from it.
-fn follow_list(list: RwSignal<DeploymentList>, status: RwSignal<Status>) {
+/// Fetches the step names of the version that `summary` pins, unless the
+/// screen asked for that version before. When the fetch fails, the version's
+/// steps show their action and node ID, and the screen does not ask again.
+fn load_names(names: RwSignal<PinnedNames>, summary: &DeploymentSummary) {
+    let id = summary.task_sequence.clone();
+    let version = summary.version;
+    if names.try_update_untracked(|names| names.ask(&id, version)) != Some(true) {
+        return;
+    }
+    api::spawn(async move {
+        if let Ok(sequence) = api::sequence(&id, version).await {
+            names.update(|names| names.loaded(id, version, StepNames::of(&sequence)));
+        }
+    });
+}
+
+/// Opens the list stream, and keeps `list` current from it. `on_summary`
+/// sees each deployment that the stream sends.
+fn follow_list(
+    list: RwSignal<DeploymentList>,
+    status: RwSignal<Status>,
+    on_summary: impl Fn(&DeploymentSummary) + 'static,
+) {
     api::subscribe(monitor::LIST_STREAM_URL, move |feed| match feed {
         Feed::Open => status.set(Status::Live),
         Feed::Message(data) => match monitor::read_summary(&data) {
-            Ok(summary) => list.update(|list| list.apply(summary)),
+            Ok(summary) => {
+                on_summary(&summary);
+                list.update(|list| list.apply(summary));
+            }
             Err(error) => status.set(Status::Unreadable(error)),
         },
         Feed::Reconnecting => status.set(Status::Reconnecting),
@@ -79,22 +103,37 @@ pub fn Deployments() -> impl IntoView {
     let list = RwSignal::new(DeploymentList::default());
     let status = RwSignal::new(Status::Live);
     let now = clock();
-    follow_list(list, status);
+    let names = RwSignal::new(PinnedNames::default());
+    follow_list(list, status, move |summary| {
+        // The list names only the current step, so a deployment with none
+        // needs no names.
+        if summary.current_step.is_some() {
+            load_names(names, summary);
+        }
+    });
     view! {
         <h2>"Deployments"</h2>
         {move || view! {
             <StreamNote status=status.get() closed="The server closed the deployment list."/>
         }}
         {move || view! {
-            <DeploymentTable entries=list.with(|list| list.entries().to_vec()) now=now.get()/>
+            <DeploymentTable
+                entries=list.with(|list| list.entries().to_vec())
+                names=names.get()
+                now=now.get()
+            />
         }}
     }
 }
 
 /// A table of deployments as they stand at `now`, in seconds since the Unix
-/// epoch.
+/// epoch. Each current step shows its name from `names`.
 #[component]
-pub fn DeploymentTable(entries: Vec<DeploymentSummary>, now: i64) -> impl IntoView {
+pub fn DeploymentTable(
+    entries: Vec<DeploymentSummary>,
+    names: PinnedNames,
+    now: i64,
+) -> impl IntoView {
     if entries.is_empty() {
         return view! { <p>"The server holds no deployments."</p> }.into_any();
     }
@@ -131,7 +170,7 @@ pub fn DeploymentTable(entries: Vec<DeploymentSummary>, now: i64) -> impl IntoVi
                                         summary.version,
                                     )}
                                 </td>
-                                <td>{monitor::current_step_text(&summary)}</td>
+                                <td>{monitor::current_step_text(&summary, &names)}</td>
                                 <td>{monitor::heartbeat_text(&summary, now)}</td>
                             </tr>
                         }
@@ -164,8 +203,25 @@ pub fn Deployment(id: Result<DeploymentId, String>) -> impl IntoView {
     let timeline = RwSignal::new(Timeline::default());
     let status = RwSignal::new(Status::Live);
     let now = clock();
-    follow_list(list, list_status);
+    let names = RwSignal::new(PinnedNames::default());
+    follow_list(list, list_status, move |summary| {
+        if summary.id == id {
+            load_names(names, summary);
+        }
+    });
     follow_events(&id, timeline, status);
+    // The names in the version that this deployment pins. A memo, so the
+    // steps and the log do not change with each heartbeat in the list.
+    let step_names = Memo::new(move |_| {
+        list.with(|list| {
+            names.with(|names| {
+                list.get(&id)
+                    .and_then(|summary| names.pinned_by(summary))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        })
+    });
     view! {
         <h2>{format!("Deployment {}", id.0)}</h2>
         <p><a href=monitor::DEPLOYMENTS>"All deployments"</a></p>
@@ -180,19 +236,29 @@ pub fn Deployment(id: Result<DeploymentId, String>) -> impl IntoView {
         }}
         {move || {
             let entries = list.with(|list| list.get(&id).cloned().into_iter().collect::<Vec<_>>());
-            (!entries.is_empty()).then(|| view! { <DeploymentTable entries now=now.get()/> })
+            (!entries.is_empty()).then(|| view! { <DeploymentTable entries names=names.get() now=now.get()/> })
         }}
         <h3>"Steps"</h3>
-        {move || view! { <StepTimeline steps=timeline.with(|timeline| timeline.steps().to_vec())/> }}
+        {move || view! {
+            <StepTimeline
+                steps=timeline.with(|timeline| timeline.steps().to_vec())
+                names=step_names.get()
+            />
+        }}
         <h3>"Log"</h3>
-        {move || view! { <LogLines lines=timeline.with(|timeline| timeline.log().to_vec())/> }}
+        {move || view! {
+            <LogLines
+                lines=timeline.with(|timeline| timeline.log().to_vec())
+                names=step_names.get()
+            />
+        }}
     }
     .into_any()
 }
 
-/// Each step with each of its runs, in order.
+/// Each step, by its name from `names`, with each of its runs, in order.
 #[component]
-pub fn StepTimeline(steps: Vec<Step>) -> impl IntoView {
+pub fn StepTimeline(steps: Vec<Step>, names: StepNames) -> impl IntoView {
     if steps.is_empty() {
         return view! { <p>"No step has started."</p> }.into_any();
     }
@@ -201,7 +267,7 @@ pub fn StepTimeline(steps: Vec<Step>) -> impl IntoView {
             {steps
                 .into_iter()
                 .map(|step| {
-                    let name = monitor::step_text(step.kind, &step.node);
+                    let name = monitor::step_text(names.get(&step.node), step.kind, &step.node);
                     let runs = monitor::run_texts(&step);
                     view! {
                         <li>
@@ -216,9 +282,10 @@ pub fn StepTimeline(steps: Vec<Step>) -> impl IntoView {
     .into_any()
 }
 
-/// Each log line with its severity and the node that it is about.
+/// Each log line with its severity and the node that it is about, by the
+/// node's name from `names`.
 #[component]
-pub fn LogLines(lines: Vec<LogLine>) -> impl IntoView {
+pub fn LogLines(lines: Vec<LogLine>, names: StepNames) -> impl IntoView {
     if lines.is_empty() {
         return view! { <p>"The agent has sent no log lines."</p> }.into_any();
     }
@@ -228,9 +295,10 @@ pub fn LogLines(lines: Vec<LogLine>) -> impl IntoView {
                 .into_iter()
                 .map(|line| {
                     let severity = monitor::severity_text(line.severity);
+                    let node = monitor::log_node_text(names.get(&line.node), &line.node);
                     view! {
                         <li class=severity>
-                            {severity}" "<code>{monitor::node_text(&line.node)}</code>": "{line.text}
+                            {severity}" "<code>{node}</code>": "{line.text}
                         </li>
                     }
                 })
@@ -357,6 +425,104 @@ mod tests {
                 )),
                 "{html}"
             );
+        });
+    }
+
+    const VERSION_3: &str = "/api/v1/admin/task-sequences/W11-PRO-STD/versions/3";
+
+    /// Version 3 of the sequence that the running deployment pins, with step
+    /// A alone, and with markup in its name.
+    const SEQUENCE: &str = r#"{"schema_version":1,"id":"W11-PRO-STD","version":3,"name":"W11","default_vars":[],"root":{"meta":{"id":"00000000-0000-4000-8000-000000000001","name":"Root","enabled":true,"continue_on_error":false,"condition":null},"children":[{"step":{"meta":{"id":"00000000-0000-4000-8000-000000000002","name":"Set <b>power</b> plan","enabled":true,"continue_on_error":false,"condition":null},"run_in":"either","action":{"apply_join_profile":{"stage":"full_os"}}}}]}}"#;
+
+    #[test]
+    fn the_list_names_the_current_step_and_fetches_a_version_once() {
+        let owner = Owner::new();
+        owner.with(|| {
+            // Two deployments that run step A of version 3, and one of them
+            // again after a heartbeat.
+            let first = LIST[2].replace(STEP_B, STEP_A);
+            let second = first.replace(RUNNING, "11111111-1e4f-4a5b-8c6d-7e8f9a0b1c2d");
+            fake::stream(monitor::LIST_STREAM_URL, &[&first, &second, &first]);
+            fake::answer("GET", VERSION_3, 200, SEQUENCE);
+
+            let html = view! { <Page path="/deployments".to_owned()/> }
+                .to_html()
+                .replace("<!>", "");
+
+            assert_eq!(
+                html.matches("<td>Set &lt;b&gt;power&lt;/b&gt; plan</td>")
+                    .count(),
+                2,
+                "{html}"
+            );
+            assert!(!html.contains(STEP_A), "{html}");
+            assert_eq!(fake::fetched(), [VERSION_3]);
+        });
+    }
+
+    #[test]
+    fn the_page_names_each_step_that_the_pinned_version_holds() {
+        let owner = Owner::new();
+        owner.with(|| {
+            fake::stream(monitor::LIST_STREAM_URL, &LIST);
+            fake::stream(&events_url(), &EVENTS);
+            fake::answer("GET", VERSION_3, 200, SEQUENCE);
+
+            let html = view! { <Page path=format!("/deployments/{RUNNING}")/> }
+                .to_html()
+                .replace("<!>", "");
+
+            let name = "<code>Set &lt;b&gt;power&lt;/b&gt; plan</code>";
+            assert!(html.contains(&format!("<li>{name}<ul>")), "{html}");
+            assert!(
+                html.contains(&format!(
+                    r#"<li class="warning">warning {name}: second try</li>"#
+                )),
+                "{html}"
+            );
+            assert!(!html.contains(STEP_A), "{html}");
+            // The version does not hold step B.
+            assert!(
+                html.contains(&format!("<td>run_command {STEP_B}</td>")),
+                "{html}"
+            );
+            assert!(
+                html.contains(&format!("<code>run_command {STEP_B}</code>")),
+                "{html}"
+            );
+            // The other deployment's version is not fetched.
+            assert_eq!(fake::fetched(), [VERSION_3]);
+        });
+    }
+
+    #[test]
+    fn a_refused_version_leaves_the_action_and_node_id() {
+        let owner = Owner::new();
+        owner.with(|| {
+            for (status, body) in [(404, ""), (200, "{}")] {
+                fake::stream(monitor::LIST_STREAM_URL, &LIST);
+                fake::stream(&events_url(), &EVENTS);
+                fake::answer("GET", VERSION_3, status, body);
+
+                let html = view! { <Page path=format!("/deployments/{RUNNING}")/> }
+                    .to_html()
+                    .replace("<!>", "");
+
+                // The events after the failed fetch still show.
+                assert!(
+                    html.contains(&format!("<td>run_command {STEP_B}</td>")),
+                    "{html}"
+                );
+                assert!(
+                    html.contains(&format!("<code>run_powershell {STEP_A}</code>")),
+                    "{html}"
+                );
+                assert!(
+                    html.contains(&format!("<code>{STEP_A}</code>: second try")),
+                    "{html}"
+                );
+                assert!(!html.contains(r#"class="error""#), "{html}");
+            }
         });
     }
 
