@@ -137,7 +137,8 @@ pub struct LogLine {
     /// The step or group that the line is about.
     pub node: NodeId,
     pub severity: Severity,
-    /// The line's text, as [`event_text`] shows it.
+    /// The line's text, with ` (truncated)` after a text that the agent
+    /// shortened.
     pub text: String,
 }
 

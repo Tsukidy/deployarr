@@ -2773,7 +2773,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shortened_event_is_stored_and_shown_with_its_mark() {
+    async fn a_shortened_event_is_stored_with_its_mark() {
         let api = Api::with_record("http-report-truncated", "[]", json!([])).await;
         let registered = api.registered(&[PC_MAC]).await;
         let event = json!({ "log": {
