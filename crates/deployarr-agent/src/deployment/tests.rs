@@ -18,11 +18,10 @@ use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_engine::{DeploymentId, FileStorage, RunState, StepOutcome, StepResult, load, save};
 use serde_json::{Value as Json, json};
-use uuid::Uuid;
 
 use super::{
-    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run,
-    run_from_folder, run_with_settings,
+    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
+    remove, run, run_from_folder, run_with_settings,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -958,7 +957,9 @@ fn server_deployment(
         &ReadinessDefaults::default(),
     )
     .expect("the sequence plans");
-    let deployment = DeploymentId(Uuid::from_u128(0x6a4c_2f7e_0b1d_4e3a_9c58_d0e1_f2a3_b649));
+    // The tests run at the same time, and the deployment's mutex is global, so
+    // each deployment needs its own ID.
+    let deployment = new_deployment_id().expect("make a deployment ID");
     save(
         &mut FileStorage::new(&paths.state),
         &RunState::new(deployment, program, vars),

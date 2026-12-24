@@ -439,6 +439,12 @@ fn new_deployment_id() -> windows::core::Result<DeploymentId> {
 /// the end.
 #[derive(Debug)]
 pub enum RunError {
+    /// The `run` command found [`Paths::server_file`], so the deployment came
+    /// from the server and only the service runs it.
+    FromServer,
+    /// The `run` command could not find out whether the deployment came from
+    /// the server.
+    FindServerFile(PathBuf, io::Error),
     /// The Deployarr folder or the log folder could not be created, or the
     /// agent refuses it.
     Protect(FolderError),
@@ -485,6 +491,14 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::FromServer => write!(
+                f,
+                "the deployment came from the server and runs in the {} service, so the run command does not run it. To delete the deployment, run deployarr-agent remove as administrator.",
+                service::NAME
+            ),
+            Self::FindServerFile(path, error) => {
+                write!(f, "cannot look for {}: {error}", path.display())
+            }
             Self::Protect(error) => write!(f, "{error}"),
             Self::NoDeployment(path) => write!(
                 f,
@@ -560,15 +574,27 @@ type Log = CmTrace<File, fn() -> OffsetDateTime>;
 /// Runs the deployment with [`run`] and the content folder `dir`, as the
 /// `run` command does in the console.
 ///
+/// It refuses a deployment that the server sent, which it knows by
+/// [`Paths::server_file`]. The refusal comes before the run opens the log,
+/// takes the deployment's mutex, or changes anything. The service does not
+/// come through here.
+///
 /// # Errors
 ///
-/// Any error of [`run`].
+/// [`RunError::FromServer`] for a deployment that the server sent, and any
+/// error of [`run`].
 pub fn run_from_folder(
     dir: &Path,
     paths: &Paths,
     reboot: &mut dyn Reboot,
     service: &mut dyn ServiceControl,
 ) -> Result<Ended, RunError> {
+    let server_file = paths.server_file();
+    match server_file.try_exists() {
+        Ok(false) => {}
+        Ok(true) => return Err(RunError::FromServer),
+        Err(error) => return Err(RunError::FindServerFile(server_file, error)),
+    }
     run(&Content::Folder(dir.to_owned()), paths, reboot, service)
 }
 

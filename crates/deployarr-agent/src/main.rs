@@ -10,8 +10,9 @@
 //!   runs it with the content from the server.
 //! - `deployarr-agent service <content folder>` and `service --server` are
 //!   the service's command lines.
-//! - `deployarr-agent run <content folder>` runs the same deployment in the
-//!   console. A second agent for a deployment that an agent is running stops
+//! - `deployarr-agent run <content folder>` runs the deployment of a local
+//!   sequence file in the console. It refuses a deployment that the server
+//!   sent, which only the service runs. A second agent for a deployment that an agent is running stops
 //!   with an error. When a step asks for a restart, it restarts Windows, as
 //!   the service does. At the end of the run, it deletes or changes the
 //!   service as the service does.
