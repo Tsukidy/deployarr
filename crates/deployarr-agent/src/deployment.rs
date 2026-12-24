@@ -557,6 +557,21 @@ impl Ended {
 /// The agent's CMTrace log.
 type Log = CmTrace<File, fn() -> OffsetDateTime>;
 
+/// Runs the deployment with [`run`] and the content folder `dir`, as the
+/// `run` command does in the console.
+///
+/// # Errors
+///
+/// Any error of [`run`].
+pub fn run_from_folder(
+    dir: &Path,
+    paths: &Paths,
+    reboot: &mut dyn Reboot,
+    service: &mut dyn ServiceControl,
+) -> Result<Ended, RunError> {
+    run(&Content::Folder(dir.to_owned()), paths, reboot, service)
+}
+
 /// Runs the deployment whose state is in `paths.state` with the engine, the
 /// Windows probe, and the process runner, from where its state file says.
 ///

@@ -148,8 +148,8 @@ mod windows_main {
         let content = std::path::absolute(content)
             .map_err(|error| format!("cannot find the content folder: {error}"))?;
         let paths = Paths::system().map_err(|error| error.to_string())?;
-        match deployment::run(
-            &Content::Folder(content),
+        match deployment::run_from_folder(
+            &content,
             &paths,
             &mut WindowsReboot::new(),
             &mut WindowsService,

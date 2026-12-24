@@ -2,12 +2,15 @@
 //! runs them. CI runs them on its Windows job. The service test in
 //! `tests/service.rs` runs a deployment at the fixed paths.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use deployarr_core::action::ReadinessDefaults;
-use deployarr_core::agent_api::{Credential, DeploymentResult, EventBatch, NumberedEvent};
+use deployarr_core::agent_api::{
+    Credential, DeploymentResult, EventBatch, ManifestEntry, NumberedEvent, Sha256,
+};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Instr;
@@ -19,7 +22,7 @@ use uuid::Uuid;
 
 use super::{
     CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run,
-    run_with_settings,
+    run_from_folder, run_with_settings,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -962,6 +965,81 @@ fn server_deployment(
     )
     .expect("save the first state");
     (paths, deployment)
+}
+
+/// Every file and folder under `dir`, by its path, with each file's bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("read the folder") {
+            let path = entry.expect("read the entry").path();
+            if path.is_dir() {
+                folders.push(path.clone());
+                found.insert(path, None);
+            } else {
+                let bytes = std::fs::read(&path).expect("read the file");
+                found.insert(path, Some(bytes));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_run_from_a_folder_refuses_a_deployment_that_the_server_sent_and_changes_nothing() {
+    let dir = TestDir::create("deployment-run-server");
+    let server = TestServer::start();
+    let steps = vec![command(
+        2,
+        &format!(r#"cmd.exe /d /c "echo ran> "{}"""#, path(&dir, "ran.txt")),
+    )];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let credential = Credential::from_random_bytes([0x5a; 32]);
+    let sha256 = Sha256::from_bytes([0xc3; 32]);
+    ServerFile {
+        credential: credential.clone(),
+        manifest: vec![ManifestEntry {
+            content: "tools/setup.cmd".parse().expect("a ContentRef"),
+            sha256,
+            size: 987_654_321,
+        }],
+    }
+    .write(&paths.server_file())
+    .expect("write the server file");
+    // The service may run the deployment at the same time, so the refusal
+    // must come before the agent looks at the mutex.
+    let lock = DeploymentLock::take(deployment).expect("take the mutex");
+    let before = snapshot(dir.path());
+    let mut reboot = FakeReboot::new(&paths);
+    let mut service = FakeService::default();
+
+    let error = run_from_folder(dir.path(), &paths, &mut reboot, &mut service)
+        .expect_err("the run is refused");
+
+    drop(lock);
+    let text = error.to_string();
+    assert!(text.contains("came from the server"), "{text}");
+    assert!(text.contains("DeployarrAgent service"), "{text}");
+    assert!(text.contains("deployarr-agent remove"), "{text}");
+    let shown = format!("{text} {error:?}");
+    for secret in [
+        credential.expose().to_string(),
+        sha256.to_string(),
+        "tools/setup.cmd".to_owned(),
+        "987654321".to_owned(),
+        "https://".to_owned(),
+        "BEGIN CERTIFICATE".to_owned(),
+    ] {
+        assert!(!shown.contains(&secret), "{secret} is in: {shown}");
+    }
+    assert!(!dir.file("ran.txt").exists(), "a step ran");
+    assert_eq!(reboot.calls, []);
+    assert_eq!(service.calls, []);
+    assert_eq!(server.requests().len(), 0);
+    // The snapshot covers the log folder too, which the refusal does not
+    // create.
+    assert!(before == snapshot(dir.path()), "the refusal changed a file");
 }
 
 fn route(deployment: DeploymentId, name: &str) -> String {
