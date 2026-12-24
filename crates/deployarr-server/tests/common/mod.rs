@@ -50,9 +50,12 @@ impl Drop for TestDir {
     }
 }
 
-/// Reads `/health` over HTTPS from `addr` as `localhost`, trusting `ca` and
-/// nothing else, and returns the whole response.
-pub fn get_health(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<String> {
+/// A TLS connection to the server.
+pub type Tls = StreamOwned<ClientConnection, TcpStream>;
+
+/// Connects to `addr` over TLS as `localhost`, trusting `ca` and nothing
+/// else.
+pub fn connect(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<Tls> {
     let mut roots = RootCertStore::empty();
     roots.add(ca).map_err(io::Error::other)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -63,7 +66,13 @@ pub fn get_health(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<S
         .with_no_client_auth();
     let name = ServerName::try_from("localhost").expect("a DNS name");
     let connection = ClientConnection::new(Arc::new(client), name).map_err(io::Error::other)?;
-    let mut tls = StreamOwned::new(connection, TcpStream::connect(addr)?);
+    Ok(StreamOwned::new(connection, TcpStream::connect(addr)?))
+}
+
+/// Reads `/health` over HTTPS from `addr` as `localhost`, trusting `ca` and
+/// nothing else, and returns the whole response.
+pub fn get_health(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<String> {
+    let mut tls = connect(addr, ca)?;
     tls.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
     let mut response = Vec::new();
     // The server may close the connection without a TLS close_notify after
