@@ -238,6 +238,19 @@ impl ServerClient {
             .header("Authorization", format!("Bearer {}", credential.expose()))
             .call()
     }
+
+    /// Sends `POST` for `path` under the agent API, with `body` as JSON and
+    /// no credential.
+    pub(crate) fn post_json(
+        &self,
+        path: &str,
+        body: &[u8],
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        self.agent
+            .post(format!("{}{AGENT_API}{path}", self.server_url))
+            .header("Content-Type", "application/json")
+            .send(body)
+    }
 }
 
 /// The DER bytes of `ca`, checked as a root that `rustls` accepts.

@@ -3,7 +3,9 @@
 //!
 //! The service starts automatically, runs as LocalSystem, and restarts on
 //! failure, as `docs/architecture/agent.md#handoff-from-winpe-to-the-new-os`
-//! says. Its command line is `"<agent exe>" service "<content folder>"`.
+//! says. Its command line is `"<agent exe>" service "<content folder>"` for
+//! a deployment from a local sequence file, and `"<agent exe>" service
+//! --server` for a deployment that the server sent.
 //!
 //! When a step asks for a restart, the service restarts Windows and stops
 //! with no error. It starts again at boot and goes on with the deployment.
@@ -13,7 +15,7 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
@@ -34,6 +36,7 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
+use crate::content::Content;
 use crate::deployment::{self, Paths};
 use crate::process::push_arg;
 use crate::reboot::WindowsReboot;
@@ -81,6 +84,10 @@ impl ServiceControl for WindowsService {
 /// The service's name.
 pub const NAME: &str = "DeployarrAgent";
 
+/// The argument of the `service` command for a deployment that the server
+/// sent, in place of a content folder.
+pub const SERVER_FLAG: &str = "--server";
+
 /// The service's name as a NUL-terminated wide string.
 const NAME_W: PCWSTR = w!("DeployarrAgent");
 
@@ -98,9 +105,9 @@ const RUN_FAILED: u32 = 1;
 /// `dwServiceSpecificExitCode`.
 const ERROR_SERVICE_SPECIFIC_ERROR: u32 = 1066;
 
-/// Where the service runs a sequence's content from. `main` sets it before it
-/// hands the process to the service control manager.
-static CONTENT: OnceLock<PathBuf> = OnceLock::new();
+/// Where the service reads the deployment's content from. `main` sets it
+/// before it hands the process to the service control manager.
+static CONTENT: OnceLock<Content> = OnceLock::new();
 
 /// A handle to the service control manager or a service. Dropping it closes
 /// the handle.
@@ -115,7 +122,8 @@ impl Drop for ScHandle {
 
 /// Creates the `DeployarrAgent` service and starts it: automatic start,
 /// LocalSystem, and a restart one minute after each failure. The service
-/// runs `exe` with the `service` command and `content`.
+/// runs `exe` with the `service` command and the folder of `content`, or
+/// with `service --server` when `content` is the server.
 ///
 /// # Errors
 ///
@@ -123,13 +131,16 @@ impl Drop for ScHandle {
 /// `ERROR_SERVICE_EXISTS` when the service is already installed, or
 /// `ERROR_ACCESS_DENIED` when the caller is not an administrator. A path that
 /// is not valid Unicode fails with `ERROR_INVALID_PARAMETER`.
-pub fn install(exe: &Path, content: &Path) -> windows::core::Result<()> {
+pub fn install(exe: &Path, content: &Content) -> windows::core::Result<()> {
     let invalid =
         || windows::core::Error::from(windows::Win32::Foundation::ERROR_INVALID_PARAMETER);
     let mut command = String::new();
     push_arg(&mut command, exe.to_str().ok_or_else(invalid)?);
     command.push_str(" service ");
-    push_arg(&mut command, content.to_str().ok_or_else(invalid)?);
+    match content {
+        Content::Folder(dir) => push_arg(&mut command, dir.to_str().ok_or_else(invalid)?),
+        Content::Server => command.push_str(SERVER_FLAG),
+    }
     let command = HSTRING::from(command);
 
     // SAFETY: the call takes no pointers, and the default database.
@@ -275,7 +286,8 @@ pub fn set_demand_start() -> windows::core::Result<()> {
 }
 
 /// Hands the process to the service control manager, which runs the
-/// deployment with the content in `content` as the `DeployarrAgent` service.
+/// deployment with the content from `content` as the `DeployarrAgent`
+/// service.
 /// Returns when the service stops. When the service cannot report the
 /// stopped state, its thread ends the process with exit code 1 instead, so
 /// this does not return.
@@ -285,7 +297,7 @@ pub fn set_demand_start() -> windows::core::Result<()> {
 /// Any error from `StartServiceCtrlDispatcherW`, such as
 /// `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT` when the process is not a
 /// service.
-pub fn dispatch(content: PathBuf) -> windows::core::Result<()> {
+pub fn dispatch(content: Content) -> windows::core::Result<()> {
     let _ = CONTENT.set(content);
     let table = [
         SERVICE_TABLE_ENTRYW {
@@ -313,7 +325,7 @@ extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     }
 }
 
-/// Runs the deployment in the service's content folder, and returns whether
+/// Runs the deployment with the service's content, and returns whether
 /// it ended without an error. `deployment::run` writes why a run failed to
 /// the agent's log. A run that restarts Windows has not failed.
 fn run_deployment() -> bool {

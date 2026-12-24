@@ -4,6 +4,11 @@
 //! the service to start on demand and keeps the state folder, and
 //! `deployarr-agent remove` deletes both.
 //!
+//! `install --config` registers with a test HTTPS server, and the service
+//! runs the deployment that the server sent with the content that it
+//! downloads, also after its process dies and the service starts again. A
+//! registration that the server matches to no record installs nothing.
+//!
 //! The tests install the service and run deployments at the agent's fixed
 //! paths, so `cargo test` skips them. CI runs them on its Windows job with
 //! `cargo test -p deployarr-agent --test service -- --ignored`. They need an
@@ -14,14 +19,26 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deployarr_agent::content::ContentFolder;
 use deployarr_agent::deployment::{self, LOG_FILE, Paths};
 use deployarr_agent::service;
-use deployarr_engine::FileStorage;
+use deployarr_core::action::ReadinessDefaults;
+use deployarr_core::agent_api::{
+    Credential, ManifestEntry, RegisterAnswer, Registered, Registration, Sha256,
+};
+use deployarr_core::image::Images;
+use deployarr_core::lookup::IdentityKind;
+use deployarr_core::plan::{Expansions, plan};
+use deployarr_core::sequence::AuthoredSequence;
+use deployarr_core::store::Vars;
+use deployarr_engine::{DeploymentId, FileStorage};
 use serde_json::{Value as Json, json};
+use sha2::Digest;
+
+mod agent_api;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_deployarr-agent");
 
@@ -467,4 +484,360 @@ fn a_failed_run_keeps_the_service_on_demand_and_remove_deletes_it_and_the_state(
     let install = agent(&["install", &text(&finishing.join("sequence.json"))]);
     assert!(install.status.success(), "the install after remove failed");
     wait_for("the service to be deleted", &log, from, || !installed());
+}
+
+/// The script of the server's `RunPowerShell` step. It records that it
+/// started, says that it is waiting, waits for the test to release it, and
+/// then writes its first argument to a file.
+const SERVER_SCRIPT: &str = "param($Text, $Out, $Waiting, $Release, $Runs)\r
+Add-Content -LiteralPath $Runs -Value run\r
+Set-Content -LiteralPath $Waiting -Value waiting\r
+while (-not (Test-Path -LiteralPath $Release)) { Start-Sleep -Milliseconds 100 }\r
+Set-Content -LiteralPath $Out -Value $Text -NoNewline\r
+";
+
+/// Deletes the service, the Deployarr folder, and the test folder at the
+/// end, and releases the script, whether the test passed or not.
+struct ServerCleanup {
+    dir: PathBuf,
+    paths: Paths,
+}
+
+impl Drop for ServerCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.dir.join("release"), "release");
+        let _ = Command::new("sc.exe")
+            .args(["delete", service::NAME])
+            .output();
+        let _ = deployment::remove(&self.paths);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A new test folder, with the agent config file of `server` in it.
+fn server_folder(label: &str, server: &agent_api::TestServer) -> (PathBuf, PathBuf) {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "deployarr-{label}-test-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).expect("create the test folder");
+    let config = dir.join("agent.toml");
+    std::fs::write(&config, server.agent_config()).expect("write the agent config file");
+    (dir, config)
+}
+
+/// The MAC addresses in the body of a registration.
+fn registered_macs(request: &agent_api::Request) -> Vec<String> {
+    let registration: Registration =
+        serde_json::from_slice(&request.body).expect("the registration parses");
+    registration
+        .identity
+        .into_iter()
+        .map(|fact| {
+            assert_eq!(fact.kind, IdentityKind::Mac, "{fact:?}");
+            fact.value
+        })
+        .collect()
+}
+
+/// The PID in `sc.exe queryex` output.
+fn service_pid() -> String {
+    field(&fields(&sc("queryex")), "PID")
+}
+
+/// The lines of the file at `path`, or none when it is not there.
+fn lines(path: &Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+#[test]
+#[ignore = "installs the DeployarrAgent service and runs a deployment at the fixed paths. CI runs it on its Windows job."]
+fn install_registers_with_the_server_and_the_service_resumes_its_deployment_after_a_crash() {
+    let _serial = serial();
+    let paths = Paths::system().expect("read the Windows folder");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "{} already holds a deployment",
+        paths.state.display()
+    );
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let mut bytes = [0x5a_u8; 16];
+    bytes[..4].copy_from_slice(&nanos.to_le_bytes());
+    bytes[4..8].copy_from_slice(&std::process::id().to_le_bytes());
+    let deployment = DeploymentId(uuid::Builder::from_random_bytes(bytes).into_uuid());
+    let credential = Credential::from_random_bytes([0xa5; 32]);
+    let bearer = format!("Bearer {}", credential.expose());
+    let script = SERVER_SCRIPT.as_bytes().to_vec();
+    let sha256 = Sha256::from_bytes(sha2::Sha256::digest(&script).into());
+    let size = script.len() as u64;
+
+    // The test folder holds the step's files, and the sequence needs its
+    // path, so the server's answer is set once the folder exists.
+    let answer = Arc::new(OnceLock::<Vec<u8>>::new());
+    let blob = format!("/api/v1/agent/deployments/{}/blobs/{sha256}", deployment.0);
+    let server = {
+        let answer = Arc::clone(&answer);
+        let bearer = bearer.clone();
+        agent_api::TestServer::start(move |request| {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("POST", "/api/v1/agent/registrations") => (
+                    201,
+                    "application/json",
+                    answer.get().cloned().unwrap_or_default(),
+                ),
+                ("GET", path) if path == blob => {
+                    if request.authorization.as_deref() == Some(bearer.as_str()) {
+                        (200, "application/octet-stream", script.clone())
+                    } else {
+                        (401, "text/plain", Vec::new())
+                    }
+                }
+                _ => (404, "text/plain", Vec::new()),
+            }
+        })
+    };
+    let (dir, config) = server_folder("server-install", &server);
+    let cleanup = ServerCleanup {
+        dir: dir.clone(),
+        paths: paths.clone(),
+    };
+    let document = json!({
+        "schema_version": 1,
+        "id": "SERVER-TEST",
+        "version": 1,
+        "name": "Server test",
+        "default_vars": [],
+        "root": {
+            "meta": meta(1),
+            "children": [
+                step(2, json!({ "run_command": {
+                    "command": format!(
+                        r#"cmd.exe /d /c "echo %Greeting%>> "{}"""#,
+                        text(&dir.join("command.txt"))
+                    ),
+                    "working_dir": null,
+                } })),
+                step(3, json!({ "run_powershell": {
+                    "script": "wait.ps1",
+                    "args": [
+                        "%Greeting% world",
+                        text(&dir.join("script.txt")),
+                        text(&dir.join("waiting")),
+                        text(&dir.join("release")),
+                        text(&dir.join("runs.txt")),
+                    ],
+                    "limits": { "max_runtime_secs": 600, "rerun_if_interrupted": true },
+                } })),
+            ],
+        },
+    });
+    let sequence = AuthoredSequence::from_json(&document.to_string()).expect("the sequence parses");
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .expect("the sequence plans");
+    let mut variables = Vars::new();
+    variables
+        .apply_default("Greeting".parse().expect("a name"), "hello")
+        .expect("set Greeting");
+    let registered = RegisterAnswer::Registered(Registered {
+        deployment_id: deployment,
+        program,
+        variables,
+        manifest: vec![ManifestEntry {
+            content: "wait.ps1".parse().expect("a ContentRef"),
+            sha256,
+            size,
+        }],
+        credential,
+    });
+    answer
+        .set(serde_json::to_vec(&registered).expect("write the answer"))
+        .expect("set the answer once");
+    let log = paths.log.join(LOG_FILE);
+    let from = std::fs::metadata(&log).map_or(0, |meta| meta.len() as usize);
+
+    let install = agent(&["install", "--config", &text(&config)]);
+    assert!(install.status.success(), "the install command failed");
+    let stdout = String::from_utf8_lossy(&install.stdout);
+    assert!(stdout.contains(&deployment.0.to_string()), "{stdout}");
+
+    // The agent registered once, by its MAC addresses, as JSON.
+    let requests = server.requests();
+    let registrations: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path == "/api/v1/agent/registrations")
+        .collect();
+    assert_eq!(registrations.len(), 1, "{requests:?}");
+    assert_eq!(
+        registrations[0].content_type.as_deref(),
+        Some("application/json")
+    );
+    assert!(registrations[0].authorization.is_none());
+    let macs = registered_macs(registrations[0]);
+    assert!(!macs.is_empty(), "the agent sent no MAC address");
+
+    // The Deployarr folder holds the agent config file's copy, the credential
+    // beside the state file, and the server's deployment.
+    assert_eq!(
+        std::fs::read_to_string(paths.config_file()).expect("read the config copy"),
+        server.agent_config()
+    );
+    assert_eq!(paths.server_file().parent(), Some(paths.state.as_path()));
+    assert!(paths.server_file().exists(), "no credential file");
+    let state = deployarr_engine::load(&mut FileStorage::new(&paths.state))
+        .expect("the state file loads")
+        .expect("the install command wrote the state file");
+    assert_eq!(state.deployment, deployment);
+
+    // The service runs `service --server`, starts automatically, runs as
+    // LocalSystem, and restarts after a failure.
+    let config = fields(&sc("qc"));
+    assert!(
+        field(&config, "BINARY_PATH_NAME").ends_with(" service --server"),
+        "{config:?}"
+    );
+    assert_eq!(field(&config, "START_TYPE"), "2 AUTO_START", "{config:?}");
+    assert_eq!(
+        field(&config, "SERVICE_START_NAME"),
+        "LocalSystem",
+        "{config:?}"
+    );
+
+    // The service downloads the script from the server with the credential.
+    wait_for("the script to start", &log, from, || {
+        lines(&dir.join("runs.txt")) == 1
+    });
+    let blobs = |server: &agent_api::TestServer| -> Vec<agent_api::Request> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|request| request.path.contains("/blobs/"))
+            .collect()
+    };
+    let downloads = blobs(&server);
+    assert_eq!(downloads.len(), 1, "{downloads:?}");
+    assert_eq!(downloads[0].authorization.as_deref(), Some(bearer.as_str()));
+
+    // The service's process dies in the step, with the step's processes, as
+    // in a crash. The service control manager starts it again after a
+    // minute, and it goes on with the same deployment. It runs the
+    // interrupted step again, which downloads the script again, and not the
+    // step before it.
+    let pid = service_pid();
+    let kill = Command::new("taskkill.exe")
+        .args(["/F", "/T", "/PID", &pid])
+        .output()
+        .expect("run taskkill.exe");
+    assert!(kill.status.success(), "taskkill failed: {kill:?}");
+    wait_for("the service to start again", &log, from, || {
+        lines(&dir.join("runs.txt")) == 2
+    });
+    std::fs::write(dir.join("release"), "release").expect("release the script");
+    wait_for("the service to be deleted", &log, from, || !installed());
+
+    let log_text = log_since(&log, from);
+    assert!(!paths.root.exists(), "the Deployarr folder is still there");
+    assert_eq!(
+        count(
+            &log_text,
+            &format!("Deployment {} runs from instruction", deployment.0)
+        ),
+        2,
+        "{log_text}"
+    );
+    assert_eq!(
+        count(&log_text, &format!("Step {} starts", id_text(2))),
+        1,
+        "{log_text}"
+    );
+    assert_eq!(
+        count(&log_text, &format!("Step {} succeeded", id_text(3))),
+        1,
+        "{log_text}"
+    );
+    assert_eq!(
+        count(&log_text, &format!("Deployment {} finished", deployment.0)),
+        1,
+        "{log_text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("command.txt"))
+            .expect("the command wrote its file")
+            .lines()
+            .collect::<Vec<_>>(),
+        ["hello"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("script.txt")).expect("the script wrote its file"),
+        "hello world"
+    );
+    let downloads = blobs(&server);
+    assert_eq!(downloads.len(), 2, "{downloads:?}");
+    assert!(
+        downloads
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some(bearer.as_str())),
+        "{downloads:?}"
+    );
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|request| request.path == "/api/v1/agent/registrations")
+            .count(),
+        1,
+        "the service registered again"
+    );
+    drop(cleanup);
+}
+
+#[test]
+#[ignore = "runs the install command at the fixed paths. CI runs it on its Windows job."]
+fn install_with_no_match_names_the_mac_addresses_and_installs_nothing() {
+    let _serial = serial();
+    let paths = Paths::system().expect("read the Windows folder");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "{} already holds a deployment",
+        paths.state.display()
+    );
+    let server =
+        agent_api::TestServer::start(|_| (404, "application/json", b"\"no_match\"".to_vec()));
+    let (dir, config) = server_folder("server-no-match", &server);
+    let _cleanup = ServerCleanup {
+        dir,
+        paths: paths.clone(),
+    };
+
+    let install = agent(&["install", "--config", &text(&config)]);
+    assert!(!install.status.success(), "the install command succeeded");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let stderr = String::from_utf8_lossy(&install.stderr);
+    assert!(stderr.contains("no pre-staged record"), "{stderr}");
+    for mac in registered_macs(&requests[0]) {
+        assert!(stderr.contains(&mac), "{mac} is not in: {stderr}");
+    }
+    assert!(!installed(), "the install command installed the service");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "the install command wrote a state file"
+    );
+    assert!(
+        !paths.server_file().exists(),
+        "the install command kept a credential"
+    );
+    assert!(
+        !paths.config_file().exists(),
+        "the install command kept the agent config file"
+    );
 }
