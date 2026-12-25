@@ -92,9 +92,10 @@ impl Timeouts {
     }
 
     /// The longest time that one report call or the registration, with a
-    /// request body of `size` bytes, can take, from the lookup of the server's name to the end of the answer:
-    /// the connect timeout, the head timeout, and the body budget of `size`.
-    /// A call with a small body gets 2 minutes and 31 seconds.
+    /// request body of `size` bytes, can take, from the lookup of the server's
+    /// name to the end of the answer: the connect timeout, the head timeout,
+    /// and the body budget of `size`. A call with a small body gets 2 minutes
+    /// and 31 seconds.
     pub fn report_budget(&self, size: u64) -> Duration {
         self.connect
             .saturating_add(self.response)
