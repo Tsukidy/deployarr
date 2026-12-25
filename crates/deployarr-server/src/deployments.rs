@@ -45,6 +45,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::content::{self, ManifestError, sha256_of};
+use crate::db;
 use crate::pki;
 use crate::pre_staged::{self, MacAddress, Record};
 use crate::sequences;
@@ -287,8 +288,13 @@ async fn insert(
         .transpose()
         .context("write the program")?;
     let variables = serde_json::to_string(&planned.variables).context("write the variables")?;
-    // One transaction, so a crash leaves the whole deployment or none.
-    let mut write = pool.begin().await.context("begin storing a deployment")?;
+    // One transaction, so a crash leaves the whole deployment or none. It
+    // takes the write lock as it begins, so it waits for the lock only there.
+    let mut write = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db::write_error)
+        .context("begin storing a deployment")?;
     let inserted = sqlx::query(
         "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, state, \
          error, program, variables, credential_sha256, created_at) \
@@ -414,6 +420,7 @@ async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> 
     .bind(&id)
     .execute(pool)
     .await
+    .map_err(db::write_error)
     .context("replace a deployment's credential")?;
     if rotated.rows_affected() == 0 {
         // The deployment ended, or its agent made its first call, between
@@ -568,9 +575,9 @@ fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
     use crate::testing::{TestDir, script_sequence_json};
     use axum::body::Body;
+    use std::time::Duration;
 
     fn mac(value: &str) -> IdentityFact {
         IdentityFact {
@@ -629,6 +636,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored, ["running"]);
+        pool.close().await;
+    }
+
+    /// The database of a server that holds the pre-staged record of the MAC
+    /// address `00:15:5D:01:02:03`, whose task sequence plans.
+    async fn pre_staged_pool(dir: &TestDir) -> SqlitePool {
+        let pool = db::open(dir.path()).await.unwrap();
+        let store = content::Store::open(dir.path()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let sequence = AuthoredSequence::from_json(&script_sequence_json("W11", "[]")).unwrap();
+        sequences::save(&pool, sequence, now).await.unwrap();
+        let name = "scripts/append.ps1".parse().unwrap();
+        content::upload(&pool, &store, &name, Body::from("1"), now)
+            .await
+            .unwrap();
+        let record =
+            pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
+        pre_staged::create(&pool, record).await.unwrap();
+        pool
+    }
+
+    /// Registers the PC of [`pre_staged_pool`].
+    async fn register_pc(pool: &SqlitePool) -> anyhow::Result<Outcome> {
+        let facts = [mac("00:15:5D:01:02:03")];
+        let now = OffsetDateTime::now_utc();
+        register(pool, &CheckInputs::default(), &facts, now).await
+    }
+
+    #[tokio::test]
+    async fn a_registration_waits_for_a_held_write_lock() {
+        let dir = TestDir::create("deployments-lock-wait");
+        let pool = pre_staged_pool(&dir).await;
+        let lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+
+        let registration = tokio::spawn({
+            let pool = pool.clone();
+            async move { register_pc(&pool).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!registration.is_finished());
+        lock.rollback().await.unwrap();
+
+        let outcome = registration.await.unwrap().unwrap();
+        assert!(matches!(outcome, Outcome::Created(_)), "{outcome:?}");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_write_lock_held_past_the_busy_timeout_gives_a_clear_error() {
+        let dir = TestDir::create("deployments-lock-timeout");
+        let pool = pre_staged_pool(&dir).await;
+        // The server's own options, with a busy timeout that the test can
+        // wait out.
+        let options = pool.connect_options().as_ref().clone();
+        let quick = SqlitePool::connect_with(options.busy_timeout(Duration::from_millis(100)))
+            .await
+            .unwrap();
+
+        // The first pass creates the deployment, and the second resumes it.
+        for resumed in [false, true] {
+            let lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let error = register_pc(&quick).await.unwrap_err();
+            lock.rollback().await.unwrap();
+            let error = format!("{error:#}");
+            assert!(error.contains("held the write lock"), "{error}");
+            assert!(!error.contains("database is locked"), "{error}");
+
+            // The failed registration changed nothing, so the next one does
+            // its work.
+            let outcome = register_pc(&quick).await.unwrap();
+            assert_eq!(matches!(outcome, Outcome::Resumed(_)), resumed);
+            assert_eq!(matches!(outcome, Outcome::Created(_)), !resumed);
+        }
+        quick.close().await;
         pool.close().await;
     }
 
