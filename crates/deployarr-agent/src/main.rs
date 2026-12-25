@@ -10,11 +10,12 @@
 //!   runs it with the content from the server.
 //! - `deployarr-agent service <content folder>` and `service --server` are
 //!   the service's command lines.
-//! - `deployarr-agent run <content folder>` runs the same deployment in the
-//!   console. A second agent for a deployment that an agent is running stops
-//!   with an error. When a step asks for a restart, it restarts Windows, as
-//!   the service does. At the end of the run, it deletes or changes the
-//!   service as the service does.
+//! - `deployarr-agent run <content folder>` runs the deployment of a local
+//!   sequence file in the console. It refuses a deployment that the server
+//!   sent, which only the service runs. A second agent for a deployment that
+//!   an agent is running stops with an error. When a step asks for a restart,
+//!   it restarts Windows, as the service does. At the end of the run, it
+//!   deletes or changes the service as the service does.
 //! - `deployarr-agent remove` deletes the `DeployarrAgent` service and the
 //!   Deployarr folder, either of which may be gone already. It refuses while
 //!   the service is running.
@@ -148,8 +149,8 @@ mod windows_main {
         let content = std::path::absolute(content)
             .map_err(|error| format!("cannot find the content folder: {error}"))?;
         let paths = Paths::system().map_err(|error| error.to_string())?;
-        match deployment::run(
-            &Content::Folder(content),
+        match deployment::run_from_folder(
+            &content,
             &paths,
             &mut WindowsReboot::new(),
             &mut WindowsService,

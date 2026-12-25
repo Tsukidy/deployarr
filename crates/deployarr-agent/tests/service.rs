@@ -738,6 +738,14 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
     assert_eq!(downloads.len(), 1, "{downloads:?}");
     assert_eq!(downloads[0].authorization.as_deref(), Some(bearer.as_str()));
 
+    // The run command refuses the server's deployment, and the service goes
+    // on with it.
+    let run = agent(&["run", &text(&dir)]);
+    assert!(!run.status.success(), "run took the server's deployment");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("came from the server"), "{stderr}");
+    assert!(stderr.contains("deployarr-agent remove"), "{stderr}");
+
     // The service's process dies in the step, with the step's processes, as
     // in a crash. The service control manager starts it again after a
     // minute, and it goes on with the same deployment. It runs the
