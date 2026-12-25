@@ -39,7 +39,7 @@ time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
 # Serves the web UI's files from the folder that `cargo xtask ui` writes,
 # and the content store's blobs.
-tower-http = { version = "0.6", default-features = false, features = ["fs"] }
+tower-http = { version = "0.7", default-features = false, features = ["fs"] }
 # The config file and the agent config file are TOML. `display` writes the
 # agent config file.
 toml = { version = "1", default-features = false, features = ["display", "parse", "serde", "std"] }
