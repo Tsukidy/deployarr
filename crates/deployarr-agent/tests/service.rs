@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deployarr_agent::content::ContentFolder;
 use deployarr_agent::deployment::{self, LOG_FILE, Paths};
+use deployarr_agent::folder;
 use deployarr_agent::service;
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{
@@ -888,4 +889,59 @@ fn install_with_no_match_names_the_mac_addresses_and_installs_nothing() {
         !paths.config_file().exists(),
         "the install command kept the agent config file"
     );
+}
+
+/// The service is there with no state file, as after a hand delete of the
+/// Deployarr folder.
+#[test]
+#[ignore = "creates the DeployarrAgent service and runs the install command at the fixed paths. CI runs it on its Windows job."]
+fn install_with_the_service_installed_sends_nothing_and_changes_nothing() {
+    let _serial = serial();
+    let paths = Paths::system().expect("read the Windows folder");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "{} already holds a deployment",
+        paths.state.display()
+    );
+    let server =
+        agent_api::TestServer::start(|_| (404, "application/json", b"\"no_match\"".to_vec()));
+    let (dir, config) = server_folder("server-service-installed", &server);
+    let _cleanup = ServerCleanup {
+        dir,
+        paths: paths.clone(),
+    };
+    let create = Command::new("sc.exe")
+        .args(["create", service::NAME])
+        .args(["binPath=", "C:\\leftover.exe service --server"])
+        .args(["start=", "demand"])
+        .output()
+        .expect("run sc.exe");
+    assert!(create.status.success(), "sc.exe create failed: {create:?}");
+    folder::ensure(&paths.root).expect("create the Deployarr folder");
+    let leftover = paths.root.join("leftover.txt");
+    std::fs::write(&leftover, "leftover").expect("write a file in the Deployarr folder");
+    let before = sc("qc");
+
+    let install = agent(&["install", "--config", &text(&config)]);
+
+    assert!(!install.status.success(), "the install command succeeded");
+    let requests = server.requests();
+    assert!(requests.is_empty(), "{requests:?}");
+    let stderr = String::from_utf8_lossy(&install.stderr);
+    assert!(
+        stderr.contains("the DeployarrAgent service is already installed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("deployarr-agent remove"), "{stderr}");
+    assert!(installed(), "the install command deleted the service");
+    assert_eq!(sc("qc"), before);
+    assert_eq!(
+        std::fs::read_to_string(&leftover).expect("the Deployarr folder stays"),
+        "leftover"
+    );
+
+    // The remove command that the error names clears the way.
+    let remove = agent(&["remove"]);
+    assert!(remove.status.success(), "remove failed");
+    assert!(!installed(), "remove left the service");
 }

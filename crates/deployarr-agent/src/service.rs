@@ -216,6 +216,16 @@ fn open(access: u32) -> windows::core::Result<Option<ScHandle>> {
     }
 }
 
+/// Whether the `DeployarrAgent` service is installed, running or not.
+///
+/// # Errors
+///
+/// Any error from the service control manager, such as
+/// `ERROR_ACCESS_DENIED`.
+pub fn is_installed() -> windows::core::Result<bool> {
+    Ok(open(SERVICE_QUERY_STATUS)?.is_some())
+}
+
 /// Whether the `DeployarrAgent` service is installed and not stopped.
 ///
 /// # Errors

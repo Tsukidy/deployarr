@@ -7,7 +7,8 @@
 //!   config file into the Deployarr folder, registers the PC with the server
 //!   that the file names by its MAC addresses, keeps the deployment that the
 //!   server sends, and installs and starts the `DeployarrAgent` service, which
-//!   runs it with the content from the server.
+//!   runs it with the content from the server. It registers only when the
+//!   service is not installed yet.
 //! - `deployarr-agent service <content folder>` and `service --server` are
 //!   the service's command lines.
 //! - `deployarr-agent run <content folder>` runs the deployment of a local
@@ -115,7 +116,18 @@ mod windows_main {
     /// Registers with the server that the agent config file `config` names,
     /// by the PC's MAC addresses, keeps the deployment that it sends, and
     /// installs the service to run it.
+    ///
+    /// It first checks that the service is not installed yet. The install of
+    /// a second one would fail after the server issued a credential.
     fn install_from_server(config: &Path) -> Result<(), String> {
+        let installed = service::is_installed()
+            .map_err(|error| format!("cannot query the {} service: {error}", service::NAME))?;
+        if installed {
+            return Err(format!(
+                "the {} service is already installed, so the agent does not register with the server. Run deployarr-agent remove as administrator first.",
+                service::NAME
+            ));
+        }
         let paths = Paths::system().map_err(|error| error.to_string())?;
         let exe = std::env::current_exe()
             .map_err(|error| format!("cannot find the agent's own file: {error}"))?;
