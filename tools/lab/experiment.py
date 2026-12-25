@@ -25,6 +25,9 @@ Usage: python3 -I experiment.py <command> ...
   status-check               Read network.sh status on stdin and print each
                              reason that LAB_NET's lab network is not ready for
                              a run. Exit 1 when there is one.
+  discovers <mac>            Read a "<source MAC>\\t<xid>" line for each DISCOVER
+                             frame on stdin and print how many xids <mac> sent.
+                             experiment.sh only.
 
 LAB_NET picks the lab network, as for every script in tools/lab. check prints
 the run's VM folder and lock for it. derive takes the lab network that the
@@ -1494,6 +1497,14 @@ def status_check(text, info):
     return reasons
 
 
+def discover_count(text, mac):
+    """The number of distinct xids among the DISCOVER frames from a MAC address.
+
+    text is tshark's field output, one "<source MAC>\\t<xid>" line per DISCOVER."""
+    rows = [line.split("\t") for line in text.splitlines() if line]
+    return len({xid for src, xid in rows if src == mac})
+
+
 # ---------- QEMU sockets ----------
 
 def qmp(path, out):
@@ -1590,6 +1601,9 @@ def main(argv):
             reasons = status_check(sys.stdin.read(), lab_info())
             print("\n".join(reasons))
             return 1 if reasons else 0
+        if len(a) == 2 and a[0] == "discovers":
+            print(discover_count(sys.stdin.read(), a[1]))
+            return 0
         if len(a) == 3 and a[0] == "qmp":
             return qmp(a[1], a[2])
         if len(a) >= 3 and a[0] == "mon":
