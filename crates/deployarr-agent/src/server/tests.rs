@@ -23,6 +23,7 @@ use super::{
     CONTENT_FIRST_RETRY_DELAY, ContentError, ContentFailure, READ_TIMEOUT, RESPONSE_TIMEOUT, Retry,
     ServerClient, ServerContent, Timeouts, read_config,
 };
+use crate::registration::{RegisterError, register};
 use crate::testing::TestDir;
 
 /// A CA that signs test server certificates.
@@ -520,6 +521,59 @@ fn a_body_that_stops_after_the_head_fails_within_the_body_budget() {
     assert!(error.to_string().contains("`data.bin`"), "{error}");
     assert!(elapsed < Duration::from_secs(60), "{elapsed:?}");
     server.join().unwrap();
+}
+
+/// The server sends the registration's answer one byte at a time, each well
+/// inside the read timeout, so only the call's budget ends the wait.
+#[test]
+fn a_registration_whose_answer_trickles_in_fails_within_the_call_budget() {
+    let dir = TestDir::create("server-slow-registration");
+    let ca = TestCa::new("deployarr test CA");
+    let config = tls_config(&ca);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        // 40 seconds of body, ten times the budget. A write fails once the
+        // agent gives up and closes the connection.
+        let (socket, _) = listener.accept()?;
+        let connection = rustls::ServerConnection::new(config).map_err(io::Error::other)?;
+        let mut stream = rustls::StreamOwned::new(connection, socket);
+        let mut head = Vec::new();
+        let mut buf = [0; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut buf)?;
+            head.extend_from_slice(&buf);
+        }
+        stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 400\r\n\r\n")?;
+        for _ in 0..400 {
+            stream.write_all(b" ")?;
+            stream.flush()?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    });
+    let client = quick_client(&dir, &ca, addr, TEST_TIMEOUTS);
+    // Any body that is not empty has this budget with `TEST_TIMEOUTS`.
+    let budget = TEST_TIMEOUTS.report_budget(1);
+    assert_eq!(budget, 4 * TEST_SECOND);
+
+    let start = Instant::now();
+    let error = register(&client, &["00:15:5D:01:02:03".to_owned()]).unwrap_err();
+    let elapsed = start.elapsed();
+
+    assert!(
+        matches!(
+            error,
+            RegisterError::Send(ureq::Error::Timeout(ureq::Timeout::PerCall))
+        ),
+        "{error:?} after {elapsed:?}"
+    );
+    // The margin is for a slow test PC. The whole body takes ten budgets.
+    assert!(elapsed < 2 * budget, "{elapsed:?}");
+    assert!(
+        server.join().unwrap().is_err(),
+        "the agent read the whole answer"
+    );
 }
 
 #[test]

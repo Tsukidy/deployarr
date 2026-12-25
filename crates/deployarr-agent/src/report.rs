@@ -6,6 +6,8 @@
 //! appends it to the event queue file in the state folder, and queues it for
 //! the [`Reporter`]'s thread. That thread sends the queue in batches, with
 //! retries, and a heartbeat on a timer. A step never waits for the server.
+//! An event too large for a batch goes with only the start of its text,
+//! marked as truncated.
 //!
 //! The queue file outlives a restart of Windows and a crash, so the next run
 //! sends the events that the server has not accepted, under their numbers.
@@ -43,9 +45,16 @@ pub const SENT_FILE: &str = "events-sent";
 /// The most events in one batch.
 pub const BATCH_EVENTS: usize = 256;
 
-/// The most bytes of events in one batch, as JSON. A batch holds at least
-/// one event.
+/// The most bytes of one batch, as JSON. The server refuses a batch over
+/// 2 MiB.
 pub const BATCH_BYTES: usize = 1024 * 1024;
+
+/// The JSON of a batch around its events.
+const BATCH_FRAME: usize = br#"{"events":[]}"#.len();
+
+/// The most bytes of one event, as JSON: what fits in a batch of its own. A
+/// longer event is shortened before it is queued.
+const EVENT_BYTES: usize = BATCH_BYTES - BATCH_FRAME;
 
 /// The most bytes of the CMTrace log that the agent uploads, the server's
 /// limit. A longer log is sent as its last this many bytes.
@@ -103,6 +112,7 @@ pub fn wire(event: &Event) -> api::Event {
             node: *node,
             kind: *kind,
             templates: templates.clone(),
+            truncated: false,
         },
         Event::StepEnd { node, end } => api::Event::StepEnd {
             node: *node,
@@ -110,6 +120,7 @@ pub fn wire(event: &Event) -> api::Event {
                 StepEnd::Succeeded => api::StepEnd::Succeeded,
                 StepEnd::Failed { reason } => api::StepEnd::Failed {
                     reason: reason.clone(),
+                    truncated: false,
                 },
                 StepEnd::Reboot { rerun } => api::StepEnd::Reboot { rerun: *rerun },
             },
@@ -126,6 +137,7 @@ pub fn wire(event: &Event) -> api::Event {
                 Severity::Error => api::Severity::Error,
             },
             text: text.clone(),
+            truncated: false,
         },
     }
 }
@@ -271,12 +283,15 @@ impl Calls {
 }
 
 /// The first events of `queue` that fit in one batch: at most
-/// [`BATCH_EVENTS`], and at most [`BATCH_BYTES`] of JSON, but at least one.
+/// [`BATCH_EVENTS`], and at most [`BATCH_BYTES`] of JSON. It holds at least
+/// one event, because [`admit`] lets no event into the queue that does not
+/// fit in a batch of its own.
 fn take_batch(queue: &VecDeque<NumberedEvent>) -> Vec<NumberedEvent> {
     let mut batch = Vec::new();
-    let mut bytes = 0;
+    let mut bytes = BATCH_FRAME;
     for event in queue.iter().take(BATCH_EVENTS) {
-        let size = serde_json::to_vec(event).map_or(0, |json| json.len());
+        // Each event but the first has a comma before it.
+        let size = json_size(event) + usize::from(!batch.is_empty());
         if !batch.is_empty() && bytes + size > BATCH_BYTES {
             break;
         }
@@ -286,16 +301,125 @@ fn take_batch(queue: &VecDeque<NumberedEvent>) -> Vec<NumberedEvent> {
     batch
 }
 
+/// The bytes of `event` as JSON.
+fn json_size(event: &NumberedEvent) -> usize {
+    serde_json::to_vec(event).map_or(0, |json| json.len())
+}
+
+/// `event` as the agent queues and sends it, at most `limit` bytes of JSON.
+///
+/// An event that fits is returned as it is. A longer one keeps as much of
+/// the start of its text as fits, marked as truncated. One that does not fit
+/// even with no text gives `None`, so it never blocks the events behind it.
+/// Both of the last two add a warning for the CMTrace log to `warnings`,
+/// with the event's kind and size and none of its text.
+fn admit(event: NumberedEvent, limit: usize, warnings: &mut Vec<String>) -> Option<NumberedEvent> {
+    let size = json_size(&event);
+    if size <= limit {
+        return Some(event);
+    }
+    let shortened = |kept| NumberedEvent {
+        number: event.number,
+        event: shorten(&event.event, kept),
+    };
+    let fits = |kept| json_size(&shortened(kept)) <= limit;
+    let (kind, node) = match &event.event {
+        api::Event::StepStart { node, .. } => ("step start", node),
+        api::Event::StepEnd { node, .. } => ("step end", node),
+        api::Event::Log { node, .. } => ("log line", node),
+    };
+    let what = format!(
+        "event {}, a {kind} of node {}, is {size} bytes of JSON, and the agent sends at most {limit}",
+        event.number, node.0
+    );
+    if !fits(0) {
+        warnings.push(format!(
+            "{what}, so the server does not get it. This log holds it."
+        ));
+        return None;
+    }
+    // The most bytes of text that fit. JSON writes each byte of text as at
+    // least one byte, so more than `limit` never fits.
+    let (mut fitting, mut too_many) = (0, limit + 1);
+    while too_many - fitting > 1 {
+        let middle = fitting + (too_many - fitting) / 2;
+        if fits(middle) {
+            fitting = middle;
+        } else {
+            too_many = middle;
+        }
+    }
+    warnings.push(format!(
+        "{what}, so the server gets only the start of its text, marked as truncated. This log holds the whole text."
+    ));
+    Some(shortened(fitting))
+}
+
+/// `event` with at most the first `kept` bytes of its text, cut between two
+/// characters and marked as truncated. A step start's templates count as one
+/// text, in order, so the ones past the cut are left out. An event with no
+/// text stays as it is.
+fn shorten(event: &api::Event, kept: usize) -> api::Event {
+    let start = |text: &str, kept: usize| text[..text.floor_char_boundary(kept)].to_owned();
+    match event {
+        api::Event::StepStart {
+            node,
+            kind,
+            templates,
+            ..
+        } => {
+            let mut left = kept;
+            let mut short = Vec::new();
+            for template in templates {
+                if left == 0 {
+                    break;
+                }
+                short.push(start(template, left));
+                left = left.saturating_sub(template.len());
+            }
+            api::Event::StepStart {
+                node: *node,
+                kind: *kind,
+                templates: short,
+                truncated: true,
+            }
+        }
+        api::Event::StepEnd {
+            node,
+            end: api::StepEnd::Failed { reason, .. },
+        } => api::Event::StepEnd {
+            node: *node,
+            end: api::StepEnd::Failed {
+                reason: start(reason, kept),
+                truncated: true,
+            },
+        },
+        api::Event::StepEnd { .. } => event.clone(),
+        api::Event::Log {
+            node,
+            severity,
+            text,
+            ..
+        } => api::Event::Log {
+            node: *node,
+            severity: *severity,
+            text: start(text, kept),
+            truncated: true,
+        },
+    }
+}
+
 /// The [`EventSink`] of a deployment that the server sent.
 ///
 /// It gives each event the next number, appends it to the event queue file,
 /// and queues it for the [`Reporter`]'s thread. Neither waits for the
-/// server.
+/// server. An event too large for a batch is shortened first.
 pub struct ServerEvents {
     file: File,
     next: u64,
     shared: Arc<Shared>,
     error: Option<io::Error>,
+    warnings: Vec<String>,
 }
 
 impl ServerEvents {
@@ -304,6 +428,12 @@ impl ServerEvents {
     /// the end of the run can lose it.
     pub fn take_error(&mut self) -> Option<io::Error> {
         self.error.take()
+    }
+
+    /// The warnings since the last call about events that were too large to
+    /// send whole, for the CMTrace log. They hold none of an event's text.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
     }
 
     fn append(&self, event: &NumberedEvent) -> io::Result<()> {
@@ -318,6 +448,9 @@ impl EventSink for ServerEvents {
         let numbered = NumberedEvent {
             number: self.next,
             event: wire(event),
+        };
+        let Some(numbered) = admit(numbered, EVENT_BYTES, &mut self.warnings) else {
+            return;
         };
         self.next += 1;
         if let Err(error) = self.append(&numbered) {
@@ -354,8 +487,10 @@ impl Reporter {
     ///
     /// It reads the event queue file and the sent file there, queues every
     /// event that the server has not accepted, and gives the next event the
-    /// number after the highest one that either file holds. Then it starts
-    /// the thread, which sends a heartbeat at once.
+    /// number after the highest one that either file holds. It shortens an
+    /// event too large for a batch, which an earlier version of the agent may
+    /// have queued. Then it starts the thread, which sends a heartbeat at
+    /// once.
     ///
     /// # Errors
     ///
@@ -374,9 +509,11 @@ impl Reporter {
         let queued = read_queue(&queue_path)?;
         let highest = queued.iter().map(|event| event.number).max().unwrap_or(0);
         let next = highest.max(sent) + 1;
+        let mut warnings = Vec::new();
         let unsent: VecDeque<NumberedEvent> = queued
             .into_iter()
             .filter(|event| event.number > sent)
+            .filter_map(|event| admit(event, EVENT_BYTES, &mut warnings))
             .collect();
         let file = OpenOptions::new()
             .create(true)
@@ -423,6 +560,7 @@ impl Reporter {
             next,
             shared,
             error: None,
+            warnings,
         };
         Ok((reporter, events))
     }

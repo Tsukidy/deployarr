@@ -2,12 +2,15 @@
 //! runs them. CI runs them on its Windows job. The service test in
 //! `tests/service.rs` runs a deployment at the fixed paths.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use deployarr_core::action::ReadinessDefaults;
-use deployarr_core::agent_api::{Credential, DeploymentResult, EventBatch, NumberedEvent};
+use deployarr_core::agent_api::{
+    Credential, DeploymentResult, EventBatch, ManifestEntry, NumberedEvent, Sha256,
+};
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Instr;
@@ -15,11 +18,10 @@ use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_engine::{DeploymentId, FileStorage, RunState, StepOutcome, StepResult, load, save};
 use serde_json::{Value as Json, json};
-use uuid::Uuid;
 
 use super::{
-    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run,
-    run_with_settings,
+    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
+    remove, run, run_with_settings,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -955,13 +957,90 @@ fn server_deployment(
         &ReadinessDefaults::default(),
     )
     .expect("the sequence plans");
-    let deployment = DeploymentId(Uuid::from_u128(0x6a4c_2f7e_0b1d_4e3a_9c58_d0e1_f2a3_b649));
+    // The tests run at the same time, and the deployment's mutex is global, so
+    // each deployment needs its own ID.
+    let deployment = new_deployment_id().expect("make a deployment ID");
     save(
         &mut FileStorage::new(&paths.state),
         &RunState::new(deployment, program, vars),
     )
     .expect("save the first state");
     (paths, deployment)
+}
+
+/// Every file and folder under `dir`, by its path, with each file's bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("read the folder") {
+            let path = entry.expect("read the entry").path();
+            if path.is_dir() {
+                folders.push(path.clone());
+                found.insert(path, None);
+            } else {
+                let bytes = std::fs::read(&path).expect("read the file");
+                found.insert(path, Some(bytes));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_run_from_a_folder_refuses_a_deployment_that_the_server_sent_and_changes_nothing() {
+    let dir = TestDir::create("deployment-run-server");
+    let server = TestServer::start();
+    let steps = vec![command(
+        2,
+        &format!(r#"cmd.exe /d /c "echo ran> "{}"""#, path(&dir, "ran.txt")),
+    )];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let credential = Credential::from_random_bytes([0x5a; 32]);
+    let sha256 = Sha256::from_bytes([0xc3; 32]);
+    ServerFile {
+        credential: credential.clone(),
+        manifest: vec![ManifestEntry {
+            content: "tools/setup.cmd".parse().expect("a ContentRef"),
+            sha256,
+            size: 987_654_321,
+        }],
+    }
+    .write(&paths.server_file())
+    .expect("write the server file");
+    // The service may run the deployment at the same time, so the refusal
+    // must come before the agent looks at the mutex.
+    let lock = DeploymentLock::take(deployment).expect("take the mutex");
+    let before = snapshot(dir.path());
+    let mut reboot = FakeReboot::new(&paths);
+    let mut service = FakeService::default();
+
+    let error = super::run_from_folder(dir.path(), &paths, &mut reboot, &mut service)
+        .expect_err("the run is refused");
+
+    drop(lock);
+    let text = error.to_string();
+    assert!(text.contains("came from the server"), "{text}");
+    assert!(text.contains("DeployarrAgent service"), "{text}");
+    assert!(text.contains("deployarr-agent remove"), "{text}");
+    let shown = format!("{text} {error:?}");
+    for secret in [
+        credential.expose().to_string(),
+        sha256.to_string(),
+        "tools/setup.cmd".to_owned(),
+        "987654321".to_owned(),
+        "https://".to_owned(),
+        "BEGIN CERTIFICATE".to_owned(),
+    ] {
+        assert!(!shown.contains(&secret), "{secret} is in: {shown}");
+    }
+    assert!(!dir.file("ran.txt").exists(), "a step ran");
+    assert_eq!(reboot.calls, []);
+    assert_eq!(service.calls, []);
+    assert_eq!(server.requests().len(), 0);
+    // The snapshot covers the log folder too, which the refusal does not
+    // create.
+    assert!(before == snapshot(dir.path()), "the refusal changed a file");
 }
 
 fn route(deployment: DeploymentId, name: &str) -> String {
@@ -1231,4 +1310,50 @@ fn a_failed_run_sends_its_result_and_log_before_it_sets_the_service_and_no_secre
     assert!(seen.contains(&route(deployment, "log")), "{seen:?}");
     // A failed run keeps the state folder with the queue of events.
     assert!(paths.state.join(crate::report::EVENTS_FILE).exists());
+}
+
+#[test]
+fn an_event_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_with_a_warning() {
+    let dir = TestDir::create("deployment-reports-large");
+    let server = TestServer::start();
+    let value = format!("start {} end", "x".repeat(3_000_000));
+    let steps = vec![set_variable(2, "Large", &value)];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    run_with_settings(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut service,
+        QUICK,
+    )
+    .expect("the deployment finishes");
+
+    let events = received(&server.requests(), deployment);
+    let numbers: Vec<u64> = events.iter().map(|(event, _)| event.number).collect();
+    assert_eq!(numbers, [1, 2]);
+    let deployarr_core::agent_api::Event::StepStart {
+        templates,
+        truncated,
+        ..
+    } = &events[0].0.event
+    else {
+        panic!("the first event is not a step start");
+    };
+    assert!(*truncated);
+    assert_eq!(templates.len(), 1);
+    assert!(templates[0].starts_with("start ") && value.starts_with(&templates[0]));
+
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    assert!(log.contains(&value));
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("event 1, a step start of node"))
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
+    assert!(!warnings[0].contains("xxx"));
 }

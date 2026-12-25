@@ -13,7 +13,7 @@
 use core::future::Future;
 
 use deployarr_core::save::{CheckInputs, SaveAnswer, SequenceSummary};
-use deployarr_core::sequence::TaskSequenceId;
+use deployarr_core::sequence::{AuthoredSequence, TaskSequenceId};
 
 use crate::editor::{self, ApiError, CHECK_INPUTS_URL, SEQUENCES_URL};
 
@@ -34,6 +34,12 @@ pub async fn check_inputs() -> Result<CheckInputs, ApiError> {
 pub async fn version(id: &TaskSequenceId, version: u32) -> Result<String, ApiError> {
     let (status, body) = imp::get(&editor::version_url(id, version)).await?;
     editor::read_version(status, &body)
+}
+
+/// One version, read into the core types.
+pub async fn sequence(id: &TaskSequenceId, version: u32) -> Result<AuthoredSequence, ApiError> {
+    let (status, body) = imp::get(&editor::version_url(id, version)).await?;
+    editor::read_sequence(status, &body)
 }
 
 /// Saves `json` as the next version of its sequence.
@@ -263,6 +269,7 @@ pub(crate) mod fake {
 
     std::thread_local! {
         static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
+        static FETCHED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static POSTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static STREAMS: RefCell<Vec<(String, Vec<Feed>)>> = const { RefCell::new(Vec::new()) };
     }
@@ -305,7 +312,15 @@ pub(crate) mod fake {
         POSTED.with_borrow(Clone::clone)
     }
 
+    /// The URL of each `GET`, in the order the UI sent them.
+    pub fn fetched() -> Vec<String> {
+        FETCHED.with_borrow(Clone::clone)
+    }
+
     pub(super) fn take(method: &str, url: &str, body: Option<String>) -> Option<(u16, String)> {
+        if method == "GET" {
+            FETCHED.with_borrow_mut(|fetched| fetched.push(url.to_owned()));
+        }
         if let Some(body) = body {
             POSTED.with_borrow_mut(|posted| posted.push(body));
         }
