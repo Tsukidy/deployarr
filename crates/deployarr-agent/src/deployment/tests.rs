@@ -21,7 +21,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
-    remove, run, run_from_folder, run_with_settings,
+    remove, run, run_with_settings,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -1015,7 +1015,7 @@ fn a_run_from_a_folder_refuses_a_deployment_that_the_server_sent_and_changes_not
     let mut reboot = FakeReboot::new(&paths);
     let mut service = FakeService::default();
 
-    let error = run_from_folder(dir.path(), &paths, &mut reboot, &mut service)
+    let error = super::run_from_folder(dir.path(), &paths, &mut reboot, &mut service)
         .expect_err("the run is refused");
 
     drop(lock);
