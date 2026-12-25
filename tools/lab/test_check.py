@@ -113,6 +113,10 @@ class CheckScriptTest(unittest.TestCase):
         self.assertLess(rule, self.first(lambda line: line == "lab_lock"))
         self.assertLess(rule, self.first(lambda line: line.startswith("mkdir ")))
 
+    def test_the_check_unsets_lab_balloon_before_it_starts_a_vm(self):
+        start = self.first(lambda line: '"$here/vm.sh"' in line)
+        self.assertIn("unset LAB_BALLOON", self.lines[:start])
+
     def test_the_missing_folders_are_recorded_before_mkdir(self):
         record = self.first(lambda line: line.startswith("mapfile -t out_new < <(lab_missing_dirs"))
         self.assertLess(record, self.first(lambda line: line == "trap cleanup EXIT"))

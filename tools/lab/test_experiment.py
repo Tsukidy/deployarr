@@ -1242,6 +1242,57 @@ class ShellIdleTest(unittest.TestCase):
         self.assertNotRegex(r.stdout + r.stderr, r"unbound variable|syntax error|command not found|: line [0-9]+: ")
 
 
+class DiscoversTest(unittest.TestCase):
+    """capture_discovers= counts the VM's DISCOVERs per xid. A fake tshark prints the fields."""
+
+    MAC = "52:54:00:43:00:21"
+    OTHER = "52:54:00:43:00:22"
+
+    def check(self, frames, tshark_rc=0):
+        """Run experiment.sh's check_discovers. Return (exit, times.txt, faults)."""
+        code = (HERE / "experiment.sh").read_text()
+        body = re.search(r"^check_discovers\(\) \{\n.*?^\}\n", code, re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "fields.txt").write_text("".join(f"{mac}\t{xid}\n" for mac, xid in frames))
+            (d / "capture.pcapng").write_bytes(b"")
+            script = f"""set -uo pipefail
+                py() {{ python3 -I "{HERE}/experiment.py" "$@"; }}
+                fault() {{ echo "$*" >>"$out/fault.txt"; }}
+                tshark() {{ echo "$*" >"$out/args.txt"; cat "$out/fields.txt"; return {tshark_rc}; }}
+                out=$1 capture=$1/capture.pcapng times=$1/times.txt mac=$2 rc=0
+                {body}
+                check_discovers
+                exit "$rc" """
+            r = subprocess.run(["bash", "-c", script, "x", tmp, self.MAC], capture_output=True, text=True)
+            self.assertEqual(r.stderr, "")
+            self.assertIn("-T fields -e eth.src -e dhcp.id", (d / "args.txt").read_text())
+            fault = d / "fault.txt"
+            return r.returncode, (d / "times.txt").read_text(), fault.read_text() if fault.exists() else ""
+
+    def test_a_resend_with_the_same_xid_counts_once(self):
+        self.assertEqual(self.check([(self.MAC, "0x5fe50630")] * 2), (0, "capture_discovers=1 tshark_rc=0\n", ""))
+
+    def test_two_xids_count_apart(self):
+        self.assertEqual(self.check([(self.MAC, "0x5fe50630"), (self.MAC, "0x5fe50631")]),
+                         (0, "capture_discovers=2 tshark_rc=0\n", ""))
+
+    def test_another_mac_address_does_not_count(self):
+        self.assertEqual(self.check([(self.OTHER, "0x00000001"), (self.MAC, "0x5fe50630")]),
+                         (0, "capture_discovers=1 tshark_rc=0\n", ""))
+
+    def test_no_discover_from_the_vm_faults_the_run(self):
+        for frames_ in ([], [(self.OTHER, "0x00000001")]):
+            rc, times, fault = self.check(frames_)
+            self.assertEqual((rc, times), (3, "capture_discovers=0 tshark_rc=0\n"))
+            self.assertIn(f"the capture holds no DISCOVER from {self.MAC}", fault)
+
+    def test_a_failing_tshark_faults_the_run(self):
+        rc, times, fault = self.check([(self.MAC, "0x5fe50630")], tshark_rc=2)
+        self.assertEqual((rc, times), (3, "capture_discovers=1 tshark_rc=2\n"))
+        self.assertIn("tshark exited 2", fault)
+
+
 class DeriveNetTest(unittest.TestCase):
     """derive takes the lab network, the MAC, and the VM folder from the run's own record."""
 

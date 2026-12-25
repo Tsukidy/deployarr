@@ -245,6 +245,19 @@ fault() {
     stamp "lab-fault"
     echo "LAB FAULT in $run: $*" | tee -a "$out/fault.txt" >&2
 }
+# Counts the DISCOVERs of the run's VM per transaction ID (xid). A resend keeps
+# its xid, so it counts once.
+check_discovers() {
+    local fields tshark_rc discovers
+    fields=$(tshark -r - -Y "dhcp.option.dhcp == 1" -T fields -e eth.src -e dhcp.id <"$capture" 2>"$out/tshark-run.log")
+    tshark_rc=$?
+    discovers=$(py discovers "$mac" <<<"$fields")
+    echo "capture_discovers=$discovers tshark_rc=$tshark_rc" >>"$times"
+    if ((tshark_rc != 0 || discovers == 0)); then
+        fault "tshark exited $tshark_rc, or the capture holds no DISCOVER from $mac."
+        rc=3
+    fi
+}
 alive() { [[ -n $1 && -e /proc/$1 ]]; }
 running() { alive "$1" && [[ $(awk '/^State:/ {print $2}' "/proc/$1/status" 2>/dev/null) != Z ]]; }
 descends() {
@@ -686,14 +699,7 @@ elif ! grep -qE '^procs_rc=[01]$' "$out/leftovers.txt"; then
 fi
 grep -q -E 'still-running|not-ours' "$times" && { fault "a process was not stopped cleanly. See $times."; rc=3; }
 grep -q 'serial-copy-failed' "$times" && { fault "serial.log was not copied to $out. It is still in $vmdir."; rc=3; }
-disc_out=$(tshark -r - -Y "dhcp.option.dhcp == 1 && eth.src == $mac" <"$capture" 2>"$out/tshark-run.log")
-tshark_rc=$?
-discovers=$(printf '%s' "$disc_out" | grep -c .)
-echo "capture_discovers=$discovers tshark_rc=$tshark_rc" >>"$times"
-if ((tshark_rc != 0 || discovers == 0)); then
-    fault "tshark exited $tshark_rc, or the capture holds no DISCOVER from $mac."
-    rc=3
-fi
+check_discovers
 store_re="transfer-finished .* file=\\\\boot\\\\$fw\\.bcd path=$root/boot/$fw\\.bcd size=$store_bytes .*outcome=complete"
 if grep -q "$store_re" "$log"; then echo "store_served=yes" >>"$times"; else echo "store_served=no" >>"$times"; fi
 echo "run_exit=$rc" >>"$times"

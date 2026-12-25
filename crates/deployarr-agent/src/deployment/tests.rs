@@ -15,11 +15,10 @@ use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_engine::{DeploymentId, FileStorage, RunState, StepOutcome, StepResult, load, save};
 use serde_json::{Value as Json, json};
-use uuid::Uuid;
 
 use super::{
-    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, remove, run,
-    run_with_settings,
+    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
+    remove, run, run_with_settings,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -955,7 +954,9 @@ fn server_deployment(
         &ReadinessDefaults::default(),
     )
     .expect("the sequence plans");
-    let deployment = DeploymentId(Uuid::from_u128(0x6a4c_2f7e_0b1d_4e3a_9c58_d0e1_f2a3_b649));
+    // The tests run at the same time, and the deployment's mutex is global, so
+    // each deployment needs its own ID.
+    let deployment = new_deployment_id().expect("make a deployment ID");
     save(
         &mut FileStorage::new(&paths.state),
         &RunState::new(deployment, program, vars),
@@ -1231,4 +1232,50 @@ fn a_failed_run_sends_its_result_and_log_before_it_sets_the_service_and_no_secre
     assert!(seen.contains(&route(deployment, "log")), "{seen:?}");
     // A failed run keeps the state folder with the queue of events.
     assert!(paths.state.join(crate::report::EVENTS_FILE).exists());
+}
+
+#[test]
+fn an_event_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_with_a_warning() {
+    let dir = TestDir::create("deployment-reports-large");
+    let server = TestServer::start();
+    let value = format!("start {} end", "x".repeat(3_000_000));
+    let steps = vec![set_variable(2, "Large", &value)];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    run_with_settings(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut service,
+        QUICK,
+    )
+    .expect("the deployment finishes");
+
+    let events = received(&server.requests(), deployment);
+    let numbers: Vec<u64> = events.iter().map(|(event, _)| event.number).collect();
+    assert_eq!(numbers, [1, 2]);
+    let deployarr_core::agent_api::Event::StepStart {
+        templates,
+        truncated,
+        ..
+    } = &events[0].0.event
+    else {
+        panic!("the first event is not a step start");
+    };
+    assert!(*truncated);
+    assert_eq!(templates.len(), 1);
+    assert!(templates[0].starts_with("start ") && value.starts_with(&templates[0]));
+
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    assert!(log.contains(&value));
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("event 1, a step start of node"))
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
+    assert!(!warnings[0].contains("xxx"));
 }

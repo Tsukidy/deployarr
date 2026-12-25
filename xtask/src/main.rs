@@ -1,3 +1,4 @@
+mod agent_clippy;
 mod agent_imports;
 mod agent_manifest;
 #[cfg(test)]
@@ -9,6 +10,8 @@ use std::path::PathBuf;
 const USAGE: &str = "Usage: cargo xtask <command>
 
 Commands:
+  agent-clippy         Run clippy on deployarr-agent for x86_64-pc-windows-msvc, on any host.
+                       It does not link or run tests, so a pass is not a Windows build
   agent-imports <exe>  Fail if the executable imports a DLL that base WinPE, Windows 10
                        build 10240, or Windows Server 2016 build 14393 lacks
   agent-manifest <exe> Fail if the executable embeds no manifest that declares Windows 10
@@ -21,6 +24,20 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None | Some("help" | "-h" | "--help") => println!("{USAGE}"),
+        Some("agent-clippy") => {
+            if args.next().is_some() {
+                eprintln!("agent-clippy takes no argument\n\n{USAGE}");
+                std::process::exit(2);
+            }
+            match agent_clippy::run() {
+                // A signal leaves no code.
+                Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+                Err(message) => {
+                    eprintln!("{message}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("agent-imports") => {
             let (Some(exe), None) = (args.next(), args.next()) else {
                 eprintln!("agent-imports takes one argument, the executable\n\n{USAGE}");
