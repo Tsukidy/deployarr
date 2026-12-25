@@ -24,6 +24,7 @@ jobs:
             agent: false
             windows_service: false
             systemd: true
+            server: true
           - name: Windows
             os: windows-latest
             wasm: false
@@ -32,6 +33,7 @@ jobs:
             agent: true
             windows_service: true
             systemd: false
+            server: false
     steps:
       - uses: actions/checkout@v7
       - name: Install the toolchain from rust-toolchain.toml
@@ -43,7 +45,8 @@ jobs:
       - name: Test
         run: cargo test --workspace
       # The test installs the DeployarrAgent service and runs a deployment at
-      # the agent's fixed paths, so `cargo test` skips it everywhere else.
+      # the agent's fixed paths, so `cargo test` skips it everywhere else. One
+      # test runs the deployarr-server.exe that the Test step built.
       - name: Run a task sequence with the agent service
         if: matrix.agent
         run: cargo test -p deployarr-agent --test service -- --ignored
@@ -113,6 +116,25 @@ jobs:
           sudo rm -r /etc/deployarr /usr/local/share/deployarr /var/lib/private/deployarr /var/lib/deployarr
           sudo systemctl daemon-reload
           test "$(systemctl show -P LoadState "$unit")" = not-found
+      # The lab host runs Linux, so the lab run of the M2 check takes the
+      # server and the web UI from these two artifacts.
+      - name: Build deployarr-server in release mode
+        if: matrix.server
+        run: cargo build --release -p deployarr-server
+      - name: Upload deployarr-server
+        if: matrix.server
+        uses: actions/upload-artifact@v7
+        with:
+          name: deployarr-server
+          path: target/release/deployarr-server
+          if-no-files-found: error
+      - name: Upload the web UI
+        if: matrix.server
+        uses: actions/upload-artifact@v7
+        with:
+          name: deployarr-ui
+          path: target/ui
+          if-no-files-found: error
       - name: Build deployarr-core for wasm32
         if: matrix.wasm
         run: cargo build -p deployarr-core --target wasm32-unknown-unknown

@@ -1,0 +1,70 @@
+//! Runs `deployarr-server serve` for the tests that need the whole server.
+
+use std::io::{BufRead, BufReader};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+/// How long a test waits for the server at each stage.
+pub const WAIT: Duration = Duration::from_secs(60);
+
+/// Kills the server if the test ends before the server does.
+pub struct Server(pub Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts the server with the config file `config`, which names one
+/// listener, and waits until it listens. Returns the server, the address
+/// that its listener took, the log up to there, and a receiver of each later
+/// line of the log. The receiver disconnects when the server exits.
+pub fn start(config: &Path) -> (Server, SocketAddr, Vec<String>, mpsc::Receiver<String>) {
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_deployarr-server"))
+            .arg("--config")
+            .arg(config)
+            .arg("serve")
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the server"),
+    );
+
+    // The log names the port that the listener took.
+    let stderr = server.0.stderr.take().expect("the server's stderr");
+    let (lines, log) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            // A failed test shows the server's log.
+            println!("server: {line}");
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    loop {
+        let line = log
+            .recv_timeout(WAIT)
+            .unwrap_or_else(|_| panic!("no listener in the log: {seen:#?}"));
+        let addr = line
+            .contains("listening for HTTPS")
+            .then(|| line.split_once("address=").map(|(_, addr)| addr.trim()))
+            .flatten()
+            .map(|addr| addr.parse().expect("a socket address"));
+        seen.push(line);
+        if let Some(addr) = addr {
+            return (server, addr, seen, log);
+        }
+    }
+}
