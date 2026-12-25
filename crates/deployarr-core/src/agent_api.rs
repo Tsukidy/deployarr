@@ -277,6 +277,11 @@ pub struct NumberedEvent {
 /// `{"step_start": {"node", "kind", "templates"}}`, `{"step_end": {"node",
 /// "end"}}`, or `{"log": {"node", "severity", "text"}}`. The engine redacts
 /// every text before the agent sends it, so no event holds a secret value.
+///
+/// The agent shortens the text of an event that is too large to send, and
+/// marks it with `"truncated": true`. The field is written only then, so an
+/// event without it, such as each one stored before the field existed, reads
+/// as whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
@@ -287,6 +292,9 @@ pub enum Event {
         kind: ActionKind,
         /// The step's templates before substitution.
         templates: Vec<String>,
+        /// Whether the agent left out the end of `templates`.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        truncated: bool,
     },
     /// A step ends.
     StepEnd { node: NodeId, end: StepEnd },
@@ -295,11 +303,15 @@ pub enum Event {
         node: NodeId,
         severity: Severity,
         text: String,
+        /// Whether the agent left out the end of `text`.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        truncated: bool,
     },
 }
 
 /// How a step ended. It is written as `"succeeded"`, `{"failed":
-/// {"reason"}}`, or `{"reboot": {"rerun"}}`.
+/// {"reason"}}`, or `{"reboot": {"rerun"}}`. A failure's reason that the agent
+/// shortened carries `"truncated": true`, as [`Event`] says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum StepEnd {
@@ -307,6 +319,9 @@ pub enum StepEnd {
     /// The step failed. `reason` is the failure's message.
     Failed {
         reason: String,
+        /// Whether the agent left out the end of `reason`.
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        truncated: bool,
     },
     /// The step asked for a reboot. With `rerun` false the step succeeded.
     /// With `rerun` true it runs again after the reboot.

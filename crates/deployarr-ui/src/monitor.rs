@@ -137,6 +137,8 @@ pub struct LogLine {
     /// The step or group that the line is about.
     pub node: NodeId,
     pub severity: Severity,
+    /// The line's text, with ` (truncated)` after a text that the agent
+    /// shortened.
     pub text: String,
 }
 
@@ -223,12 +225,20 @@ fn add(steps: &mut Vec<Step>, log: &mut Vec<LogLine>, event: &Event) {
             node,
             severity,
             text,
+            truncated,
         } => log.push(LogLine {
             node: *node,
             severity: *severity,
-            text: text.clone(),
+            text: event_text(text, *truncated),
         }),
     }
+}
+
+/// An event's text as the page shows it. A text that the agent shortened
+/// ends with ` (truncated)`.
+fn event_text(text: &str, truncated: bool) -> String {
+    let mark = if truncated { " (truncated)" } else { "" };
+    format!("{text}{mark}")
 }
 
 /// The action as the task sequence JSON tags it, such as `run_powershell`.
@@ -310,7 +320,9 @@ pub fn run_text(run: &Run, again: bool, last: bool) -> String {
     };
     let end = match &run.end {
         Some(StepEnd::Succeeded) => "succeeded".to_owned(),
-        Some(StepEnd::Failed { reason }) => format!("failed: {reason}"),
+        Some(StepEnd::Failed { reason, truncated }) => {
+            format!("failed: {}", event_text(reason, *truncated))
+        }
         Some(StepEnd::Reboot { rerun: false }) => "succeeded, and asked for a reboot".to_owned(),
         Some(StepEnd::Reboot { rerun: true }) => {
             "asked for a reboot, and runs again after it".to_owned()
@@ -419,6 +431,31 @@ mod tests {
         assert_eq!(
             run_texts(&timeline.steps()[1]),
             ["Ended with no start: succeeded."]
+        );
+    }
+
+    #[test]
+    fn a_text_that_the_agent_shortened_shows_as_truncated() {
+        let mut timeline = Timeline::default();
+        timeline.apply(stored(
+            1,
+            1,
+            json!({ "log": {
+                "node": STEP_A, "severity": "info", "text": "the start", "truncated": true,
+            } }),
+        ));
+        timeline.apply(stored(
+            2,
+            2,
+            json!({ "step_end": {
+                "node": STEP_A, "end": { "failed": { "reason": "it", "truncated": true } },
+            } }),
+        ));
+
+        assert_eq!(timeline.log()[0].text, "the start (truncated)");
+        assert_eq!(
+            run_texts(&timeline.steps()[0]),
+            ["Ended with no start: failed: it (truncated)."]
         );
     }
 
