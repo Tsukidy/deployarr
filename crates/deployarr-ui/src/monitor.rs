@@ -1,17 +1,17 @@
 //! The logic of the Deployments screen and a deployment's page, apart from
 //! the page: the list that the list stream keeps current, the step timeline
-//! and log that a deployment's event stream builds, and the text that the
-//! screens show.
+//! and log that a deployment's event stream builds, the step names of each
+//! pinned task sequence version, and the text that the screens show.
 //!
 //! The functions here are pure, so the tests run them on the host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use deployarr_core::action::ActionKind;
 use deployarr_core::agent_api::{Event, Severity, StepEnd};
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::monitor::{DeploymentState, DeploymentSummary, StoredEvent};
-use deployarr_core::sequence::NodeId;
+use deployarr_core::sequence::{AuthoredSequence, Group, Node, NodeId, NodeMeta, TaskSequenceId};
 
 use crate::editor::ApiError;
 
@@ -234,6 +234,74 @@ fn add(steps: &mut Vec<Step>, log: &mut Vec<LogLine>, event: &Event) {
     }
 }
 
+/// The name of each node of one task sequence version, as an admin wrote it.
+/// A node whose name is empty or only white space has none here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepNames(BTreeMap<NodeId, String>);
+
+impl StepNames {
+    /// The names in `sequence`, those of its groups included, because a log
+    /// line can be about a group.
+    pub fn of(sequence: &AuthoredSequence) -> Self {
+        let mut names = Self::default();
+        names.add_group(&sequence.root);
+        names
+    }
+
+    fn add_group<A>(&mut self, group: &Group<A>) {
+        self.add(&group.meta);
+        for child in &group.children {
+            match child {
+                Node::Group(group) => self.add_group(group),
+                Node::Step(step) => self.add(&step.meta),
+            }
+        }
+    }
+
+    fn add(&mut self, meta: &NodeMeta) {
+        if !meta.name.trim().is_empty() {
+            self.0.insert(meta.id, meta.name.clone());
+        }
+    }
+
+    /// The name of `node`. `None` when the version does not hold the node,
+    /// such as one from an add-on's join slot, or the node has no name.
+    pub fn get(&self, node: &NodeId) -> Option<&str> {
+        self.0.get(node).map(String::as_str)
+    }
+}
+
+/// The step names of each task sequence version that a screen has asked the
+/// server for. A version that has not loaded, or that failed to load, holds
+/// no names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PinnedNames(HashMap<(TaskSequenceId, u32), StepNames>);
+
+impl PinnedNames {
+    /// Marks `version` of the sequence `id` as asked for. `true` only the
+    /// first time, so a screen fetches each version once.
+    pub fn ask(&mut self, id: &TaskSequenceId, version: u32) -> bool {
+        let key = (id.clone(), version);
+        if self.0.contains_key(&key) {
+            return false;
+        }
+        self.0.insert(key, StepNames::default());
+        true
+    }
+
+    /// Keeps the names of `version` of the sequence `id`.
+    pub fn loaded(&mut self, id: TaskSequenceId, version: u32, names: StepNames) {
+        self.0.insert((id, version), names);
+    }
+
+    /// The names in the version that `summary` pins, when a screen asked
+    /// for it.
+    pub fn pinned_by(&self, summary: &DeploymentSummary) -> Option<&StepNames> {
+        self.0
+            .get(&(summary.task_sequence.clone(), summary.version))
+    }
+}
+
 /// An event's text as the page shows it. A text that the agent shortened
 /// ends with ` (truncated)`.
 fn event_text(text: &str, truncated: bool) -> String {
@@ -254,12 +322,20 @@ pub fn node_text(node: &NodeId) -> String {
     node.0.to_string()
 }
 
-/// A step as the screens name it: its action and its node.
-pub fn step_text(kind: Option<ActionKind>, node: &NodeId) -> String {
-    match kind {
-        Some(kind) => format!("{} {}", kind_text(kind), node_text(node)),
-        None => format!("step {}", node_text(node)),
+/// A step as the screens name it: its `name` when one is known, and its
+/// action and its node otherwise.
+pub fn step_text(name: Option<&str>, kind: Option<ActionKind>, node: &NodeId) -> String {
+    match (name, kind) {
+        (Some(name), _) => name.to_owned(),
+        (None, Some(kind)) => format!("{} {}", kind_text(kind), node_text(node)),
+        (None, None) => format!("step {}", node_text(node)),
     }
+}
+
+/// The node of a log line as the page names it: its `name` when one is
+/// known, and its ID otherwise. A log line does not carry the action.
+pub fn log_node_text(name: Option<&str>, node: &NodeId) -> String {
+    name.map_or_else(|| node_text(node), str::to_owned)
 }
 
 /// A span of time in whole seconds, minutes, or hours, such as `3 minutes`.
@@ -302,9 +378,14 @@ pub fn heartbeat_text(summary: &DeploymentSummary, now: i64) -> String {
 }
 
 /// The step that the deployment runs, or `none`.
-pub fn current_step_text(summary: &DeploymentSummary) -> String {
+pub fn current_step_text(summary: &DeploymentSummary, names: &PinnedNames) -> String {
     match &summary.current_step {
-        Some(step) => step_text(Some(step.kind), &step.node),
+        Some(step) => {
+            let name = names
+                .pinned_by(summary)
+                .and_then(|names| names.get(&step.node));
+            step_text(name, Some(step.kind), &step.node)
+        }
         None => "none".to_owned(),
     }
 }
@@ -364,6 +445,9 @@ mod tests {
 
     const STEP_A: &str = "00000000-0000-4000-8000-000000000002";
     const STEP_B: &str = "00000000-0000-4000-8000-000000000003";
+    const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+    const GROUP: &str = "00000000-0000-4000-8000-000000000004";
+    const OTHER: &str = "00000000-0000-4000-8000-000000000009";
 
     fn stored(seq: i64, number: i64, event: serde_json::Value) -> StoredEvent {
         serde_json::from_value(json!({
@@ -521,6 +605,103 @@ mod tests {
             page_deployment("/deployments/nope"),
             Some(Err("nope".to_owned()))
         );
+    }
+
+    /// Version 1 of `W11`: a root group with a named step, and a group that
+    /// holds a step whose name is `inner`.
+    fn sequence(inner: &str) -> AuthoredSequence {
+        let meta = |id: &str, name: &str| {
+            json!({
+                "id": id, "name": name, "enabled": true,
+                "continue_on_error": false, "condition": null,
+            })
+        };
+        let step = |id: &str, name: &str| {
+            json!({ "step": {
+                "meta": meta(id, name), "run_in": "either",
+                "action": { "apply_join_profile": { "stage": "full_os" } },
+            } })
+        };
+        let json = json!({
+            "schema_version": 1, "id": "W11", "version": 1, "name": "W11",
+            "default_vars": [],
+            "root": {
+                "meta": meta(ROOT, "Root"),
+                "children": [
+                    step(STEP_A, "Join the domain"),
+                    { "group": {
+                        "meta": meta(GROUP, "Apps"),
+                        "children": [step(STEP_B, inner)],
+                    } },
+                ],
+            },
+        });
+        AuthoredSequence::from_json(&json.to_string()).unwrap()
+    }
+
+    fn node(id: &str) -> NodeId {
+        serde_json::from_value(json!(id)).unwrap()
+    }
+
+    #[test]
+    fn a_version_names_each_of_its_nodes() {
+        let names = StepNames::of(&sequence("Install Office"));
+        assert_eq!(names.get(&node(ROOT)), Some("Root"));
+        assert_eq!(names.get(&node(STEP_A)), Some("Join the domain"));
+        assert_eq!(names.get(&node(GROUP)), Some("Apps"));
+        assert_eq!(names.get(&node(STEP_B)), Some("Install Office"));
+        assert_eq!(names.get(&node(OTHER)), None);
+
+        for empty in ["", " \t"] {
+            let names = StepNames::of(&sequence(empty));
+            assert_eq!(names.get(&node(STEP_B)), None);
+            assert_eq!(names.get(&node(STEP_A)), Some("Join the domain"));
+        }
+    }
+
+    #[test]
+    fn a_step_shows_its_name_or_else_its_action_and_node() {
+        let kind = Some(ActionKind::RunPowerShell);
+        let a = node(STEP_A);
+        assert_eq!(step_text(Some("Join"), kind, &a), "Join");
+        assert_eq!(step_text(Some("Join"), None, &a), "Join");
+        assert_eq!(
+            step_text(None, kind, &a),
+            format!("run_powershell {STEP_A}")
+        );
+        assert_eq!(step_text(None, None, &a), format!("step {STEP_A}"));
+        assert_eq!(log_node_text(Some("Join"), &a), "Join");
+        assert_eq!(log_node_text(None, &a), STEP_A);
+    }
+
+    #[test]
+    fn the_current_step_takes_its_name_from_the_pinned_version() {
+        let mut running = summary(1, 0);
+        let mut names = PinnedNames::default();
+        assert_eq!(current_step_text(&running, &names), "none");
+
+        running.current_step =
+            serde_json::from_value(json!({ "node": STEP_B, "kind": "run_command" })).unwrap();
+        let fallback = format!("run_command {STEP_B}");
+        assert_eq!(current_step_text(&running, &names), fallback);
+
+        // Asked for, and still loading or failed.
+        assert!(names.ask(&running.task_sequence, 1));
+        assert!(!names.ask(&running.task_sequence, 1));
+        assert_eq!(current_step_text(&running, &names), fallback);
+
+        names.loaded(
+            running.task_sequence.clone(),
+            1,
+            StepNames::of(&sequence("Install Office")),
+        );
+        assert!(!names.ask(&running.task_sequence, 1));
+        assert_eq!(current_step_text(&running, &names), "Install Office");
+
+        // Another version's names say nothing about this one's.
+        running.version = 2;
+        assert_eq!(current_step_text(&running, &names), fallback);
+        assert!(names.ask(&running.task_sequence, 2));
     }
 
     #[test]

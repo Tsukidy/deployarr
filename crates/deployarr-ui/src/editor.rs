@@ -166,24 +166,33 @@ pub fn read_check_inputs(status: u16, body: &str) -> Result<CheckInputs, ApiErro
         .map_err(|error| ApiError::new(format!("the server's save check inputs: {error}")))
 }
 
-/// Reads the answer to `GET` [`version_url`], and writes the sequence
-/// indented, with its fields in the order that the server writes them.
+/// Reads the answer to `GET` [`version_url`].
 ///
 /// # Errors
 ///
 /// A status other than 200, or a body that does not parse as a task
 /// sequence.
-pub fn read_version(status: u16, body: &str) -> Result<String, ApiError> {
+pub fn read_sequence(status: u16, body: &str) -> Result<AuthoredSequence, ApiError> {
     if status != 200 {
         return Err(unexpected(status, body));
     }
-    let sequence = AuthoredSequence::from_json(body).map_err(|error| {
+    AuthoredSequence::from_json(body).map_err(|error| {
         ApiError::new(format!(
             "the stored sequence does not parse at {}: {}",
             error.path(),
             error.message()
         ))
-    })?;
+    })
+}
+
+/// Reads the answer to `GET` [`version_url`], and writes the sequence
+/// indented, with its fields in the order that the server writes them.
+///
+/// # Errors
+///
+/// As [`read_sequence`].
+pub fn read_version(status: u16, body: &str) -> Result<String, ApiError> {
+    let sequence = read_sequence(status, body)?;
     serde_json::to_string_pretty(&sequence)
         .map_err(|error| ApiError::new(format!("write the sequence: {error}")))
 }
