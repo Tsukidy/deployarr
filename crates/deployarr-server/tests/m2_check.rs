@@ -379,6 +379,9 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
         "{ADMIN}/deployments/{}/events/stream",
         deployment_id.0
     ));
+    // The stream has sent what the server held, so it can send the other
+    // events only when it sees each change.
+    let mut streamed = vec![events.next()];
     let (_, started) = list.next();
     assert_eq!(started.id, deployment_id);
     let step = started.current_step.expect("the list shows the step");
@@ -421,11 +424,12 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
 
     // The deployment's stream sent each event once, in order, under its
     // number, and the events route answers the same ones.
+    streamed.extend((1..sent.len()).map(|_| events.next()));
     let streamed: Vec<StoredEvent> = sent
         .iter()
         .zip(1..)
-        .map(|(event, number)| {
-            let (id, stored) = events.next();
+        .zip(streamed)
+        .map(|((event, number), (id, stored))| {
             assert_eq!(id, Some(stored.seq.to_string()));
             assert_eq!(stored.number, number);
             assert_eq!(stored.event, *event);
