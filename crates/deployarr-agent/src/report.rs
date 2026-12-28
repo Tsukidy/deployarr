@@ -11,7 +11,9 @@
 //! with only the start of it and a note.
 //!
 //! The queue file outlives a restart of Windows and a crash, so the next run
-//! sends the events that the server has not accepted, under their numbers.
+//! sends the events that the server has neither accepted nor refused, under
+//! their numbers. When the server refuses a batch for what it holds, the agent
+//! leaves out only the refused events, with a warning.
 //! `docs/architecture/agent.md#agent` holds the rules.
 
 use std::collections::VecDeque;
@@ -41,7 +43,8 @@ mod tests;
 pub const EVENTS_FILE: &str = "events.jsonl";
 
 /// The file in the state folder that holds the highest event number that the
-/// server has accepted, as decimal text.
+/// server accepted or refused for good, as decimal text. Every lower number
+/// was accepted or left out before it, so the next run sends none of them.
 pub const SENT_FILE: &str = "events-sent";
 
 /// The most events in one batch.
@@ -174,6 +177,16 @@ impl ReportError {
             Self::Send(_) | Self::Queue(_) => true,
         }
     }
+
+    /// The status, when it says that the server refuses the batch for what
+    /// it holds: 413, or 422. Any other status, such as 401, does not depend
+    /// on the batch, so no event is left out for it.
+    fn refused_content(&self) -> Option<u16> {
+        match self {
+            Self::Status(status @ (413 | 422)) => Some(*status),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for ReportError {
@@ -201,6 +214,10 @@ impl std::error::Error for ReportError {
 pub struct EndReports {
     /// The events that were still queued.
     pub events: Result<(), ReportError>,
+    /// A warning for each event that the server refused and the agent left
+    /// out, for the CMTrace log, when [`ServerEvents::take_warnings`] did
+    /// not give it. It holds none of the event's text.
+    pub left_out: Vec<String>,
     pub result: Result<(), ReportError>,
     /// The CMTrace log. `None` when the agent had no log to send.
     pub log: Option<Result<(), ReportError>>,
@@ -215,8 +232,29 @@ struct Shared {
 
 struct Queue {
     events: VecDeque<NumberedEvent>,
+    /// The parts of a refused batch that are still to send, each as its
+    /// number of events. The last one is at the front of `events`, and the
+    /// others follow it, from last to first.
+    parts: Vec<usize>,
+    /// The warnings about the events that the server refused.
+    warnings: Vec<String>,
     /// Set when the [`Reporter`] stops its thread.
     stop: bool,
+    /// Set when the [`Reporter`] is dropped. Nobody may read a later
+    /// warning, so the thread then leaves out no event, and the next run
+    /// sends it again.
+    dropped: bool,
+}
+
+impl Queue {
+    /// The next events to send: the next part of a refused batch, or a new
+    /// batch.
+    fn next_batch(&self) -> Vec<NumberedEvent> {
+        match self.parts.last() {
+            Some(&part) => self.events.iter().take(part).cloned().collect(),
+            None => take_batch(&self.events),
+        }
+    }
 }
 
 impl Shared {
@@ -233,7 +271,7 @@ struct Calls {
     credential: Credential,
     /// The event queue file, flushed to disk before each batch is sent.
     queue_file: Arc<File>,
-    /// The file that holds the highest number that the server accepted.
+    /// The [`SENT_FILE`].
     sent_file: PathBuf,
 }
 
@@ -272,9 +310,55 @@ impl Calls {
         })
         .expect("an event batch serializes");
         self.call(ReportMethod::Post, "events", ReportBody::Json(&body))?;
-        // A sent file that cannot be written makes the next run send the
-        // batch again, and the server stores each event once.
-        let _ = write_replacing(&self.sent_file, last.number.to_string().as_bytes());
+        self.write_sent(last.number);
+        Ok(())
+    }
+
+    /// Writes `number` to the sent file. When the write fails, the next run
+    /// sends the events again, and the server stores each event once.
+    fn write_sent(&self, number: u64) {
+        let _ = write_replacing(&self.sent_file, number.to_string().as_bytes());
+    }
+
+    /// Sends `batch`, which is [`Queue::next_batch`], and takes the events
+    /// that the server accepted off the queue.
+    ///
+    /// When the server refuses a batch for what it holds, this queues its two
+    /// halves as the next batches, so the agent narrows it down to the
+    /// refused events. It leaves out an event that is refused alone, with a
+    /// warning. Both give `Ok`. An error leaves the queue as it is.
+    fn send_queued(&self, shared: &Shared, batch: &[NumberedEvent]) -> Result<(), ReportError> {
+        let refused = match self.send_batch(batch) {
+            Ok(()) => None,
+            Err(error) => Some(error.refused_content().ok_or(error)?),
+        };
+        // Only one thread at a time sends and removes events, and the sink
+        // adds them at the back, so the batch is still at the front.
+        let mut queue = shared.lock();
+        match (refused, batch) {
+            (Some(status), [event]) => {
+                if queue.dropped {
+                    return Ok(());
+                }
+                queue.warnings.push(format!(
+                    "the server refused {} with status {status}, so the server does not get it. This log holds it.",
+                    describe(event)
+                ));
+                queue.events.pop_front();
+                queue.parts.pop();
+                drop(queue);
+                self.write_sent(event.number);
+            }
+            (Some(_), _) => {
+                let half = batch.len() / 2;
+                queue.parts.pop();
+                queue.parts.extend([batch.len() - half, half]);
+            }
+            (None, _) => {
+                queue.events.drain(..batch.len());
+                queue.parts.pop();
+            }
+        }
         Ok(())
     }
 
@@ -333,14 +417,9 @@ fn admit(event: NumberedEvent, limit: usize, warnings: &mut Vec<String>) -> Opti
         event: shorten(&event.event, kept),
     };
     let fits = |kept| json_size(&shortened(kept)) <= limit;
-    let (kind, node) = match &event.event {
-        api::Event::StepStart { node, .. } => ("step start", node),
-        api::Event::StepEnd { node, .. } => ("step end", node),
-        api::Event::Log { node, .. } => ("log line", node),
-    };
     let what = format!(
-        "event {}, a {kind} of node {}, is {size} bytes of JSON, and the agent sends at most {limit}",
-        event.number, node.0
+        "{}, is {size} bytes of JSON, and the agent sends at most {limit}",
+        describe(&event)
     );
     if !fits(0) {
         warnings.push(format!(
@@ -397,6 +476,17 @@ pub fn fit_result(result: DeploymentResult, limit: usize) -> (DeploymentResult, 
         reason.len()
     );
     (shortened(fitting), Some(warning))
+}
+
+/// The number, the kind, and the node of `event`, for a warning. It holds none
+/// of the event's text.
+fn describe(event: &NumberedEvent) -> String {
+    let (kind, node) = match &event.event {
+        api::Event::StepStart { node, .. } => ("step start", node),
+        api::Event::StepEnd { node, .. } => ("step end", node),
+        api::Event::Log { node, .. } => ("log line", node),
+    };
+    format!("event {}, a {kind} of node {}", event.number, node.0)
 }
 
 /// `event` with at most the first `kept` bytes of its text, cut between two
@@ -475,9 +565,12 @@ impl ServerEvents {
     }
 
     /// The warnings since the last call about events that were too large to
-    /// send whole, for the CMTrace log. They hold none of an event's text.
+    /// send whole, and about events that the server refused, for the CMTrace
+    /// log. They hold none of an event's text.
     pub fn take_warnings(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.warnings)
+        let mut warnings = std::mem::take(&mut self.warnings);
+        warnings.append(&mut self.shared.lock().warnings);
+        warnings
     }
 
     fn append(&self, event: &NumberedEvent) -> io::Result<()> {
@@ -530,7 +623,7 @@ impl Reporter {
     /// Starts the reports of `deployment`, whose state folder is `state`.
     ///
     /// It reads the event queue file and the sent file there, queues every
-    /// event that the server has not accepted, and gives the next event the
+    /// event above the number in the sent file, and gives the next event the
     /// number after the highest one that either file holds. It shortens an
     /// event too large for a batch, which an earlier version of the agent may
     /// have queued. Then it starts the thread, which sends a heartbeat at
@@ -577,7 +670,10 @@ impl Reporter {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 events: unsent,
+                parts: Vec::new(),
+                warnings: Vec::new(),
                 stop: false,
+                dropped: false,
             }),
             wake: Condvar::new(),
         });
@@ -617,7 +713,7 @@ impl Reporter {
     /// It tries each report as [`Settings::end`] says, and stops trying a
     /// report when the server answers a status that a later try cannot
     /// change. A report that fails does not keep the next one from being
-    /// sent.
+    /// sent. An event that the server refuses is left out, as during the run.
     pub fn finish(mut self, result: &DeploymentResult, log: Option<&[u8]>) -> EndReports {
         self.stop();
         if let Some(thread) = self.thread.take() {
@@ -625,19 +721,20 @@ impl Reporter {
         }
         let end = self.settings.end;
         let events = loop {
-            let batch = take_batch(&self.shared.lock().events);
+            let batch = self.shared.lock().next_batch();
             if batch.is_empty() {
                 break Ok(());
             }
-            if let Err(error) = with_retry(&end, || self.calls.send_batch(&batch)) {
+            if let Err(error) = with_retry(&end, || self.calls.send_queued(&self.shared, &batch)) {
                 break Err(error);
             }
-            self.shared.lock().events.drain(..batch.len());
         };
+        let left_out = std::mem::take(&mut self.shared.lock().warnings);
         let result = with_retry(&end, || self.calls.result(result));
         let log = log.map(|log| with_retry(&end, || self.calls.log(log)));
         EndReports {
             events,
+            left_out,
             result,
             log,
         }
@@ -651,6 +748,7 @@ impl Reporter {
 
 impl Drop for Reporter {
     fn drop(&mut self) {
+        self.shared.lock().dropped = true;
         self.stop();
     }
 }
@@ -677,7 +775,9 @@ fn with_retry(
 /// first one at once, and each batch of queued events. After a failed send
 /// it waits before it sends the batch again, `settings.first_delay` at
 /// first and twice as long after each later failure, up to
-/// `settings.max_delay`. It ends when the [`Reporter`] stops it.
+/// `settings.max_delay`. A batch that the server refuses for what it holds
+/// goes on at once, as [`Calls::send_queued`] says. It ends when the
+/// [`Reporter`] stops it.
 fn send_while_running(calls: &Calls, shared: &Shared, settings: Settings) {
     let mut next_heartbeat = Instant::now();
     let mut next_send = Instant::now();
@@ -691,7 +791,7 @@ fn send_while_running(calls: &Calls, shared: &Shared, settings: Settings) {
                 }
                 let now = Instant::now();
                 if !queue.events.is_empty() && now >= next_send {
-                    break Some(take_batch(&queue.events));
+                    break Some(queue.next_batch());
                 }
                 if now >= next_heartbeat {
                     break None;
@@ -709,11 +809,8 @@ fn send_while_running(calls: &Calls, shared: &Shared, settings: Settings) {
             }
         };
         match batch {
-            Some(batch) => match calls.send_batch(&batch) {
+            Some(batch) => match calls.send_queued(shared, &batch) {
                 Ok(()) => {
-                    // Only this thread removes events, and the sink adds them
-                    // at the back, so the batch is still at the front.
-                    shared.lock().events.drain(..batch.len());
                     delay = settings.first_delay;
                     next_send = Instant::now();
                 }

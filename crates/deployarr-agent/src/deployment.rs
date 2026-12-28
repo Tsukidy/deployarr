@@ -743,8 +743,8 @@ pub(crate) fn run_with_settings(
 /// Sends the reports at the end of a run with `reporter`: the events that are
 /// still queued, `result`, and the CMTrace log as it is now. A result that is
 /// too large is shortened first, with a warning that the uploaded log holds
-/// too. Each report that fails leaves a warning in the log, which stays on
-/// the PC.
+/// too. Each report that fails, and each event that the server refused,
+/// leaves a warning in the log, which stays on the PC.
 fn report_end(reporter: Reporter, result: DeploymentResult, paths: &Paths, log: &mut Log) {
     let (result, warning) = report::fit_result(result, report::RESULT_BYTES);
     if let Some(warning) = warning {
@@ -763,10 +763,14 @@ fn report_end(reporter: Reporter, result: DeploymentResult, paths: &Paths, log: 
     };
     let EndReports {
         events,
+        left_out,
         result,
         log: upload,
     } = reporter.finish(&result, bytes.as_deref());
-    let mut sent = true;
+    let mut sent = left_out.is_empty();
+    for warning in left_out {
+        log.note(Severity::Warning, &warning);
+    }
     if let Err(error) = events {
         sent = false;
         log.note(
@@ -907,6 +911,14 @@ fn run_with_log(
             ),
         );
     }
+    if let Some(events) = events.as_mut() {
+        // No later code writes a warning of a run that restarts Windows, so
+        // the reports stop first, and leave out no event after this.
+        if matches!(stop, Stop::Reboot { .. }) {
+            drop(reporter.take());
+        }
+        note_warnings(log, events);
+    }
     let reason = match stop {
         Stop::Finished => return Ok(Ended::Finished(deployment)),
         // The engine saved the state before it stopped, so the order is the
@@ -927,8 +939,8 @@ fn run_with_log(
     ))
 }
 
-/// Writes the warnings about events that were too large to send whole to the
-/// log.
+/// Writes the warnings about events that were too large to send whole, or that
+/// the server refused, to the log.
 fn note_warnings(log: &mut Log, events: &mut ServerEvents) {
     for warning in events.take_warnings() {
         log.note(Severity::Warning, &warning);

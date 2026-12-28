@@ -126,10 +126,16 @@ pub struct Request {
     pub body: Vec<u8>,
     /// When the server read the request.
     pub at: Instant,
+    /// The status that the server answered.
+    pub status: u16,
 }
 
+/// What gives [`TestServer`]'s status for a request's path and body.
+type Answer = Box<dyn Fn(&str, &[u8]) -> u16 + Send>;
+
 /// A test HTTPS server of the agent API on loopback. It answers every
-/// request with 204 and no body, records it, and closes the connection.
+/// request with 204, or the status that [`TestServer::set_answer`] gives, and
+/// no body, records it, and closes the connection.
 ///
 /// While it is down, it closes each connection as soon as it accepts it,
 /// before the TLS handshake, so every call fails and it records nothing.
@@ -144,6 +150,7 @@ pub struct TestServer {
 
 struct ServerShared {
     requests: Mutex<Vec<Request>>,
+    answer: Mutex<Answer>,
     down: AtomicBool,
     /// How many connections the server closed while it was down.
     refused: AtomicU32,
@@ -183,6 +190,7 @@ impl TestServer {
         );
         let shared = Arc::new(ServerShared {
             requests: Mutex::new(Vec::new()),
+            answer: Mutex::new(Box::new(|_, _| 204)),
             down: AtomicBool::new(false),
             refused: AtomicU32::new(0),
         });
@@ -211,6 +219,16 @@ impl TestServer {
     /// Takes the server down, or brings it back up.
     pub fn set_down(&self, down: bool) {
         self.shared.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Sets what gives the status of each later answer, from the request's
+    /// path and body.
+    pub fn set_answer(&self, answer: impl Fn(&str, &[u8]) -> u16 + Send + 'static) {
+        *self
+            .shared
+            .answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Box::new(answer);
     }
 
     /// How many connections the server closed while it was down.
@@ -257,7 +275,7 @@ impl TestServer {
     }
 }
 
-/// Reads one request from `socket`, records it, and answers 204.
+/// Reads one request from `socket`, records it, and answers it.
 fn serve(
     socket: TcpStream,
     config: Arc<rustls::ServerConfig>,
@@ -295,6 +313,7 @@ fn serve(
     }
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
+    let status = shared.answer.lock().unwrap_or_else(PoisonError::into_inner)(&path, &body);
     shared
         .requests
         .lock()
@@ -306,8 +325,9 @@ fn serve(
             content_type,
             body,
             at: Instant::now(),
+            status,
         });
-    stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+    stream.write_all(format!("HTTP/1.1 {status} Test\r\nConnection: close\r\n\r\n").as_bytes())?;
     stream.conn.send_close_notify();
     stream.flush()
 }
