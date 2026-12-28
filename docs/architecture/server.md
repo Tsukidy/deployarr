@@ -41,7 +41,7 @@ SQLite gives its write lock to one connection at a time.
 - A write that meets a held write lock waits up to 30 seconds for it, the busy timeout that `deployarr-server`'s `db::BUSY_TIMEOUT` holds, and then fails (design decision). It is half the 60 seconds that the agent waits for an answer, as [Agent](agent.md#agent) says. So an agent whose request waits that long once still gets the server's answer. The database is in WAL mode, so a read does not wait for the write lock.
 - The transaction that stores a new deployment begins with `BEGIN IMMEDIATE`. It takes the write lock before its first statement, so it waits for the lock only there. It is the only write that uses an immediate transaction. The transaction that stores an event batch starts with a write, so it also takes the lock before it reads. Each other write that a request makes is one statement.
 - A transaction that reads before it writes must use `BEGIN IMMEDIATE`. In a deferred transaction, SQLite refuses the write at once, with no wait, when another connection wrote after the read ([Isolation in SQLite](https://www.sqlite.org/isolation.html)).
-- A registration whose wait passes the busy timeout answers 500 and stores nothing. The server's log says that another connection held the write lock for longer than the busy timeout.
+- A request whose write waits past the busy timeout answers 500, and that write stores nothing in the database. The server's log says that another connection held the write lock for longer than the busy timeout.
 
 ## Admin API
 
