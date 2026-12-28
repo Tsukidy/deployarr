@@ -27,7 +27,7 @@ use crate::content::{Content, ContentFolder};
 use crate::folder;
 use crate::reboot::Reboot;
 use crate::registration::ServerFile;
-use crate::report::Settings;
+use crate::report::{RESULT_BYTES, Settings};
 use crate::server::Retry;
 use crate::service::ServiceControl;
 use crate::testing::{
@@ -1499,4 +1499,94 @@ fn an_event_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_wit
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
     assert!(!warnings[0].contains("xxx"));
+}
+
+/// Runs a deployment whose one step fails, because its template `value` names
+/// a variable that does not exist. Gives the run's reason, the body of the
+/// result and the log that the server got, and the log on the PC.
+fn failed_with_template(label: &str, value: &str) -> (String, Vec<u8>, String, String) {
+    let dir = TestDir::create(label);
+    let server = TestServer::start();
+    let steps = vec![set_variable(2, "Large", value)];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    let error = run_with_settings(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut service,
+        QUICK,
+    )
+    .expect_err("the deployment fails");
+    let RunError::Stopped(reason) = error else {
+        panic!("not a failed deployment: {error:?}");
+    };
+    let requests = server.requests();
+    let body = |name: &str| {
+        requests
+            .iter()
+            .find(|request| request.path == route(deployment, name))
+            .unwrap_or_else(|| panic!("the server got no {name}"))
+            .body
+            .clone()
+    };
+    let uploaded = String::from_utf8(body("log")).expect("the uploaded log is UTF-8");
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    (reason, body("result"), uploaded, log)
+}
+
+/// The reason of the failed result in `body`.
+fn reason_of(body: &[u8]) -> String {
+    match serde_json::from_slice(body).expect("a result") {
+        DeploymentResult::Failed { reason } => reason,
+        DeploymentResult::Succeeded => panic!("the result is not a failure"),
+    }
+}
+
+const REASON_WARNING: &str = "the reason of the deployment's failure is";
+const REASON_NOTE: &str =
+    " [The agent shortened this reason. The CMTrace log holds the whole reason.]";
+
+#[test]
+fn a_reason_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_with_a_warning() {
+    let value = format!("%DeployarrTestMissing% {}", "x".repeat(3_000_000));
+    let (reason, body, uploaded, log) = failed_with_template("deployment-reason-large", &value);
+    assert!(reason.contains(&value));
+
+    assert_eq!(body.len(), RESULT_BYTES, "the reason fills the result");
+    let sent = reason_of(&body);
+    let start = sent.strip_suffix(REASON_NOTE).expect("the note");
+    assert!(reason.starts_with(start));
+
+    // The log on the PC and the uploaded one hold the whole reason and one
+    // warning with its size and none of its text.
+    for log in [&log, &uploaded] {
+        assert!(log.contains(&format!("<![LOG[{reason}]LOG]!>")));
+        let warnings: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains(REASON_WARNING))
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(&format!("{REASON_WARNING} {} bytes", reason.len())));
+        assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
+        assert!(!warnings[0].contains("xxx"));
+    }
+}
+
+#[test]
+fn a_reason_that_just_fits_is_sent_unchanged_with_no_warning() {
+    let value = |bytes: usize| format!("%DeployarrTestMissing% {}", "x".repeat(bytes));
+    // The size of the result around the `x` characters, which JSON writes as
+    // one byte each.
+    let (_, body, _, _) = failed_with_template("deployment-reason-short", &value(0));
+    let bytes = RESULT_BYTES - body.len();
+
+    let (reason, body, uploaded, log) =
+        failed_with_template("deployment-reason-fits", &value(bytes));
+    assert_eq!(body.len(), RESULT_BYTES);
+    assert!(reason_of(&body) == reason, "the reason was changed");
+    assert!(!log.contains(REASON_WARNING) && !uploaded.contains(REASON_WARNING));
 }
