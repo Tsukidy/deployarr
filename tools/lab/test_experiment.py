@@ -1305,6 +1305,79 @@ class DiscoversTest(unittest.TestCase):
         self.assertIn("tshark exited 2", fault)
 
 
+class OursSwtpmTest(unittest.TestCase):
+    """ours swtpm tells this run's swtpm from others. A shell named swtpm stands in for it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+
+    def start(self, state_dir, name="swtpm"):
+        """Start a process called name with swtpm's arguments. It runs until stop()."""
+        exe = self.top / name
+        if not exe.exists():
+            exe.symlink_to("/bin/bash")
+        p = subprocess.Popen([exe, "-c", "echo ready; read -r _", name, "socket", "--tpm2",
+                              "--tpmstate", f"dir={state_dir}", "--terminate"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, p)
+        # Its name and arguments are in /proc once it prints.
+        self.assertEqual(p.stdout.readline(), "ready\n")
+        return p
+
+    def stop(self, p):
+        p.stdin.close()
+        p.wait()
+        p.stdout.close()
+
+    def ours(self, pid, vmdir, stubs=""):
+        """Run experiment.sh's ours swtpm. Return its result."""
+        code = (HERE / "experiment.sh").read_text()
+        body = "".join(re.search(rf"^{name}\(\) \{{.*?\}}\n(?=\S)", code, re.M | re.S).group(0)
+                       for name in ("alive", "ours"))
+        script = f"""set -uo pipefail
+            vmdir=$2
+            {body}
+            {stubs}
+            ours swtpm "$1" '' && echo yes || echo no"""
+        r = subprocess.run(["bash", "-c", script, "x", str(pid), str(vmdir)], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn(r.stdout, ("yes\n", "no\n"))
+        return r.stdout == "yes\n"
+
+    def test_the_runs_own_swtpm_is_ours(self):
+        p = self.start("/lab/uefi/tpm")
+        self.assertTrue(self.ours(p.pid, "/lab/uefi"))
+
+    def test_an_swtpm_with_another_folder_is_not_ours(self):
+        p = self.start("/lab/uefi2/tpm")
+        self.assertFalse(self.ours(p.pid, "/lab/uefi"))
+
+    def test_the_folder_is_text_and_not_a_pattern(self):
+        p = self.start("/lab/uefi/tpm")
+        for vmdir in ("/lab/*", "/lab/uef?", "/lab/uef[i]", "/lab/uef."):
+            with self.subTest(vmdir=vmdir):
+                self.assertFalse(self.ours(p.pid, vmdir))
+        p = self.start("/lab/[a]*/tpm")
+        self.assertTrue(self.ours(p.pid, "/lab/[a]*"))
+
+    def test_another_program_with_the_folder_is_not_ours(self):
+        p = self.start("/lab/uefi/tpm", name="other")
+        self.assertFalse(self.ours(p.pid, "/lab/uefi"))
+
+    def test_a_pid_that_is_gone_is_not_ours(self):
+        p = self.start("/lab/uefi/tpm")
+        self.stop(p)
+        self.assertFalse(self.ours(p.pid, "/lab/uefi"))
+
+    def test_an_swtpm_that_ends_during_the_check_is_not_ours(self):
+        p = self.start("/lab/uefi/tpm")
+        self.stop(p)
+        # The process was there for the first two reads, and not for its command line.
+        self.assertFalse(self.ours(p.pid, "/lab/uefi", stubs="alive() { true; }; cat() { echo swtpm; }"))
+
+
 class DeriveNetTest(unittest.TestCase):
     """derive takes the lab network, the MAC, and the VM folder from the run's own record."""
 
