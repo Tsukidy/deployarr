@@ -82,6 +82,28 @@ Pass the labels in the create call. The Triage label workflow adds `needs-triage
 - For an existing issue with MCP, call `sub_issue_write` with `method: add`, the parent's number as `issue_number`, and the child's database `id` as `sub_issue_id`, as a number. Take the `id` from the result of an `issue_write` call on the child, which returns `{"id": ..., "url": ...}`. `issue_read` does not return it, and the `id` under `user` belongs to the author. The `id` is not the issue number.
 - For an existing issue with `gh` 2.94 or later, run `gh issue edit <parent> --add-sub-issue <child>`. With an older `gh`, get the child's database id with `gh api repos/Tsukidy/deployarr/issues/<child> --jq .id`, then run `gh api --method POST repos/Tsukidy/deployarr/issues/<parent>/sub_issues -F sub_issue_id=<id>`.
 
+### When an epic is full
+
+GitHub allows an issue 100 sub-issues. It refuses the next one with HTTP 422, "Parent cannot have more than 100 sub-issues". A milestone's epic that is full gets a second epic under it, as the owner chose for M8 ([Owner input on #13](https://github.com/Tsukidy/deployarr/issues/13#issuecomment-8156486932)). [#1282](https://github.com/Tsukidy/deployarr/issues/1282) is the example.
+
+When you get the 422, first look for an open sub-issue of the full epic that carries the `epic` label. If there is one, attach the ticket to it. If there is none, create the second epic. This rule needs no new go-ahead from the owner. With the owner in the session, ask only for the second epic's name. With no owner in the session, name it after the tickets it holds, and say so in your final report.
+
+1. Create the second epic with no parent. It carries the `epic` label and no category or state label. Its title starts with the milestone's name, such as `M8:`, and names the tickets it holds. Its body links the same roadmap section as the first epic, names the first epic, and says that the first epic stays open until this one closes.
+2. Move at least one open ticket from the first epic to the second, because the second epic takes one of the first epic's 100 slots.
+3. Make the second epic a sub-issue of the first.
+4. Attach the ticket that got the 422 to the second epic.
+
+An issue has one parent, so a move replaces the parent. To move a ticket to another epic, take its database `id` as [Make an issue a sub-issue](#make-an-issue-a-sub-issue) says, and then:
+
+- MCP: `sub_issue_write` with `method: add`, the new epic's number as `issue_number`, the ticket's `id` as `sub_issue_id`, and `replace_parent: true`.
+- REST: `gh api -X POST repos/Tsukidy/deployarr/issues/<new epic>/sub_issues -F sub_issue_id=<id> -F replace_parent=true`.
+
+A ticket's `## Parent` section names the epic that holds it. Change that line in the body of a ticket that you move.
+
+The tickets of a second epic count as tickets of the milestone. The focus does not move while either epic has an open ticket, as [Move the focus](../plan.md#move-the-focus) says.
+
+The pull request that closes the second epic's last open ticket also closes the second epic, with its own `Closes #<number>` line. If that ticket closes with no pull request, the session that closes it closes the second epic as completed. The first epic stays open until the second one closes, so a ticket that waits on the milestone lists only the first epic under `## Blocked by`.
+
 ### Apply or remove labels
 
 - MCP: `issue_write` with `method: update` and `labels`. This replaces every label on the issue. Read the issue first, then send the full list: the labels it keeps, plus the one you add or minus the one you remove.
@@ -152,7 +174,7 @@ The frontier is the set of tickets an agent can start now. A ticket is on the fr
 - unblocked, because every issue in that section is closed
 - held by no session, by the rule in [Claim](#claim)
 
-To find it, list the open `ready-for-agent` issues. Check the unassigned ones first, because an assigned issue is almost always held. For each candidate, read its body for blockers and its comments for a holder. Take a free ticket of the plan's [current focus](../plan.md) first. Take the first free one in its epic's sub-issue order. Take tickets that have no epic in issue number order.
+To find it, list the open `ready-for-agent` issues. Check the unassigned ones first, because an assigned issue is almost always held. For each candidate, read its body for blockers and its comments for a holder. Take a free ticket of the plan's [current focus](../plan.md) first. Take the first free one in its epic's sub-issue order. The tickets of a [second epic](#when-an-epic-is-full) come after the free tickets that the first epic holds itself. A second epic is never a ticket to take. Take tickets that have no epic in issue number order.
 
 When your prompt names a label, such as `bookkeeping`, the frontier holds only the tickets that carry it.
 

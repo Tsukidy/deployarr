@@ -18,6 +18,8 @@ use deployarr_core::variable::SettableVarName;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::SqlitePool;
 
+use crate::db;
+
 /// A network adapter's MAC address that can name one PC.
 ///
 /// It reads six pairs of hex digits split by `:` or by `-`, in either case,
@@ -218,7 +220,7 @@ pub async fn create(pool: &SqlitePool, record: Record) -> anyhow::Result<Created
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
             Ok(Created::Exists(record.mac))
         }
-        Err(error) => Err(error).context("store a pre-staged record"),
+        Err(error) => Err(db::write_error(error)).context("store a pre-staged record"),
     }
 }
 
@@ -264,6 +266,7 @@ pub async fn delete(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<bool> 
         .bind(mac.to_string())
         .execute(pool)
         .await
+        .map_err(db::write_error)
         .context("delete a pre-staged record")?;
     Ok(deleted.rows_affected() > 0)
 }
@@ -271,9 +274,8 @@ pub async fn delete(pool: &SqlitePool, mac: MacAddress) -> anyhow::Result<bool> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
     use crate::sequences;
-    use crate::testing::{TestDir, sequence_json};
+    use crate::testing::{TestDir, sequence_json, times_out_then_succeeds};
     use deployarr_core::sequence::AuthoredSequence;
     use deployarr_core::store::Source;
     use time::OffsetDateTime;
@@ -389,6 +391,30 @@ mod tests {
                 .unwrap(),
             None
         );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_create_or_delete_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("pre-staged-lock-timeout");
+        let pool = db::open(dir.path()).await.unwrap();
+        let sequence = AuthoredSequence::from_json(&sequence_json("W11", "W11", 1)).unwrap();
+        sequences::save(&pool, sequence, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        let record = parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
+
+        let created = times_out_then_succeeds(&pool, "store a pre-staged record", async |pool| {
+            create(pool, record.clone()).await
+        })
+        .await;
+        assert_eq!(created, Created::Stored(record.clone()));
+
+        let deleted = times_out_then_succeeds(&pool, "delete a pre-staged record", async |pool| {
+            delete(pool, record.mac).await
+        })
+        .await;
+        assert!(deleted);
         pool.close().await;
     }
 }

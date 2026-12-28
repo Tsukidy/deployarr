@@ -5,14 +5,18 @@ These are planned for later and kept out of the first release on purpose:
 - BitLocker protectors that need a PIN or a startup key (see [Enable BitLocker](bitlocker.md#enable-bitlocker))
 - user state migration, the refresh scenario, and in-place upgrades
 - image capture
+- servicing of WinPE bases with DISM on a Windows server (see [Boot image](boot-image.md#boot-image))
 - offline update and language packages
 - local Group Policy packs, which an add-on step kind may provide (see [Extension points](add-ons.md#extension-points))
+- an auto-logon session for installers that fail as LocalSystem (see [Handoff from WinPE to the new OS](agent.md#handoff-from-winpe-to-the-new-os))
+- iPXE and wimboot over HTTP for BIOS or Secure Boot off (see [Risks to settle with a prototype first](pxe.md#risks-to-settle-with-a-prototype-first))
 - multicast
 - PXE across routed subnets through a DHCP relay
 - IPv6 PXE
 - ARM64
 - Linux deployment
 - vendor driver catalogs, which arrive as an add-on with API level 2 (see [Extension points](add-ons.md#extension-points))
+- a PowerShell module with MDT's `TSEnv:` and `TSEnvList:` drives, for porting MDT scripts
 - a desktop program for the server
 
 The [Roadmap](../roadmap.md) lists them.

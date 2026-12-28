@@ -27,7 +27,7 @@ use crate::content::{Content, ContentFolder};
 use crate::folder;
 use crate::reboot::Reboot;
 use crate::registration::ServerFile;
-use crate::report::Settings;
+use crate::report::{RESULT_BYTES, Settings};
 use crate::server::Retry;
 use crate::service::ServiceControl;
 use crate::testing::{
@@ -1043,6 +1043,149 @@ fn a_run_from_a_folder_refuses_a_deployment_that_the_server_sent_and_changes_not
     assert!(before == snapshot(dir.path()), "the refusal changed a file");
 }
 
+/// What an `install --config` leaves when it stops before the state file: the
+/// agent config file's copy, and the credential with the manifest.
+fn interrupted_install(dir: &TestDir) -> Paths {
+    let server = TestServer::start();
+    let (paths, _) = server_deployment(dir, &server, vec![], Vars::new());
+    std::fs::remove_file(paths.state.join(FileStorage::STATE)).expect("delete the state file");
+    assert!(paths.config_file().exists(), "no config file");
+    assert!(paths.server_file().exists(), "no server file");
+    paths
+}
+
+#[test]
+fn install_after_an_interrupted_install_from_the_server_creates_a_local_deployment() {
+    let dir = TestDir::create("deployment-paths");
+    let paths = interrupted_install(&dir);
+    let steps = deployment(vec![command(
+        2,
+        &format!(r#"cmd.exe /d /c "echo ran> "{}"""#, path(&dir, "ran.txt")),
+    )]);
+
+    let deployment = create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    assert_eq!(names(&paths.root), ["state"]);
+    assert_eq!(names(&paths.state), [FileStorage::STATE]);
+
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    assert_eq!(
+        super::run_from_folder(
+            content.dir(),
+            &paths,
+            &mut FakeReboot::new(&paths),
+            &mut FakeService::default(),
+        )
+        .expect("the run finishes"),
+        Ended::Finished(deployment)
+    );
+    assert!(dir.file("ran.txt").exists(), "the step did not run");
+}
+
+/// A crash inside a write leaves that write's temporary file.
+#[test]
+fn install_deletes_the_temporary_files_of_an_interrupted_install_from_the_server() {
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let paths = Paths::in_folder(dir.path());
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    std::fs::create_dir(&paths.state).expect("make the state folder");
+    std::fs::write(paths.root.join("agent.toml.new"), "part").expect("write a leftover");
+    std::fs::write(paths.state.join("server.json.new"), "part").expect("write a leftover");
+
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    assert_eq!(names(&paths.root), ["state"]);
+    assert_eq!(names(&paths.state), [FileStorage::STATE]);
+}
+
+#[test]
+fn install_creates_no_deployment_when_a_leftover_cannot_be_deleted() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let paths = interrupted_install(&dir);
+    let content = std::fs::read_to_string(paths.server_file()).expect("read the server file");
+    let credential =
+        serde_json::from_str::<Json>(&content).expect("the server file parses")["credential"]
+            .as_str()
+            .expect("the credential is text")
+            .to_owned();
+    // A file that another process holds open with no sharing cannot be
+    // deleted.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(paths.server_file())
+        .expect("hold the server file");
+
+    let error = create(&steps.file("sequence.json"), &paths).expect_err("the install fails");
+    let text = error.to_string();
+    assert!(
+        text.contains(&*paths.server_file().to_string_lossy()),
+        "{text}"
+    );
+    let shown = format!("{text} {error:?}");
+    assert!(
+        !shown.contains(&credential),
+        "the credential is in: {shown}"
+    );
+    assert!(!shown.contains("manifest"), "{shown}");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "the install wrote a state file"
+    );
+
+    // Once the file is free, the install works.
+    drop(held);
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    assert!(!paths.server_file().exists(), "the server file stays");
+}
+
+#[test]
+fn install_beside_a_deployment_from_the_server_changes_none_of_its_files() {
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let server = TestServer::start();
+    let (paths, _) = server_deployment(&dir, &server, vec![], Vars::new());
+    let before = snapshot(&paths.root);
+
+    let error = create(&steps.file("sequence.json"), &paths).expect_err("the install fails");
+    assert!(matches!(error, CreateError::Exists(_)), "{error:?}");
+    assert!(
+        before == snapshot(&paths.root),
+        "the install changed a file"
+    );
+}
+
+/// A technician can keep the sequence file and its content folder in the
+/// Deployarr folder.
+#[test]
+fn install_keeps_a_sequence_file_and_its_content_in_the_deployarr_folder() {
+    let dir = TestDir::create("deployment-paths");
+    let paths = interrupted_install(&dir);
+    let file = paths.root.join("sequence.json");
+    let content = ContentFolder::beside(&file);
+    std::fs::write(&file, sequence(vec![set_variable(2, "A", "b")])).expect("write the sequence");
+    std::fs::create_dir(content.dir()).expect("make the content folder");
+    std::fs::write(content.dir().join("agent.toml"), "keep").expect("write a content file");
+
+    create(&file, &paths).expect("create the deployment");
+    assert_eq!(names(&paths.root), ["content", "sequence.json", "state"]);
+    assert_eq!(names(content.dir()), ["agent.toml"]);
+}
+
+#[test]
+fn a_sequence_file_that_does_not_parse_fails_before_a_leftover_is_deleted() {
+    let dir = TestDir::create("deployment-paths");
+    let paths = interrupted_install(&dir);
+    std::fs::write(dir.file("sequence.json"), "{").expect("write the sequence");
+    let before = snapshot(dir.path());
+
+    let error = create(&dir.file("sequence.json"), &paths).expect_err("the install fails");
+    assert!(matches!(error, CreateError::Parse(_)), "{error:?}");
+    assert!(before == snapshot(dir.path()), "the install changed a file");
+}
+
 fn route(deployment: DeploymentId, name: &str) -> String {
     format!("/api/v1/agent/deployments/{}/{name}", deployment.0)
 }
@@ -1356,4 +1499,94 @@ fn an_event_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_wit
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
     assert!(!warnings[0].contains("xxx"));
+}
+
+/// Runs a deployment whose one step fails, because its template `value` names
+/// a variable that does not exist. Gives the run's reason, the body of the
+/// result and the log that the server got, and the log on the PC.
+fn failed_with_template(label: &str, value: &str) -> (String, Vec<u8>, String, String) {
+    let dir = TestDir::create(label);
+    let server = TestServer::start();
+    let steps = vec![set_variable(2, "Large", value)];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    let error = run_with_settings(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut service,
+        QUICK,
+    )
+    .expect_err("the deployment fails");
+    let RunError::Stopped(reason) = error else {
+        panic!("not a failed deployment: {error:?}");
+    };
+    let requests = server.requests();
+    let body = |name: &str| {
+        requests
+            .iter()
+            .find(|request| request.path == route(deployment, name))
+            .unwrap_or_else(|| panic!("the server got no {name}"))
+            .body
+            .clone()
+    };
+    let uploaded = String::from_utf8(body("log")).expect("the uploaded log is UTF-8");
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    (reason, body("result"), uploaded, log)
+}
+
+/// The reason of the failed result in `body`.
+fn reason_of(body: &[u8]) -> String {
+    match serde_json::from_slice(body).expect("a result") {
+        DeploymentResult::Failed { reason } => reason,
+        DeploymentResult::Succeeded => panic!("the result is not a failure"),
+    }
+}
+
+const REASON_WARNING: &str = "the reason of the deployment's failure is";
+const REASON_NOTE: &str =
+    " [The agent shortened this reason. The CMTrace log holds the whole reason.]";
+
+#[test]
+fn a_reason_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_with_a_warning() {
+    let value = format!("%DeployarrTestMissing% {}", "x".repeat(3_000_000));
+    let (reason, body, uploaded, log) = failed_with_template("deployment-reason-large", &value);
+    assert!(reason.contains(&value));
+
+    assert_eq!(body.len(), RESULT_BYTES, "the reason fills the result");
+    let sent = reason_of(&body);
+    let start = sent.strip_suffix(REASON_NOTE).expect("the note");
+    assert!(reason.starts_with(start));
+
+    // The log on the PC and the uploaded one hold the whole reason and one
+    // warning with its size and none of its text.
+    for log in [&log, &uploaded] {
+        assert!(log.contains(&format!("<![LOG[{reason}]LOG]!>")));
+        let warnings: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains(REASON_WARNING))
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(&format!("{REASON_WARNING} {} bytes", reason.len())));
+        assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
+        assert!(!warnings[0].contains("xxx"));
+    }
+}
+
+#[test]
+fn a_reason_that_just_fits_is_sent_unchanged_with_no_warning() {
+    let value = |bytes: usize| format!("%DeployarrTestMissing% {}", "x".repeat(bytes));
+    // The size of the result around the `x` characters, which JSON writes as
+    // one byte each.
+    let (_, body, _, _) = failed_with_template("deployment-reason-short", &value(0));
+    let bytes = RESULT_BYTES - body.len();
+
+    let (reason, body, uploaded, log) =
+        failed_with_template("deployment-reason-fits", &value(bytes));
+    assert_eq!(body.len(), RESULT_BYTES);
+    assert!(reason_of(&body) == reason, "the reason was changed");
+    assert!(!log.contains(REASON_WARNING) && !uploaded.contains(REASON_WARNING));
 }

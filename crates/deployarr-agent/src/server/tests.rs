@@ -4,8 +4,8 @@
 use std::error::Error;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,8 @@ use deployarr_engine::ContentSource;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::Digest;
+use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use uuid::Uuid;
 
 use super::{
@@ -499,6 +501,81 @@ fn a_server_that_accepts_and_sends_nothing_fails_the_read_after_every_attempt() 
         elapsed <= TEST_RETRY.worst_case(&TEST_TIMEOUTS, size),
         "{elapsed:?}"
     );
+}
+
+/// A name lookup that gets no answer. Each call ends when the time that
+/// `ureq` gives it runs out, as `ureq`'s own resolver does, and adds that time
+/// to the list.
+#[derive(Debug)]
+struct SilentLookup(Arc<Mutex<Vec<Duration>>>);
+
+impl Resolver for SilentLookup {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        // With no timeout, a real lookup would hang. This one fails with an
+        // error that is not a timeout, so the test ends.
+        if timeout.after.is_not_happening() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        self.0.lock().unwrap().push(*timeout.after);
+        std::thread::sleep(*timeout.after);
+        Err(ureq::Error::Timeout(timeout.reason))
+    }
+}
+
+/// The lookup has no timeout of its own, so only the budget of the whole
+/// attempt ends it.
+#[test]
+fn a_content_attempt_past_its_call_budget_times_out_and_is_retried() {
+    let dir = TestDir::create("server-silent-lookup");
+    let ca = TestCa::new("deployarr test CA");
+    let quarter = TEST_SECOND / 4;
+    let timeouts = Timeouts {
+        connect: quarter,
+        response: quarter,
+        read: quarter,
+        body_base: quarter,
+        body_rate: 1,
+    };
+    // The one byte of the blob adds a second to the body budget.
+    let entry = entry("data.bin", b"1");
+    let budget = timeouts.report_budget(entry.size);
+    assert_eq!(budget, 7 * quarter);
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    // No lookup gives an address, so nothing connects to this one.
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9));
+    let mut client = quick_client(&dir, &ca, addr, timeouts);
+    client.agent = ureq::Agent::with_parts(
+        client.agent.config().clone(),
+        DefaultConnector::default(),
+        SilentLookup(Arc::clone(&waits)),
+    );
+    let mut content = ServerContent::new(client, deployment_id(), credential(), [entry]);
+    content.retry = Retry {
+        attempts: 2,
+        ..TEST_RETRY
+    };
+
+    let error = content.read(&content_ref("data.bin")).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert!(
+        matches!(
+            content_error(&error).failure,
+            ContentFailure::Retries {
+                attempts: 2,
+                last: ureq::Error::Timeout(ureq::Timeout::PerCall),
+            }
+        ),
+        "{error:?}"
+    );
+    let waits = waits.lock().unwrap();
+    assert_eq!(waits.len(), 2, "{waits:?}");
+    assert!(waits.iter().all(|wait| *wait <= budget), "{waits:?}");
 }
 
 #[test]

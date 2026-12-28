@@ -91,11 +91,12 @@ impl Timeouts {
             .saturating_add(Duration::from_secs(size.div_ceil(rate)))
     }
 
-    /// The longest time that one report call or the registration, with a
-    /// request body of `size` bytes, can take, from the lookup of the server's
-    /// name to the end of the answer: the connect timeout, the head timeout,
-    /// and the body budget of `size`. A call with a small body gets 2 minutes
-    /// and 31 seconds.
+    /// The longest time that one call can take, from the lookup of the
+    /// server's name to the end of the answer: the connect timeout, the head
+    /// timeout, and the body budget of `size`. `size` is the length of the
+    /// request's body for a report call or the registration, and the blob's
+    /// size for one attempt of a content download. A call with a small body
+    /// gets 2 minutes and 31 seconds.
     pub fn report_budget(&self, size: u64) -> Duration {
         self.connect
             .saturating_add(self.response)
@@ -144,14 +145,10 @@ impl Retry {
     }
 
     /// The longest time that a read of a blob of `size` bytes can take
-    /// before it fails: every attempt with all of its timeouts, and every
-    /// wait between them. It leaves out the lookup of the server's name and
-    /// the send of the request's head, which have no timeout of their own.
+    /// before it fails: every attempt with its whole
+    /// [`Timeouts::report_budget`], and every wait between them.
     pub fn worst_case(&self, timeouts: &Timeouts, size: u64) -> Duration {
-        let attempt = timeouts
-            .connect
-            .saturating_add(timeouts.response)
-            .saturating_add(timeouts.body_budget(size));
+        let attempt = timeouts.report_budget(size);
         (1..self.attempts).fold(attempt.saturating_mul(self.attempts), |total, retry| {
             total.saturating_add(self.delay(retry))
         })
@@ -253,19 +250,24 @@ impl ServerClient {
         })
     }
 
-    /// Sends `GET` for `path` under the agent API, with `credential` in the
-    /// `Authorization` header. The answer's body must arrive within
-    /// `body_budget` of its head.
+    /// Sends `GET` for the blob of `size` bytes at `path` under the agent
+    /// API, with `credential` in the `Authorization` header.
+    ///
+    /// The answer's body must arrive within [`Timeouts::body_budget`] of its
+    /// head. The whole call, from the lookup of the server's name to the end
+    /// of the answer's body, which the caller reads, must end within
+    /// [`Timeouts::report_budget`].
     fn get(
         &self,
         path: &str,
         credential: &Credential,
-        body_budget: Duration,
+        size: u64,
     ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         self.agent
             .get(format!("{}{AGENT_API}{path}", self.server_url))
             .config()
-            .timeout_recv_body(Some(body_budget))
+            .timeout_per_call(Some(self.timeouts.report_budget(size)))
+            .timeout_recv_body(Some(self.timeouts.body_budget(size)))
             .build()
             .header("Authorization", format!("Bearer {}", credential.expose()))
             .call()
@@ -431,10 +433,9 @@ impl ServerContent {
             "/deployments/{}/blobs/{}",
             self.deployment_id.0, entry.sha256
         );
-        let body_budget = self.client.timeouts.body_budget(entry.size);
         let mut response = self
             .client
-            .get(&path, &self.credential, body_budget)
+            .get(&path, &self.credential, entry.size)
             .map_err(ContentFailure::Download)?;
         let status = response.status();
         if status != ureq::http::StatusCode::OK {

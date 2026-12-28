@@ -394,7 +394,10 @@ class CheckoutTest(unittest.TestCase):
 
 
 class ShellRefusalTest(unittest.TestCase):
-    """experiment.sh run stops on a bad config before it starts any process."""
+    """experiment.sh run stops for root or a bad config before it starts any process.
+
+    A fake id gives the user ID, so the tests check the same refusals as root
+    and as a normal user."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -406,18 +409,27 @@ class ShellRefusalTest(unittest.TestCase):
             fake = self.bin / tool
             fake.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{self.calls}"\n')
             fake.chmod(0o755)
+        # The script calls id itself, so this fake does not write to calls.txt.
+        fake = self.bin / "id"
+        fake.write_text('#!/bin/sh\n[ "$*" = -u ] || exit 1\necho "$FAKE_UID"\n')
+        fake.chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_harness(self, config, **extra):
-        env = dict(self.lab.env, PATH=f"{self.bin}:{os.environ['PATH']}", **extra)
+    def run_harness(self, config, uid=1000, **extra):
+        env = dict(self.lab.env, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_UID=str(uid), **extra)
         before = sorted(p.name for p in self.lab.run_folder.iterdir())
         r = subprocess.run(["bash", str(HERE / "experiment.sh"), "run", config, "x-control"],
                            capture_output=True, text=True, env=env)
         self.assertEqual(sorted(p.name for p in self.lab.run_folder.iterdir()), before)
         self.assertFalse(self.calls.exists(), self.calls.read_text() if self.calls.exists() else "")
         return r
+
+    def test_root_is_refused(self):
+        r = self.run_harness(self.lab.write(), uid=0)
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (2, "", "Run this as your user. It uses sudo -n where it needs root.\n"))
 
     def test_a_missing_parameter_stops_the_run(self):
         r = self.run_harness(self.lab.write(runs={"x-control": self.lab.run_section(hard_cap=None)}))
@@ -1291,6 +1303,79 @@ class DiscoversTest(unittest.TestCase):
         rc, times, fault = self.check([(self.MAC, "0x5fe50630")], tshark_rc=2)
         self.assertEqual((rc, times), (3, "capture_discovers=1 tshark_rc=2\n"))
         self.assertIn("tshark exited 2", fault)
+
+
+class OursSwtpmTest(unittest.TestCase):
+    """ours swtpm tells this run's swtpm from others. A shell named swtpm stands in for it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+
+    def start(self, state_dir, name="swtpm"):
+        """Start a process called name with swtpm's arguments. It runs until stop()."""
+        exe = self.top / name
+        if not exe.exists():
+            exe.symlink_to("/bin/bash")
+        p = subprocess.Popen([exe, "-c", "echo ready; read -r _", name, "socket", "--tpm2",
+                              "--tpmstate", f"dir={state_dir}", "--terminate"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, p)
+        # Its name and arguments are in /proc once it prints.
+        self.assertEqual(p.stdout.readline(), "ready\n")
+        return p
+
+    def stop(self, p):
+        p.stdin.close()
+        p.wait()
+        p.stdout.close()
+
+    def ours(self, pid, vmdir, stubs=""):
+        """Run experiment.sh's ours swtpm. Return its result."""
+        code = (HERE / "experiment.sh").read_text()
+        body = "".join(re.search(rf"^{name}\(\) \{{.*?\}}\n(?=\S)", code, re.M | re.S).group(0)
+                       for name in ("alive", "ours"))
+        script = f"""set -uo pipefail
+            vmdir=$2
+            {body}
+            {stubs}
+            ours swtpm "$1" '' && echo yes || echo no"""
+        r = subprocess.run(["bash", "-c", script, "x", str(pid), str(vmdir)], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn(r.stdout, ("yes\n", "no\n"))
+        return r.stdout == "yes\n"
+
+    def test_the_runs_own_swtpm_is_ours(self):
+        p = self.start("/lab/uefi/tpm")
+        self.assertTrue(self.ours(p.pid, "/lab/uefi"))
+
+    def test_an_swtpm_with_another_folder_is_not_ours(self):
+        p = self.start("/lab/uefi2/tpm")
+        self.assertFalse(self.ours(p.pid, "/lab/uefi"))
+
+    def test_the_folder_is_text_and_not_a_pattern(self):
+        p = self.start("/lab/uefi/tpm")
+        for vmdir in ("/lab/*", "/lab/uef?", "/lab/uef[i]", "/lab/uef."):
+            with self.subTest(vmdir=vmdir):
+                self.assertFalse(self.ours(p.pid, vmdir))
+        p = self.start("/lab/[a]*/tpm")
+        self.assertTrue(self.ours(p.pid, "/lab/[a]*"))
+
+    def test_another_program_with_the_folder_is_not_ours(self):
+        p = self.start("/lab/uefi/tpm", name="other")
+        self.assertFalse(self.ours(p.pid, "/lab/uefi"))
+
+    def test_a_pid_that_is_gone_is_not_ours(self):
+        p = self.start("/lab/uefi/tpm")
+        self.stop(p)
+        self.assertFalse(self.ours(p.pid, "/lab/uefi"))
+
+    def test_an_swtpm_that_ends_during_the_check_is_not_ours(self):
+        p = self.start("/lab/uefi/tpm")
+        self.stop(p)
+        # The process was there for the first two reads, and not for its command line.
+        self.assertFalse(self.ours(p.pid, "/lab/uefi", stubs="alive() { true; }; cat() { echo swtpm; }"))
 
 
 class DeriveNetTest(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""Tests for the folder that check.sh writes its evidence to.
+"""Tests for the folder that check.sh writes its evidence to, and for its last lines.
 
 They run bash, source lab.conf and lib.sh, and need no root and no lab.
 """
@@ -129,6 +129,33 @@ class CheckScriptTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn('"$out"', line)
                 self.assertNotIn("checks", line)
+
+
+class CheckEndTest(unittest.TestCase):
+    """Runs the end of check.sh, from the summary on, with a check_summary.py that prints a given result."""
+
+    def end(self, result):
+        """Return the finished process and the path of the zip."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / "lab-check-x"
+        out.mkdir()
+        (Path(tmp.name) / "check_summary.py").write_text(f'print("a test line")\nprint("{result}")\n')
+        code = (HERE / "check.sh").read_text()
+        end = code[code.index("\nsummary=$out/summary.txt\n"):]
+        r = subprocess.run(["bash", "-c", f"set -euo pipefail; here=$1 out=$2\n{end}", "x", tmp.name, str(out)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        self.assertEqual(r.stderr, "")
+        self.assertTrue(Path(f"{out}.zip").is_file())
+        return r, f"{out}.zip"
+
+    def test_the_last_line_names_the_zip_after_the_result(self):
+        for result, code in (("RESULT PASS", 0), ("RESULT FAIL", 1)):
+            with self.subTest(result=result):
+                r, zip_path = self.end(result)
+                self.assertEqual(r.stdout.splitlines(),
+                                 ["a test line", result, f"The evidence zip is {zip_path}."])
+                self.assertEqual(r.returncode, code)
 
 
 if __name__ == "__main__":

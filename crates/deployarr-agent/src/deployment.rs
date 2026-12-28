@@ -47,7 +47,9 @@ use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
 use crate::folder::{self, FolderError};
 use crate::probe::WindowsProbe;
 use crate::reboot::Reboot;
-use crate::registration::{RegisterError, ServerFile, ServerFileError, write_replacing};
+use crate::registration::{
+    RegisterError, ServerFile, ServerFileError, temporary_file, write_replacing,
+};
 use crate::report::{self, EndReports, Reporter, ServerEvents, Settings};
 use crate::server::{CaError, ConfigError, ServerClient, ServerContent, read_config};
 use crate::service::{self, ServiceControl};
@@ -172,6 +174,9 @@ pub enum CreateError {
     Protect(FolderError),
     /// The state folder already holds a state file.
     Exists(PathBuf),
+    /// A file that an interrupted `install --config` left could not be
+    /// deleted. The error names the file.
+    Leftover(io::Error),
     /// The random bytes of the deployment ID could not be made.
     Random(windows::core::Error),
     /// The state folder could not be created.
@@ -195,6 +200,10 @@ impl fmt::Display for CreateError {
                 "{} already holds a deployment, so the agent does not create another",
                 path.display()
             ),
+            Self::Leftover(error) => write!(
+                f,
+                "cannot delete a file that an interrupted install left: {error}"
+            ),
             Self::Random(error) => write!(f, "cannot make a deployment ID: {error}"),
             Self::Folder(error) => write!(f, "cannot create the state folder: {error}"),
             Self::Save(error) => write!(f, "cannot write the state file: {error}"),
@@ -211,14 +220,20 @@ impl std::error::Error for CreateError {}
 /// Before it looks for a state file, it creates or checks `paths.root` and
 /// `paths.log` with [`folder::ensure`].
 ///
+/// With no state file, it deletes what an interrupted [`create_from_server`]
+/// left, [`Paths::server_file`] and [`Paths::config_file`] with the temporary
+/// file of each, before it saves the state. A local deployment beside
+/// [`Paths::server_file`] would look like one from the server.
+///
 /// The run starts with no variables. With no server in M1, this is where the
 /// deployment ID comes from, and the state file keeps it.
 ///
 /// # Errors
 ///
-/// A [`CreateError`]. It fails before it writes anything when the state
-/// folder already holds a state file, and before it reads or writes anything
-/// in a folder that [`folder::ensure`] refuses.
+/// A [`CreateError`]. It fails before it writes or deletes anything when the
+/// state folder already holds a state file, and before it reads or writes
+/// anything in a folder that [`folder::ensure`] refuses. It creates no
+/// deployment when it cannot delete a leftover file.
 pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateError> {
     let text = fs::read_to_string(sequence).map_err(CreateError::Read)?;
     let sequence = AuthoredSequence::from_json(&text).map_err(CreateError::Parse)?;
@@ -234,6 +249,10 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     let state_file = paths.state.join(FileStorage::STATE);
     if state_file.exists() {
         return Err(CreateError::Exists(state_file));
+    }
+    for file in [paths.server_file(), paths.config_file()] {
+        delete(&temporary_file(&file)).map_err(CreateError::Leftover)?;
+        delete(&file).map_err(CreateError::Leftover)?;
     }
     let deployment = new_deployment_id().map_err(CreateError::Random)?;
     fs::create_dir_all(&paths.state).map_err(CreateError::Folder)?;
@@ -625,9 +644,10 @@ pub fn run_from_folder(
 /// server through [`ServerEvents`], and a [`Reporter`] sends a heartbeat on a
 /// timer. No step waits for the server. When the deployment finishes or
 /// fails, the run sends the events that are still queued, the result, and
-/// the CMTrace log, before it changes `service` or the folder. A report that
-/// still fails after its retries leaves a warning in the log, and the run
-/// goes on.
+/// the CMTrace log, before it changes `service` or the folder. It shortens a
+/// failure's reason that is too large to send, with a note at its end, and the
+/// log holds the whole reason. A report that still fails after its retries
+/// leaves a warning in the log, and the run goes on.
 ///
 /// When the deployment finishes, the run deletes `service`, and then the
 /// Deployarr folder `paths.root` with [`remove`]. The log stays. When the
@@ -693,7 +713,7 @@ pub(crate) fn run_with_settings(
     // A run that restarts Windows or stops on another error drops the
     // reporter, and the next run sends what the queue still holds.
     if let (Some(reporter), Some(end)) = (reporter, end) {
-        report_end(reporter, &end, paths, &mut log);
+        report_end(reporter, end, paths, &mut log);
     }
     match result {
         Ok(Ended::Finished(deployment)) => clean_up(deployment, paths, service, &mut log),
@@ -721,9 +741,15 @@ pub(crate) fn run_with_settings(
 }
 
 /// Sends the reports at the end of a run with `reporter`: the events that are
-/// still queued, `result`, and the CMTrace log as it is now. Each report that
-/// fails leaves a warning in the log, which stays on the PC.
-fn report_end(reporter: Reporter, result: &DeploymentResult, paths: &Paths, log: &mut Log) {
+/// still queued, `result`, and the CMTrace log as it is now. A result that is
+/// too large is shortened first, with a warning that the uploaded log holds
+/// too. Each report that fails leaves a warning in the log, which stays on
+/// the PC.
+fn report_end(reporter: Reporter, result: DeploymentResult, paths: &Paths, log: &mut Log) {
+    let (result, warning) = report::fit_result(result, report::RESULT_BYTES);
+    if let Some(warning) = warning {
+        log.note(Severity::Warning, &warning);
+    }
     let log_file = paths.log.join(LOG_FILE);
     let bytes = match report::read_log(&log_file) {
         Ok(bytes) => Some(bytes),
@@ -739,7 +765,7 @@ fn report_end(reporter: Reporter, result: &DeploymentResult, paths: &Paths, log:
         events,
         result,
         log: upload,
-    } = reporter.finish(result, bytes.as_deref());
+    } = reporter.finish(&result, bytes.as_deref());
     let mut sent = true;
     if let Err(error) = events {
         sent = false;

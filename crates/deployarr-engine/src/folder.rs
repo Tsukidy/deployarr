@@ -14,7 +14,7 @@ use crate::state::{DeploymentId, StepFailure};
 ///
 /// An `AddProvisioningPackage` step names its package with a `SecretRef`.
 /// The server finds the add-on and the field from the deployment and the
-/// node, as it does for a `ServerCall`. M2 adds how the server delivers the
+/// node, as it does for a `ServerCall`. M8 adds how the server delivers the
 /// secret. Tests use [`crate::fake::FakeSecrets`].
 pub trait Secrets {
     /// The bytes of the secret that `secret` names for the step `node` of

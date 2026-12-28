@@ -16,6 +16,8 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::db;
+
 /// Stores each event of a batch whose number the deployment `id` has not
 /// stored yet, all in one transaction. An event under a number that the
 /// server already holds is left out, and the stored one stays.
@@ -43,6 +45,7 @@ pub async fn record_events(
         .bind(now.unix_timestamp())
         .execute(&mut *write)
         .await
+        .map_err(db::write_error)
         .context("store an event")?;
     }
     write.commit().await.context("store events")
@@ -55,6 +58,7 @@ pub async fn heartbeat(pool: &SqlitePool, id: Uuid, now: OffsetDateTime) -> anyh
         .bind(id.to_string())
         .execute(pool)
         .await
+        .map_err(db::write_error)
         .context("record a heartbeat")?;
     Ok(())
 }
@@ -88,6 +92,7 @@ pub async fn end(pool: &SqlitePool, id: Uuid, result: &DeploymentResult) -> anyh
     .bind(id.to_string())
     .execute(pool)
     .await
+    .map_err(db::write_error)
     .context("record a deployment's result")?;
     if updated.rows_affected() == 1 {
         return Ok(Ended::Now);
@@ -128,6 +133,99 @@ pub async fn store_log(
     .bind(now.unix_timestamp())
     .execute(pool)
     .await
+    .map_err(db::write_error)
     .context("store a deployment's log")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sequences;
+    use crate::testing::{TestDir, sequence_json, times_out_then_succeeds};
+    use deployarr_core::sequence::AuthoredSequence;
+
+    /// A server's database that holds one running deployment, and the
+    /// deployment's ID.
+    async fn running_deployment(dir: &TestDir) -> (SqlitePool, Uuid) {
+        let pool = db::open(dir.path()).await.unwrap();
+        let sequence = AuthoredSequence::from_json(&sequence_json("W11", "W11", 1)).unwrap();
+        sequences::save(&pool, sequence, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        let id = Uuid::from_u128(1);
+        sqlx::query(
+            "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, state, \
+             program, variables, credential_sha256, created_at) \
+             VALUES (?, '00:15:5D:01:02:03', '{}', 'W11', 1, 'running', '{}', '{}', ?, 0)",
+        )
+        .bind(id.to_string())
+        .bind("0".repeat(64))
+        .execute(&pool)
+        .await
+        .unwrap();
+        (pool, id)
+    }
+
+    #[tokio::test]
+    async fn an_event_batch_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("reports-events-lock");
+        let (pool, id) = running_deployment(&dir).await;
+        let events: Vec<NumberedEvent> = serde_json::from_str(
+            r#"[{"number": 1, "event": {"log": {"node": "00000000-0000-4000-8000-000000000002", "severity": "info", "text": "1"}}}]"#,
+        )
+        .unwrap();
+
+        times_out_then_succeeds(&pool, "store an event", async |pool| {
+            record_events(pool, id, &events, OffsetDateTime::now_utc()).await
+        })
+        .await;
+
+        let stored: Vec<i64> = sqlx::query_scalar("SELECT number FROM deployment_events")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, [1]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("reports-heartbeat-lock");
+        let (pool, id) = running_deployment(&dir).await;
+
+        times_out_then_succeeds(&pool, "record a heartbeat", async |pool| {
+            heartbeat(pool, id, OffsetDateTime::now_utc()).await
+        })
+        .await;
+
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_result_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("reports-result-lock");
+        let (pool, id) = running_deployment(&dir).await;
+
+        let ended = times_out_then_succeeds(&pool, "record a deployment's result", async |pool| {
+            end(pool, id, &DeploymentResult::Succeeded).await
+        })
+        .await;
+
+        assert_eq!(ended, Ended::Now);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_log_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("reports-log-lock");
+        let (pool, id) = running_deployment(&dir).await;
+
+        times_out_then_succeeds(&pool, "store a deployment's log", async |pool| {
+            store_log(pool, id, b"log", OffsetDateTime::now_utc()).await
+        })
+        .await;
+
+        pool.close().await;
+    }
 }
