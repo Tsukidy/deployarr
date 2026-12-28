@@ -47,7 +47,9 @@ use crate::executor::{NoSecrets, NoServer, WindowsExecutor};
 use crate::folder::{self, FolderError};
 use crate::probe::WindowsProbe;
 use crate::reboot::Reboot;
-use crate::registration::{RegisterError, ServerFile, ServerFileError, write_replacing};
+use crate::registration::{
+    RegisterError, ServerFile, ServerFileError, temporary_file, write_replacing,
+};
 use crate::report::{self, EndReports, Reporter, ServerEvents, Settings};
 use crate::server::{CaError, ConfigError, ServerClient, ServerContent, read_config};
 use crate::service::{self, ServiceControl};
@@ -172,6 +174,9 @@ pub enum CreateError {
     Protect(FolderError),
     /// The state folder already holds a state file.
     Exists(PathBuf),
+    /// A file that an interrupted `install --config` left could not be
+    /// deleted. The error names the file.
+    Leftover(io::Error),
     /// The random bytes of the deployment ID could not be made.
     Random(windows::core::Error),
     /// The state folder could not be created.
@@ -195,6 +200,10 @@ impl fmt::Display for CreateError {
                 "{} already holds a deployment, so the agent does not create another",
                 path.display()
             ),
+            Self::Leftover(error) => write!(
+                f,
+                "cannot delete a file that an interrupted install left: {error}"
+            ),
             Self::Random(error) => write!(f, "cannot make a deployment ID: {error}"),
             Self::Folder(error) => write!(f, "cannot create the state folder: {error}"),
             Self::Save(error) => write!(f, "cannot write the state file: {error}"),
@@ -211,14 +220,20 @@ impl std::error::Error for CreateError {}
 /// Before it looks for a state file, it creates or checks `paths.root` and
 /// `paths.log` with [`folder::ensure`].
 ///
+/// With no state file, it deletes what an interrupted [`create_from_server`]
+/// left, [`Paths::server_file`] and [`Paths::config_file`] with the temporary
+/// file of each, before it saves the state. A local deployment beside
+/// [`Paths::server_file`] would look like one from the server.
+///
 /// The run starts with no variables. With no server in M1, this is where the
 /// deployment ID comes from, and the state file keeps it.
 ///
 /// # Errors
 ///
-/// A [`CreateError`]. It fails before it writes anything when the state
-/// folder already holds a state file, and before it reads or writes anything
-/// in a folder that [`folder::ensure`] refuses.
+/// A [`CreateError`]. It fails before it writes or deletes anything when the
+/// state folder already holds a state file, and before it reads or writes
+/// anything in a folder that [`folder::ensure`] refuses. It creates no
+/// deployment when it cannot delete a leftover file.
 pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateError> {
     let text = fs::read_to_string(sequence).map_err(CreateError::Read)?;
     let sequence = AuthoredSequence::from_json(&text).map_err(CreateError::Parse)?;
@@ -234,6 +249,10 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     let state_file = paths.state.join(FileStorage::STATE);
     if state_file.exists() {
         return Err(CreateError::Exists(state_file));
+    }
+    for file in [paths.server_file(), paths.config_file()] {
+        delete(&temporary_file(&file)).map_err(CreateError::Leftover)?;
+        delete(&file).map_err(CreateError::Leftover)?;
     }
     let deployment = new_deployment_id().map_err(CreateError::Random)?;
     fs::create_dir_all(&paths.state).map_err(CreateError::Folder)?;

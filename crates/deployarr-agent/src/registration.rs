@@ -257,16 +257,22 @@ impl ServerFile {
     }
 }
 
-/// Writes `bytes` to a temporary file beside `path`, flushes it, and renames
-/// it over `path`. A crash leaves the old file or the whole new one.
+/// The temporary file beside `path` that [`write_replacing`] writes. A crash
+/// can leave it.
+pub fn temporary_file(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    PathBuf::from(name)
+}
+
+/// Writes `bytes` to [`temporary_file`], flushes it, and renames it over
+/// `path`. A crash leaves the old file or the whole new one.
 ///
 /// # Errors
 ///
 /// Any error from the writes or the rename.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".new");
-    let temporary = PathBuf::from(name);
+    let temporary = temporary_file(path);
     let mut file = File::create(&temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
