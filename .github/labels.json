@@ -11,6 +11,7 @@
   {"name": "area:engine", "color": "ededed", "description": "deployarr-engine: interpreter, state file, resume"},
   {"name": "area:agent", "color": "ededed", "description": "deployarr-agent: WinPE shell and Windows service"},
   {"name": "area:server", "color": "ededed", "description": "deployarr-server: API, storage, order lookup"},
+  {"name": "area:addons", "color": "ededed", "description": "deployarr-addons, deployarr-addon-sdk, wit/, and the add-ons under addons/"},
   {"name": "area:pxe", "color": "ededed", "description": "deployarr-pxe: proxyDHCP, TFTP, boot files"},
   {"name": "area:drivers", "color": "ededed", "description": "Driver library, INF parsing, driver verification"},
   {"name": "area:ui", "color": "ededed", "description": "deployarr-ui: the web UI"},

@@ -7,7 +7,8 @@
 //! the [`Reporter`]'s thread. That thread sends the queue in batches, with
 //! retries, and a heartbeat on a timer. A step never waits for the server.
 //! An event too large for a batch goes with only the start of its text,
-//! marked as truncated.
+//! marked as truncated. A failed result with a reason that is too large goes
+//! with only the start of it and a note.
 //!
 //! The queue file outlives a restart of Windows and a crash, so the next run
 //! sends the events that the server has neither accepted nor refused, under
@@ -28,6 +29,7 @@ use deployarr_core::agent_api::{
     self as api, Credential, DeploymentResult, EventBatch, HEARTBEAT_INTERVAL_SECS, NumberedEvent,
 };
 use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
+use serde::Serialize;
 
 use crate::registration::write_replacing;
 use crate::server::{ReportBody, ReportMethod, Retry, ServerClient};
@@ -58,6 +60,14 @@ const BATCH_FRAME: usize = br#"{"events":[]}"#.len();
 /// The most bytes of one event, as JSON: what fits in a batch of its own. A
 /// longer event is shortened before it is queued.
 const EVENT_BYTES: usize = BATCH_BYTES - BATCH_FRAME;
+
+/// The most bytes of the deployment's result, as JSON. A longer failed result
+/// is shortened before it is sent. The server refuses a result over 2 MiB.
+pub const RESULT_BYTES: usize = BATCH_BYTES;
+
+/// The end of a reason that the agent shortened.
+const SHORTENED_NOTE: &str =
+    " [The agent shortened this reason. The CMTrace log holds the whole reason.]";
 
 /// The most bytes of the CMTrace log that the agent uploads, the server's
 /// limit. A longer log is sent as its last this many bytes.
@@ -385,9 +395,9 @@ fn take_batch(queue: &VecDeque<NumberedEvent>) -> Vec<NumberedEvent> {
     batch
 }
 
-/// The bytes of `event` as JSON.
-fn json_size(event: &NumberedEvent) -> usize {
-    serde_json::to_vec(event).map_or(0, |json| json.len())
+/// The bytes of `value` as JSON.
+fn json_size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(0, |json| json.len())
 }
 
 /// `event` as the agent queues and sends it, at most `limit` bytes of JSON.
@@ -417,8 +427,18 @@ fn admit(event: NumberedEvent, limit: usize, warnings: &mut Vec<String>) -> Opti
         ));
         return None;
     }
-    // The most bytes of text that fit. JSON writes each byte of text as at
-    // least one byte, so more than `limit` never fits.
+    let fitting = most_fitting(limit, fits);
+    warnings.push(format!(
+        "{what}, so the server gets only the start of its text, marked as truncated. This log holds the whole text."
+    ));
+    Some(shortened(fitting))
+}
+
+/// The most bytes of text for which `fits` holds, when the JSON of the text
+/// and what is around it has at most `limit` bytes. It is 0 when no text fits.
+fn most_fitting(limit: usize, fits: impl Fn(usize) -> bool) -> usize {
+    // JSON writes each byte of text as at least one byte, so more than
+    // `limit` never fits.
     let (mut fitting, mut too_many) = (0, limit + 1);
     while too_many - fitting > 1 {
         let middle = fitting + (too_many - fitting) / 2;
@@ -428,10 +448,34 @@ fn admit(event: NumberedEvent, limit: usize, warnings: &mut Vec<String>) -> Opti
             too_many = middle;
         }
     }
-    warnings.push(format!(
-        "{what}, so the server gets only the start of its text, marked as truncated. This log holds the whole text."
-    ));
-    Some(shortened(fitting))
+    fitting
+}
+
+/// `result` as the agent sends it, at most `limit` bytes of JSON, and a
+/// warning for the CMTrace log when the agent shortened it.
+///
+/// A result that fits is returned as it is. A longer one keeps as much of the
+/// start of its reason as fits, cut between two characters, and ends with a
+/// note that the agent shortened it. The warning holds the reason's size and
+/// none of its text. `limit` must leave room for the note.
+pub fn fit_result(result: DeploymentResult, limit: usize) -> (DeploymentResult, Option<String>) {
+    let size = json_size(&result);
+    let reason = match &result {
+        DeploymentResult::Failed { reason } if size > limit => reason,
+        _ => return (result, None),
+    };
+    let shortened = |kept| DeploymentResult::Failed {
+        reason: format!(
+            "{}{SHORTENED_NOTE}",
+            &reason[..reason.floor_char_boundary(kept)]
+        ),
+    };
+    let fitting = most_fitting(limit, |kept| json_size(&shortened(kept)) <= limit);
+    let warning = format!(
+        "the reason of the deployment's failure is {} bytes, which makes a result of {size} bytes of JSON, and the agent sends at most {limit}, so the server gets only the start of the reason, with a note at its end. This log holds the whole reason.",
+        reason.len()
+    );
+    (shortened(fitting), Some(warning))
 }
 
 /// The number, the kind, and the node of `event`, for a warning. It holds none

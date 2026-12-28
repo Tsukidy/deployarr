@@ -26,6 +26,7 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tokio::io::AsyncWriteExt;
 
+use crate::db;
 use crate::pki::sync_dir;
 
 /// The folder under the data folder that holds the content store.
@@ -190,6 +191,7 @@ pub async fn upload(
     .bind(uploaded_at.unix_timestamp())
     .execute(pool)
     .await
+    .map_err(db::write_error)
     .context("name a file in the content library")?;
     Ok(blob)
 }
@@ -297,8 +299,7 @@ fn content_refs(program: &Program) -> Vec<&ContentRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
-    use crate::testing::TestDir;
+    use crate::testing::{TestDir, times_out_then_succeeds};
     use deployarr_core::action::ReadinessDefaults;
     use deployarr_core::image::Images;
     use deployarr_core::plan::{Expansions, plan};
@@ -516,6 +517,24 @@ mod tests {
         );
         // The blob that `b.ps1` named before stays in the store.
         assert!(store.path(&sha256_of(b"b")).exists());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("content-lock-timeout");
+        let pool = db::open(dir.path()).await.unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let name = name("a.txt");
+
+        let context = "name a file in the content library";
+        let blob = times_out_then_succeeds(&pool, context, async |pool| {
+            let now = OffsetDateTime::now_utc();
+            upload(pool, &store, &name, Body::from("abc"), now).await
+        })
+        .await;
+
+        assert_eq!(blob.sha256.to_string(), ABC);
         pool.close().await;
     }
 }

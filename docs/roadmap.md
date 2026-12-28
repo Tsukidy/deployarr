@@ -4,7 +4,7 @@ This page lists the build order for deployarr. Each milestone ends in a check th
 
 ## Test lab
 
-From milestone 1 on, every check that needs a PC or a VM runs in a lab that `xtask lab` drives. M-A's checks, and other checks that need only containers, run in CI. The lab is a separate network, so a mistake cannot erase a real PC.
+From milestone 1 on, every check that needs a PC or a VM runs in a lab that the scripts in [`tools/lab/`](../tools/lab/) drive, as [Set up the PXE lab](lab-setup.md) says. M-A's checks, and other checks that need only containers, run in CI. The lab is a separate network, so a mistake cannot erase a real PC.
 
 - The lab host is a Linux machine with KVM. Hyper-V is not a lab host, for two reasons. The [M3 check](#m3-bare-metal-deployment-from-boot-media) needs a BIOS VM that finishes with Windows 11. Microsoft's page [Should I create a generation 1 or 2 virtual machine in Hyper-V?](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/plan/should-i-create-a-generation-1-or-2-virtual-machine-in-hyper-v) shows that a BIOS VM on Hyper-V is a generation 1 VM. The page marks Windows 11 as unsupported on generation 1. The [M6 check](#m6-drivers) needs virtio disk, network, and balloon devices. The page's device table lists no virtio device.
 - UEFI test VMs use QEMU with OVMF firmware that has Secure Boot on and Microsoft's keys enrolled. Legacy BIOS test VMs use SeaBIOS.
@@ -172,6 +172,7 @@ Scope:
 - Prototype first. Answer the six questions in [Risks to settle with a prototype first](architecture/pxe.md#risks-to-settle-with-a-prototype-first) on an OVMF Secure Boot VM and a SeaBIOS VM, using a minimal proxyDHCP and TFTP server and packet captures. Try the single-stage chain (`bootmgfw.efi` and option 252) and ConfigMgr's two-stage chain (`wdsmgfw.efi` or `wdsnbp.com` with option 250, then the boot manager with option 252). Try boot programs signed with the 2011 and 2023 certificates.
 - Choose the single-stage or two-stage chain, or switch to the fallbacks in [Architecture](architecture/pxe.md#risks-to-settle-with-a-prototype-first), and record the choice and the captures in the architecture.
 - Then build the proxyDHCP service, the TFTP server, boot file choice by client architecture, the no-reply rule for PCs whose deployment succeeded, and the PXE settings page.
+- The check of a sequence against the WinPE optional components of a boot image, with a warning at save and a refusal at registration. See [Boot image](architecture/boot-image.md#boot-image).
 
 Check:
 - Both VM types PXE-boot WinPE from deployarr with no key press while a separate DHCP server hands out addresses.
@@ -181,10 +182,11 @@ Check:
 - A TFTP test suite covers option-less requests, window size clamping, a retransmitted request, an ACK in the middle of a window, and a missing file.
 - The time to transfer `boot.wim` is measured and recorded with the image size, the network speed, and each block and window size tried.
 - As many VMs as the lab host can run, and at least four, PXE-boot at the same time. Each one reaches WinPE. The time each takes to load `boot.wim` is recorded next to the time for one VM alone, to show how load time grows with the number of PCs.
+- One real PC of the kind the owner builds PXE-boots from deployarr with Secure Boot on, beside a separate DHCP server. It deploys with a pre-staged record and the key from its sticker.
 
 ### M-A. Add-on host
 
-M-A starts when M2 passes and runs alongside M3 and M4. It needs only the server. M5 waits for it, because SQL order lookup is an add-on. See [Add-ons](architecture/add-ons.md#add-ons).
+M-A starts when M2 passes and runs alongside M3 and M4. It needs only the server and the agent of M2. M5 waits for it, because SQL order lookup is an add-on. See [Add-ons](architecture/add-ons.md#add-ons).
 
 Scope:
 - The `deployarr-addons` crate, with `AddOnHost` as its only public item. It holds these:
@@ -195,6 +197,7 @@ Scope:
   - the operation journal and `reconcile`
   - the store of each add-on and the job queue
   - connections and HTTP egress
+- The agent API's route for a `ServerCall` step, which calls the add-on's `steps.call`, and the agent's side of the call. See [What runs on the PC](architecture/add-ons.md#what-runs-on-the-pc).
 - `wit/`, with the packages, `wit/levels.toml`, and `wit/PENDING_CHANGES.md`.
 - `deployarr-addon-sdk`, and `cargo xtask addon new`, `pack`, and `sign`.
 - The Add-ons screen, the review dialog, settings forms rendered from a schema, and the Trust page.
@@ -225,7 +228,7 @@ Check:
 - Spike. The `wasmparser` caps refuse the 485,757-byte component with 20,000 blocks and 20,000 locals before any compile. The spike records the compile time and memory at each cap and sets the three cap values (item 12).
 - Spike. A `Pure` call that reads the wall clock, the monotonic clock, and 32 random bytes returns the same values in two runs (item 11).
 - A test kills the server at every phase of install, upgrade, rollback, and uninstall. After each restart the add-on is at the old version or the new one, never between. `reconcile` leaves no stray staged package and no open operation, except one that waits for deployments. The data directory holds no compiled code after any step (item 5).
-- An upgrade waits for a running deployment. Force for the same package takes over the waiting operation and commits. In a second run, `cancel` abandons it, and Roll back and Uninstall then proceed (item 14).
+- An upgrade waits for a running deployment. Force for the same package takes over the waiting operation and commits while that deployment runs. In a second run, `cancel` abandons the waiting upgrade while the deployment runs. The deployment then ends, and the admin saves a version of its task sequence with no step of the add-on. Roll back and Uninstall then proceed with no conflict (item 14).
 - Package tests cover a changed byte, a trusted comment for another ID, a key outside its scope, a revoked key, a revoked hash, a lower bundle version, an entry named `../x`, a link entry, a duplicate entry, and an oversized payload. The server refuses each with its own error. It refuses an unsigned package, which then installs after the setting and the confirmation, and shows as Unsigned.
 - The server refuses a manifest with an unknown key, with one case per table and per field kind. One case is `allow_write = true` on a `sql_text` field (item 10).
 - `stage` refuses a package that holds the 485,757-byte component from the spike check, before any compile. The server refuses the same component at start, before any compile (item 12).
@@ -263,16 +266,17 @@ Check:
 - On PostgreSQL, MySQL, and MariaDB, the integration tests check the [write guards](architecture/order-lookup.md#write-guards) with an account that may write. Named queries that run `INSERT`, `TRUNCATE TABLE`, and `DROP TABLE` each fail and leave the data unchanged (item 2). A named query that sets the session to read-write, or one that starts a read-write transaction, does not let the next named query on the same connection write. A named query that holds two statements fails and changes nothing. These tests send their named queries to the engine guard without the `SELECT` check, so a server that skips the `ROLLBACK` fails them on MariaDB.
 - On SQL Server, `TRUNCATE TABLE orders` and `DROP TABLE orders`, saved as named queries, run with an account that may write. The test records whether the rollback restored the table and its rows. If it did not, the rollback leaves the design, and [Write guards](architecture/order-lookup.md#write-guards) says so (item 2).
 - A parameter that holds `'; DROP TABLE orders; --` is bound and returns no row.
-- The host refuses to save a `sql_text` setting with two statements, or with a parameter that the field does not declare. A guest that names a query path that is not one of its `sql_text` settings gets `no-such-query`.
+- The host refuses to save a `sql_text` setting with a second statement after a semicolon, or with a parameter that the field does not declare. A guest that names a query path that is not one of its `sql_text` settings gets `no-such-query`.
 - On MySQL and MariaDB, the host refuses to save a `sql_text` setting that fails the `SELECT` check, and names the reason. Tests of the check refuse `SET STATEMENT tx_read_only=0 FOR TRUNCATE TABLE orders`, a `BEGIN NOT ATOMIC` block, and an `IF` block. They refuse each one bare, after a leading comment, and inside an executable comment. They also refuse `#x`, a carriage return, `SELECT 1`, a line feed, and then a `BEGIN NOT ATOMIC` block. They accept `SELECT` and `WITH ... SELECT`.
 - A VM whose baseboard serial is in the test order table deploys the order's OS with no input.
 - A VM with an unknown serial stops at the order number prompt, deploys after the number is typed, and does not touch its disk before that.
 - A VM with only placeholder serials never reaches the add-on's identity resolver.
 - A resolver that returns a `matched_on` kind that the server did not send is an error in the trace, and the chain moves on (item 4).
 - A resolver that sleeps past its deadline counts as an error, and the chain moves on.
-- With the add-on disabled, the chain skips its resolvers, the trace says so, and an unknown VM reaches the no-match screen with its disk untouched.
+- With the add-on disabled and no `ManualList` in the chain, the server skips the add-on's resolvers, the trace says so, and an unknown VM reaches the no-match screen with its disk untouched.
 - With the add-on not installed, a VM with no pre-staged record shows the manual list and deploys the task sequence picked there. The server opens no connection besides its own SQLite file. The base binary holds the drivers and uses none.
 - With a chain of only the pre-staged record, an unknown VM stops at the no-match screen, and its disk is untouched.
+- One real PC of the kind the owner builds, with no pre-staged record, deploys from its order. It deploys once by its baseboard serial, if the board has a usable one, and once by the order number.
 
 ### M6. Drivers
 
@@ -286,13 +290,16 @@ Check:
 - A VM with virtio disk, network, and balloon devices deploys with drivers that come only from the library. `VerifyDrivers` reports no problem devices.
   - On the lab's Windows 11 VMs, the library also holds `fwcfg/w11/amd64` of virtio-win 0.1.302, for QEMU's `fw_cfg` device, `ACPI\QEMU0002`. Without a driver, the device has problem code 28, which `VerifyDrivers` would report (inferred). The package cleared that code in a lab run on a copy of the `uefi` VM's disk with Secure Boot on ([Result](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md#result), [What is inferred](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md#what-is-inferred), [What changes in deployarr](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md#what-changes-in-deployarr), item 1).
 - After the balloon driver is removed from the library, the next deployment's `VerifyDrivers` reports that device with its hardware ID and applies the configured policy.
+- One real PC of the kind the owner builds deploys with drivers that come only from the library. The run records what `VerifyDrivers` reports.
 
 ### M7. Applications
 
 Scope:
 - The application library, including the MSI reader, success codes, reboot behavior, detection rules, and dependencies.
+- The Applications screen, where an admin uploads an app's files and sets its command, detection rule, and dependencies. The admin tests a detection rule with an agent command on a PC that the admin picks ([Owner input on #12](https://github.com/Tsukidy/deployarr/issues/12#issuecomment-8044632030)). See [Screens](architecture/web-ui.md#screens).
 - App lists that come from a task sequence, a pre-staged record, or an order column.
 - The `InstallUpdates` step for Windows Update and WSUS, with its passes, reboots, and policy restore, enabled in the built-in Windows client template after applications. See [Windows Update](architecture/windows-update.md#windows-update).
+- The built-in Windows client template. M7 ships it, and [M8](#m8-task-sequence-editor-and-management-ui) adds its `ApplyJoinProfile` join slots.
 
 Check:
 - A lab deployment installs four apps:
@@ -306,8 +313,8 @@ Check:
 - Tests with a fake Windows Update Agent cover an update that fails once and then installs, an update that still fails at `max_passes` under each `missing` value, a failed search, a phase past its time limit, and a crash in each phase. The pass count and the saved policy values survive every reboot and crash.
 
 Scope of BitLocker:
-- `EnableBitLocker` and `SuspendBitLocker`: their types in `deployarr-core`, the compiler rule for a `Restart` into WinPE after `EnableBitLocker`, the server's Home and Server rules, and the agent's calls to `Win32_EncryptableVolume` in the full OS. See [BitLocker](architecture/bitlocker.md#bitlocker).
-- Both actions in `crates/deployarr-core/tests/data/windows-11-pro.json`, the sample that uses every action ([#185](https://github.com/Tsukidy/deployarr/issues/185)).
+- On `main`: the types of `EnableBitLocker` and `SuspendBitLocker` in `deployarr-core`, the compiler rule for a `Restart` into WinPE after `EnableBitLocker`, and both actions in `crates/deployarr-core/tests/data/windows-11-pro.json`, the sample that uses every action ([#185](https://github.com/Tsukidy/deployarr/issues/185)). The server's Server rule is also on `main` ([#561](https://github.com/Tsukidy/deployarr/issues/561)).
+- Remaining: the server's Home rule ([#1111](https://github.com/Tsukidy/deployarr/issues/1111)), and the agent's calls to `Win32_EncryptableVolume` in the full OS for both actions ([#1112](https://github.com/Tsukidy/deployarr/issues/1112), [#1113](https://github.com/Tsukidy/deployarr/issues/1113), [#1114](https://github.com/Tsukidy/deployarr/issues/1114)). See [BitLocker](architecture/bitlocker.md#bitlocker).
 
 Check of BitLocker:
 - On the UEFI VM, which runs Pro, a sequence with an `EnableBitLocker` step that sets `wait_secs` finishes. The OS volume is then fully encrypted with protection on. Its key protectors are one TPM protector and one numerical password. The run records the volume's conversion status and protection status when the step started, and whether `ProtectKeyWithTPM` succeeded.
@@ -328,6 +335,7 @@ Scope:
 - Version history with a diff view, and templates.
 - The monitoring dashboard.
 - Join profiles for a workgroup and a domain, and the join kinds that add-ons declare.
+- The agent API's route that gives a running deployment one secret input when a step needs it, and the agent's `AddProvisioningPackage`. The input is the join password of a profile or the secret file of an `AddProvisioningPackage` step. See [What runs on the PC](architecture/add-ons.md#what-runs-on-the-pc).
 - The domain join check. With a `Domain` profile, the agent fails the deployment in the full OS when the PC did not join the profile's domain. See [Directory join](architecture/directory-join.md#directory-join).
 - Step kinds from add-ons in the palette, forms drawn from their schemas, the read-only view of a step whose add-on is unavailable, and plan errors. See [Task sequences stay loadable](architecture/add-ons.md#task-sequences-stay-loadable).
 - Export and import of task sequences, with the descriptors of their add-on steps and the derived list of the add-ons they need.
@@ -347,14 +355,15 @@ Check:
 - The UEFI VM deploys again with a `Domain` profile that names the lab domain by its NetBIOS name. The domain join check passes. See [Directory join](architecture/directory-join.md#directory-join).
 - The BIOS VM, which runs Home, has no pre-staged record, so lookup reaches its order row by baseboard serial. The row sets a `Domain` profile. The deployment stops before the disk changes, and its error names the edition ID and the profile.
 - The server refuses to save a sequence that applies a Server image and sets an Entra ID join profile, and the error names the installation type and the profile. It refuses a pre-staged record that sets that profile for such a sequence the same way.
-- A human checks Entra ID join and Autopilot registration on Pro against a test tenant, because the lab has no tenant. Home supports neither (see [Directory join](architecture/directory-join.md#directory-join)).
+- A human checks Entra ID join and Autopilot registration on Pro against a test tenant, because the lab has no tenant. The PC is a real PC of the kind the owner builds, and deployarr deploys it for the Entra ID join and for the Autopilot registration. Home supports neither (see [Directory join](architecture/directory-join.md#directory-join)).
 - The lowered program for `deployarr.entra-join` holds one `AddProvisioningPackage` step and no command. Planning refuses a test add-on that expands to a `RunCommand` naming the enrollment package (item 9).
 - On the UEFI VM, which runs Pro, a step that sets `JoinProfile` from a `Workgroup` profile to a join profile from an add-on fails, and so does one that sets it from an add-on's profile to `Domain`. A step that switches from `Workgroup` to `Domain` before the unattend file is written passes. See [Directory join](architecture/directory-join.md#directory-join).
 - On the UEFI VM, a step after the `ApplyUnattend` step that switches `JoinProfile` from `Workgroup` to `Domain` fails, and so does one that switches from `Domain` to `Workgroup`. The error says that the join profile is fixed. See [Directory join](architecture/directory-join.md#directory-join).
 - Disable `deployarr.entra-join`. The sequence that uses it opens, shows the step read-only, exports, and imports on a second server that never had the add-on. A deployment with it stops at the lookup screen with the reason, and its disk is untouched. Disable the step, and the sequence deploys.
 - Upgrade `deployarr.autopilot` from a version with step config version 1 to one with version 2 while a deployment runs. The running deployment finishes on its frozen program. The next one deploys with the migrated config. The saved task sequence version is byte for byte the same before and after.
 - Roll the upgrade back. The add-on's store matches its snapshot.
-- The server refuses to uninstall the add-on, and the refusal lists the sequence, the join profile, and the chain entry that use it.
+- The server refuses to uninstall `deployarr.autopilot`, and the refusal lists the sequence and the join profile that use it.
+- The server refuses to uninstall a test add-on that has a resolver, a step kind, and a join kind. The refusal lists the sequence, the join profile, and the chain entry that use it.
 - The MDT importer turns the 8456 `Client.xml` into a draft that passes `validate`, with a note for each step that it could not convert and for each `<defaultVarList>` entry that a converted step drops, such as Restart computer's `MessageTimeout`. No note holds a value. See [Core data shapes](architecture/mdt-importer.md#core-data-shapes).
 
 ### M9. Hardening and release
@@ -376,6 +385,11 @@ Check:
 - An add-on built at the frozen level 1 installs on the release build. The release build refuses a level 0 build and shows both ranges.
 - A restore on a clean server brings back every add-on, enabled as before, with its data.
 - The installer, run against a server with an add-on that the new version cannot serve, names the add-on and stops for confirmation.
+- No admin route except the sign-in answers without a session.
+- After a deployment with a known local admin password, product key, and join password, a search of the server's database files finds none of them.
+- The container image starts with an empty volume and shows the sign-in page. A new container on the same volume keeps the CA and the accounts.
+- Two `ReadyToUse` deployments get different local admin passwords.
+- The audit log names the account and the time of a sign-in, a saved sequence, and a reveal of a secret.
 
 ## After the first release
 
@@ -384,6 +398,7 @@ None of these are scheduled yet:
 - BitLocker protectors that need a PIN or a startup key
 - user state migration, the refresh scenario, and in-place upgrades
 - image capture
+- servicing of WinPE bases with DISM on a Windows server
 - offline update and language packages
 - local Group Policy packs, which an add-on step kind may provide
 - an auto-logon session for installers that fail as LocalSystem

@@ -5,11 +5,12 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_platform_verifier::Verifier;
+use sqlx::SqlitePool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -56,6 +57,36 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Runs `write` while another connection of `pool` holds the write lock past
+/// a short busy timeout, and checks that it fails with the clear error of
+/// [`crate::db::write_error`] under `context`. Then releases the lock, runs
+/// `write` again, and returns what it did.
+pub async fn times_out_then_succeeds<T: std::fmt::Debug>(
+    pool: &SqlitePool,
+    context: &str,
+    write: impl AsyncFn(&SqlitePool) -> anyhow::Result<T>,
+) -> T {
+    // The server's own options, with a busy timeout that a test can wait out.
+    let options = pool.connect_options().as_ref().clone();
+    let quick = SqlitePool::connect_with(options.busy_timeout(Duration::from_millis(100)))
+        .await
+        .expect("open the database again");
+    let lock = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("take the write lock");
+    let error = write(&quick).await.expect_err("the write lock is held");
+    lock.rollback().await.expect("release the write lock");
+    let error = format!("{error:#}");
+    assert!(error.starts_with(&format!("{context}: ")), "{error}");
+    assert!(error.contains("held the write lock"), "{error}");
+    assert!(!error.contains("database is locked"), "{error}");
+
+    let done = write(&quick).await.expect("the write lock is free");
+    quick.close().await;
+    done
 }
 
 /// A client that trusts `ca` and nothing else.

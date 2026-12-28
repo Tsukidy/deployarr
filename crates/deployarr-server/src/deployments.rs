@@ -508,6 +508,7 @@ pub async fn authorize(
         .bind(given.to_string())
         .execute(pool)
         .await
+        .map_err(db::write_error)
         .context("record a deployment's first call")?;
         if marked.rows_affected() == 0 {
             return Ok(false);
@@ -575,7 +576,7 @@ fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{TestDir, script_sequence_json};
+    use crate::testing::{TestDir, script_sequence_json, times_out_then_succeeds};
     use axum::body::Body;
     use std::time::Duration;
 
@@ -818,6 +819,24 @@ mod tests {
             matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
             "{again:?}"
         );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_first_call_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("deployments-authorize-lock");
+        let pool = pre_staged_pool(&dir).await;
+        let Outcome::Created(registered) = register_pc(&pool).await.unwrap() else {
+            panic!("no deployment");
+        };
+
+        let context = "record a deployment's first call";
+        let authorized = times_out_then_succeeds(&pool, context, async |pool| {
+            authorize(pool, registered.deployment_id.0, &registered.credential).await
+        })
+        .await;
+
+        assert!(authorized);
         pool.close().await;
     }
 }

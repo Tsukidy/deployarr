@@ -63,6 +63,10 @@ pub const AGENT_API: &str = "/api/v1/agent";
 /// gets 413. The agent keeps its batches at or under 1 MiB.
 pub const EVENTS_LIMIT: usize = 2 * 1024 * 1024;
 
+/// The largest deployment result that the agent API takes, in bytes. A larger
+/// one gets 413. The agent keeps its result at or under 1 MiB.
+pub const RESULT_LIMIT: usize = 2 * 1024 * 1024;
+
 /// The largest final log that the agent API takes, in bytes. A larger one
 /// gets 413.
 pub const LOG_LIMIT: usize = 32 * 1024 * 1024;
@@ -123,7 +127,10 @@ pub fn router(state: AppState) -> Router {
             post(post_events).layer(DefaultBodyLimit::max(EVENTS_LIMIT)),
         )
         .route("/deployments/{id}/heartbeat", post(post_heartbeat))
-        .route("/deployments/{id}/result", put(put_result))
+        .route(
+            "/deployments/{id}/result",
+            put(put_result).layer(DefaultBodyLimit::max(RESULT_LIMIT)),
+        )
         .route("/deployments/{id}/log", put(put_log))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(state.clone());
@@ -557,9 +564,9 @@ async fn post_heartbeat(
 /// [`DeploymentResult`] in the body as the deployment's final state.
 /// Answers 204 when the deployment was running or had already ended with
 /// the same result, and 409 with the stored result when it had ended with
-/// another, which stays. Answers 401 without the deployment's credential,
-/// 415 when the body is not marked `application/json`, or 422 when it does
-/// not parse.
+/// another, which stays. Answers 401 without the deployment's credential, 413
+/// when the body is larger than [`RESULT_LIMIT`], 415 when the body is not
+/// marked `application/json`, or 422 when it does not parse.
 async fn put_result(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2770,6 +2777,31 @@ mod tests {
             StatusCode::NO_CONTENT
         );
         assert_eq!(api.events_of(&registered).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_result_over_2_mib_is_refused_and_one_of_2_mib_is_recorded() {
+        assert_eq!(RESULT_LIMIT, 2 * 1024 * 1024);
+        let api = Api::with_record("http-report-result-limit", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let failed = |reason: &str| json!({ "failed": { "reason": reason } });
+        let frame = failed("").to_string().len();
+
+        let over = failed(&"x".repeat(RESULT_LIMIT + 1 - frame));
+        assert_eq!(over.to_string().len(), RESULT_LIMIT + 1);
+        let (status, _) = api.send_result(&registered, &over).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let (state, error, _, _) = api.reported(&registered).await;
+        assert_eq!((state.as_str(), error), ("running", None));
+
+        let reason = "x".repeat(RESULT_LIMIT - frame);
+        let largest = failed(&reason);
+        assert_eq!(largest.to_string().len(), RESULT_LIMIT);
+        let (status, _) = api.send_result(&registered, &largest).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (state, error, _, _) = api.reported(&registered).await;
+        assert_eq!(state, "failed");
+        assert!(error == Some(reason), "the stored reason differs");
     }
 
     #[tokio::test]

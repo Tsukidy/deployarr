@@ -11,6 +11,8 @@ use deployarr_core::sequence::{AuthoredSequence, TaskSequenceId};
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 
+use crate::db;
+
 /// How many times a save retries when another save took its version number
 /// first.
 const SAVE_ATTEMPTS: usize = 16;
@@ -55,7 +57,9 @@ pub async fn save(
             // Another save took this version number between the read and the
             // insert. Read the latest version again.
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {}
-            Err(error) => return Err(error).context("store a task sequence version"),
+            Err(error) => {
+                return Err(db::write_error(error)).context("store a task sequence version");
+            }
         }
     }
     bail!("other saves of the task sequence took each version number that this save tried")
@@ -127,8 +131,7 @@ pub async fn latest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db;
-    use crate::testing::TestDir;
+    use crate::testing::{TestDir, times_out_then_succeeds};
 
     fn sequence(id: &str, name: &str, version: u32) -> AuthoredSequence {
         AuthoredSequence::from_json(&crate::testing::sequence_json(id, name, version))
@@ -186,6 +189,21 @@ mod tests {
         versions.sort_unstable();
 
         assert_eq!(versions, (1..=8).collect::<Vec<u32>>());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_save_that_times_out_on_the_write_lock_gives_a_clear_error() {
+        let dir = TestDir::create("sequences-lock-timeout");
+        let pool = db::open(dir.path()).await.unwrap();
+
+        let context = "store a task sequence version";
+        let version = times_out_then_succeeds(&pool, context, async |pool| {
+            save(pool, sequence("A", "A", 1), OffsetDateTime::now_utc()).await
+        })
+        .await;
+
+        assert_eq!(version, 1);
         pool.close().await;
     }
 }
