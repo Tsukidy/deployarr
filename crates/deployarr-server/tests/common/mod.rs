@@ -4,11 +4,16 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+
+/// How long one read or write on a connection waits for the server, so a
+/// server that stops answering fails the test instead of hanging it. An open
+/// event stream sends a comment every 15 seconds, so it does not time out.
+const IO_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A new empty folder for one test. Dropping it deletes it.
 pub struct TestDir(PathBuf);
@@ -50,9 +55,12 @@ impl Drop for TestDir {
     }
 }
 
-/// Reads `/health` over HTTPS from `addr` as `localhost`, trusting `ca` and
-/// nothing else, and returns the whole response.
-pub fn get_health(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<String> {
+/// A TLS connection to the server.
+pub type Tls = StreamOwned<ClientConnection, TcpStream>;
+
+/// Connects to `addr` over TLS as `localhost`, trusting `ca` and nothing
+/// else. A read or a write fails after [`IO_TIMEOUT`].
+pub fn connect(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<Tls> {
     let mut roots = RootCertStore::empty();
     roots.add(ca).map_err(io::Error::other)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -63,7 +71,16 @@ pub fn get_health(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<S
         .with_no_client_auth();
     let name = ServerName::try_from("localhost").expect("a DNS name");
     let connection = ClientConnection::new(Arc::new(client), name).map_err(io::Error::other)?;
-    let mut tls = StreamOwned::new(connection, TcpStream::connect(addr)?);
+    let socket = TcpStream::connect(addr)?;
+    socket.set_read_timeout(Some(IO_TIMEOUT))?;
+    socket.set_write_timeout(Some(IO_TIMEOUT))?;
+    Ok(StreamOwned::new(connection, socket))
+}
+
+/// Reads `/health` over HTTPS from `addr` as `localhost`, trusting `ca` and
+/// nothing else, and returns the whole response.
+pub fn get_health(addr: SocketAddr, ca: CertificateDer<'static>) -> io::Result<String> {
+    let mut tls = connect(addr, ca)?;
     tls.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
     let mut response = Vec::new();
     // The server may close the connection without a TLS close_notify after

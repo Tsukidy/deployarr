@@ -10,11 +10,17 @@
 //! reports its events, its result, and its log to the server. A
 //! registration that the server matches to no record installs nothing.
 //!
+//! One more test does the same with a real `deployarr-server`: the service
+//! runs the deployment that the server planned from a pre-staged record, and
+//! the admin API shows its events and its result.
+//!
 //! The tests install the service and run deployments at the agent's fixed
 //! paths, so `cargo test` skips them. CI runs them on its Windows job with
 //! `cargo test -p deployarr-agent --test service -- --ignored`. They need an
-//! administrator, and no deployment at the fixed paths. They share the
-//! service and the paths, so they run one at a time.
+//! administrator, and no deployment at the fixed paths. The test with the
+//! real server needs `deployarr-server.exe` beside the agent's exe, where
+//! `cargo test --workspace` and `cargo build -p deployarr-server` put it.
+//! They share the service and the paths, so they run one at a time.
 
 #![cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 
@@ -29,10 +35,12 @@ use deployarr_agent::folder;
 use deployarr_agent::service;
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{
-    Credential, EventBatch, ManifestEntry, RegisterAnswer, Registered, Registration, Sha256,
+    Credential, Event, EventBatch, ManifestEntry, RegisterAnswer, Registered, Registration, Sha256,
+    StepEnd,
 };
 use deployarr_core::image::Images;
-use deployarr_core::lookup::IdentityKind;
+use deployarr_core::lookup::{IdentityFact, IdentityKind};
+use deployarr_core::monitor::{DeploymentState, DeploymentSummary, StoredEvent};
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::sequence::AuthoredSequence;
 use deployarr_core::store::Vars;
@@ -41,6 +49,7 @@ use serde_json::{Value as Json, json};
 use sha2::Digest;
 
 mod agent_api;
+mod real_server;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_deployarr-agent");
 
@@ -516,8 +525,8 @@ impl Drop for ServerCleanup {
     }
 }
 
-/// A new test folder, with the agent config file of `server` in it.
-fn server_folder(label: &str, server: &agent_api::TestServer) -> (PathBuf, PathBuf) {
+/// A new empty test folder.
+fn new_folder(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.subsec_nanos());
@@ -526,6 +535,12 @@ fn server_folder(label: &str, server: &agent_api::TestServer) -> (PathBuf, PathB
         std::process::id()
     ));
     std::fs::create_dir(&dir).expect("create the test folder");
+    dir
+}
+
+/// A new test folder, with the agent config file of `server` in it.
+fn server_folder(label: &str, server: &agent_api::TestServer) -> (PathBuf, PathBuf) {
+    let dir = new_folder(label);
     let config = dir.join("agent.toml");
     std::fs::write(&config, server.agent_config()).expect("write the agent config file");
     (dir, config)
@@ -847,6 +862,151 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
     let numbers: Vec<u64> = events.keys().copied().collect();
     assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
     drop(cleanup);
+}
+
+/// The script of the real server's `RunPowerShell` step. It writes its first
+/// argument to a file.
+const REAL_SERVER_SCRIPT: &str = "param($Text, $Out)\r
+Set-Content -LiteralPath $Out -Value $Text -NoNewline\r
+";
+
+#[test]
+#[ignore = "installs the DeployarrAgent service and runs a deployment at the fixed paths. CI runs it on its Windows job."]
+fn the_service_runs_a_deployment_from_a_real_server_and_its_events_reach_it() {
+    let _serial = serial();
+    let paths = Paths::system().expect("read the Windows folder");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "{} already holds a deployment",
+        paths.state.display()
+    );
+    let dir = new_folder("real-server");
+    // The server stops before the cleanup deletes its data folder, because
+    // locals drop in reverse order.
+    let _cleanup = ServerCleanup {
+        dir: dir.clone(),
+        paths: paths.clone(),
+    };
+    let server = real_server::RealServer::start(&dir);
+
+    // The admin saves the task sequence and its content, and pre-stages this
+    // PC by one of its MAC addresses.
+    let document = json!({
+        "schema_version": 1,
+        "id": "REAL-SERVER-TEST",
+        "version": 1,
+        "name": "Real server test",
+        "default_vars": [{ "name": "Greeting", "value": "hello" }],
+        "root": {
+            "meta": meta(1),
+            "children": [
+                step(2, json!({ "run_command": {
+                    "command": format!(
+                        r#"cmd.exe /d /c "echo %Greeting%> "{}"""#,
+                        text(&dir.join("command.txt"))
+                    ),
+                    "working_dir": null,
+                } })),
+                step(3, json!({ "run_powershell": {
+                    "script": "scripts/write.ps1",
+                    "args": ["%Greeting% %Planet%", text(&dir.join("script.txt"))],
+                } })),
+            ],
+        },
+    });
+    server.post("/task-sequences", &document);
+    server.upload("scripts/write.ps1", REAL_SERVER_SCRIPT.as_bytes());
+    let mac = deployarr_agent::mac::mac_addresses()
+        .expect("read the MAC addresses")
+        .into_iter()
+        .find(|mac| {
+            let fact = IdentityFact {
+                kind: IdentityKind::Mac,
+                value: mac.clone(),
+            };
+            !fact.is_placeholder()
+        })
+        .expect("the PC has a usable MAC address");
+    server.post(
+        "/pre-staged-records",
+        &json!({
+            "mac": mac,
+            "task_sequence": "REAL-SERVER-TEST",
+            "variables": [{ "name": "Planet", "value": { "scalar": "world" } }],
+        }),
+    );
+    let log = paths.log.join(LOG_FILE);
+    let from = std::fs::metadata(&log).map_or(0, |meta| meta.len() as usize);
+
+    let install = agent(&["install", "--config", &text(&server.agent_config)]);
+    assert!(install.status.success(), "the install command failed");
+    wait_for("the service to be deleted", &log, from, || !installed());
+
+    let log_text = log_since(&log, from);
+    assert!(!paths.root.exists(), "the Deployarr folder is still there");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("command.txt"))
+            .expect("the command wrote its file")
+            .trim_end(),
+        "hello"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("script.txt")).expect("the script wrote its file"),
+        "hello world"
+    );
+    assert_eq!(
+        count(
+            &log_text,
+            "Sent the deployment's events, its result, and this log to the server"
+        ),
+        1,
+        "{log_text}"
+    );
+
+    // The server holds one deployment, which succeeded, with the start and
+    // the end of each step, each under its own number.
+    let deployments: Vec<DeploymentSummary> = server.get("/deployments");
+    assert_eq!(deployments.len(), 1, "{deployments:?}");
+    let deployment = &deployments[0];
+    assert_eq!(deployment.mac, mac);
+    assert_eq!(
+        deployment.state,
+        DeploymentState::Succeeded,
+        "{deployment:?}"
+    );
+    assert!(deployment.last_heartbeat_at.is_some(), "{deployment:?}");
+    assert_eq!(
+        count(
+            &log_text,
+            &format!("Deployment {} finished", deployment.id.0)
+        ),
+        1,
+        "{log_text}"
+    );
+    let events: Vec<StoredEvent> = server.get(&format!("/deployments/{}/events", deployment.id.0));
+    let numbers: Vec<i64> = events.iter().map(|event| event.number).collect();
+    assert_eq!(numbers, (1..=events.len() as i64).collect::<Vec<_>>());
+    let steps: Vec<(&str, String)> = events
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            Event::StepStart { node, .. } => Some(("start", node.0.to_string())),
+            Event::StepEnd {
+                node,
+                end: StepEnd::Succeeded,
+            } => Some(("succeeded", node.0.to_string())),
+            Event::StepEnd { .. } => panic!("a step did not succeed: {stored:?}"),
+            Event::Log { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("start", id_text(2)),
+            ("succeeded", id_text(2)),
+            ("start", id_text(3)),
+            ("succeeded", id_text(3)),
+        ]
+    );
 }
 
 #[test]
