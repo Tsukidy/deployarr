@@ -270,7 +270,7 @@ Check:
 - A VM with only placeholder serials never reaches the add-on's identity resolver.
 - A resolver that returns a `matched_on` kind that the server did not send is an error in the trace, and the chain moves on (item 4).
 - A resolver that sleeps past its deadline counts as an error, and the chain moves on.
-- With the add-on disabled, the chain skips its resolvers, the trace says so, and an unknown VM reaches the no-match screen with its disk untouched.
+- With the add-on disabled and no `ManualList` in the chain, the server skips the add-on's resolvers, the trace says so, and an unknown VM reaches the no-match screen with its disk untouched.
 - With the add-on not installed, a VM with no pre-staged record shows the manual list and deploys the task sequence picked there. The server opens no connection besides its own SQLite file. The base binary holds the drivers and uses none.
 - With a chain of only the pre-staged record, an unknown VM stops at the no-match screen, and its disk is untouched.
 
