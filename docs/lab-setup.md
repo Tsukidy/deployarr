@@ -331,7 +331,7 @@ The README says "Windows 10+ drivers are signed with Microsoft attestation signa
 
 ## 7. Report the result
 
-Comment on issue #25 with:
+Comment on the issue that the lab run is for, with:
 
 - the `~/deployarr-lab/checks/lab-check-<time>.zip` from step 5
 - the contents of `~/deployarr-lab/tftp/manifest.txt` from step 6
