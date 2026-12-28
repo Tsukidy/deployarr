@@ -1,6 +1,6 @@
 # Plan
 
-This page says where deployarr stands and which milestone is the current focus. [Roadmap](roadmap.md) says what each milestone builds and the check that ends it. Each milestone's epic holds its tickets.
+This page says where deployarr stands and which milestone is the current focus. [Roadmap](roadmap.md) says what each milestone builds and the check that ends it. Each milestone's epic holds its tickets, and a [full epic](agents/issue-tracker.md#when-an-epic-is-full) has a second epic under it.
 
 ## Where we are
 
@@ -26,5 +26,7 @@ The current focus is M1.
 In a session whose prompt names no label, when no ticket of the current focus is on your frontier and the next milestone has no tickets, a session with the owner present asks the owner whether to break the next milestone into tickets, before it takes other work.
 
 ## Move the focus
+
+The tickets of a [second epic](agents/issue-tracker.md#when-an-epic-is-full) count as tickets of the focus's epic here. The focus does not move while either epic has an open ticket.
 
 The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed, or to the ticket this pull request closes. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.
