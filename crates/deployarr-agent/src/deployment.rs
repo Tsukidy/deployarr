@@ -625,9 +625,10 @@ pub fn run_from_folder(
 /// server through [`ServerEvents`], and a [`Reporter`] sends a heartbeat on a
 /// timer. No step waits for the server. When the deployment finishes or
 /// fails, the run sends the events that are still queued, the result, and
-/// the CMTrace log, before it changes `service` or the folder. A report that
-/// still fails after its retries leaves a warning in the log, and the run
-/// goes on.
+/// the CMTrace log, before it changes `service` or the folder. It shortens a
+/// failure's reason that is too large to send, with a note at its end, and the
+/// log holds the whole reason. A report that still fails after its retries
+/// leaves a warning in the log, and the run goes on.
 ///
 /// When the deployment finishes, the run deletes `service`, and then the
 /// Deployarr folder `paths.root` with [`remove`]. The log stays. When the
@@ -693,7 +694,7 @@ pub(crate) fn run_with_settings(
     // A run that restarts Windows or stops on another error drops the
     // reporter, and the next run sends what the queue still holds.
     if let (Some(reporter), Some(end)) = (reporter, end) {
-        report_end(reporter, &end, paths, &mut log);
+        report_end(reporter, end, paths, &mut log);
     }
     match result {
         Ok(Ended::Finished(deployment)) => clean_up(deployment, paths, service, &mut log),
@@ -721,9 +722,15 @@ pub(crate) fn run_with_settings(
 }
 
 /// Sends the reports at the end of a run with `reporter`: the events that are
-/// still queued, `result`, and the CMTrace log as it is now. Each report that
-/// fails leaves a warning in the log, which stays on the PC.
-fn report_end(reporter: Reporter, result: &DeploymentResult, paths: &Paths, log: &mut Log) {
+/// still queued, `result`, and the CMTrace log as it is now. A result that is
+/// too large is shortened first, with a warning that the uploaded log holds
+/// too. Each report that fails leaves a warning in the log, which stays on
+/// the PC.
+fn report_end(reporter: Reporter, result: DeploymentResult, paths: &Paths, log: &mut Log) {
+    let (result, warning) = report::fit_result(result, report::RESULT_BYTES);
+    if let Some(warning) = warning {
+        log.note(Severity::Warning, &warning);
+    }
     let log_file = paths.log.join(LOG_FILE);
     let bytes = match report::read_log(&log_file) {
         Ok(bytes) => Some(bytes),
@@ -739,7 +746,7 @@ fn report_end(reporter: Reporter, result: &DeploymentResult, paths: &Paths, log:
         events,
         result,
         log: upload,
-    } = reporter.finish(result, bytes.as_deref());
+    } = reporter.finish(&result, bytes.as_deref());
     let mut sent = true;
     if let Err(error) = events {
         sent = false;

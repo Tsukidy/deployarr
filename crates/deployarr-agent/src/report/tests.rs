@@ -11,8 +11,8 @@ use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
 use uuid::Uuid;
 
 use super::{
-    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, Reporter, SENT_FILE, Settings, admit,
-    json_size, read_log, take_batch, wire,
+    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, Reporter, SENT_FILE, SHORTENED_NOTE,
+    Settings, admit, fit_result, json_size, read_log, take_batch, wire,
 };
 use crate::server::Retry;
 use crate::testing::{Request, TestDir, TestServer, id};
@@ -523,6 +523,47 @@ fn a_text_is_cut_between_two_characters_at_every_limit() {
         if let Some(next) = rest.chars().next() {
             assert!(size(log(&format!("{cut}{next}"), true)) > limit);
         }
+    }
+}
+
+#[test]
+fn a_reason_is_cut_between_two_characters_and_ends_with_the_note_at_every_limit() {
+    // The characters of the test above, enough of them for limits that leave
+    // room for the note.
+    let text = "aé€😀\"\n\u{1}z".repeat(8);
+    let failed = |reason: &str| DeploymentResult::Failed {
+        reason: reason.to_owned(),
+    };
+    let whole = json_size(&failed(&text));
+    assert_eq!(
+        fit_result(failed(&text), whole),
+        (failed(&text), None),
+        "a reason that just fits is not changed"
+    );
+    assert_eq!(
+        fit_result(DeploymentResult::Succeeded, 0),
+        (DeploymentResult::Succeeded, None)
+    );
+
+    for limit in json_size(&failed(SHORTENED_NOTE))..whole {
+        let (result, warning) = fit_result(failed(&text), limit);
+        let size = json_size(&result);
+        assert!(size <= limit, "{size} bytes, over {limit}");
+        let DeploymentResult::Failed { reason } = &result else {
+            panic!("not a failed result: {result:?}");
+        };
+        let cut = reason.strip_suffix(SHORTENED_NOTE).expect("the note");
+        // The reason keeps the longest start that fits: one more character
+        // does not.
+        let rest = text.strip_prefix(cut).expect("a start of it");
+        let next = rest.chars().next().expect("the reason was cut");
+        assert!(json_size(&failed(&format!("{cut}{next}{SHORTENED_NOTE}"))) > limit);
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.contains(&format!("is {} bytes", text.len())),
+            "{warning}"
+        );
+        assert!(!warning.contains('é'), "{warning}");
     }
 }
 
