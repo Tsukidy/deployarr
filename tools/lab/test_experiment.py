@@ -394,7 +394,10 @@ class CheckoutTest(unittest.TestCase):
 
 
 class ShellRefusalTest(unittest.TestCase):
-    """experiment.sh run stops on a bad config before it starts any process."""
+    """experiment.sh run stops for root or a bad config before it starts any process.
+
+    A fake id gives the user ID, so the tests check the same refusals as root
+    and as a normal user."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -406,18 +409,27 @@ class ShellRefusalTest(unittest.TestCase):
             fake = self.bin / tool
             fake.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{self.calls}"\n')
             fake.chmod(0o755)
+        # The script calls id itself, so this fake does not write to calls.txt.
+        fake = self.bin / "id"
+        fake.write_text('#!/bin/sh\n[ "$*" = -u ] || exit 1\necho "$FAKE_UID"\n')
+        fake.chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_harness(self, config, **extra):
-        env = dict(self.lab.env, PATH=f"{self.bin}:{os.environ['PATH']}", **extra)
+    def run_harness(self, config, uid=1000, **extra):
+        env = dict(self.lab.env, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_UID=str(uid), **extra)
         before = sorted(p.name for p in self.lab.run_folder.iterdir())
         r = subprocess.run(["bash", str(HERE / "experiment.sh"), "run", config, "x-control"],
                            capture_output=True, text=True, env=env)
         self.assertEqual(sorted(p.name for p in self.lab.run_folder.iterdir()), before)
         self.assertFalse(self.calls.exists(), self.calls.read_text() if self.calls.exists() else "")
         return r
+
+    def test_root_is_refused(self):
+        r = self.run_harness(self.lab.write(), uid=0)
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (2, "", "Run this as your user. It uses sudo -n where it needs root.\n"))
 
     def test_a_missing_parameter_stops_the_run(self):
         r = self.run_harness(self.lab.write(runs={"x-control": self.lab.run_section(hard_cap=None)}))
