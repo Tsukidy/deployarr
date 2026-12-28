@@ -291,8 +291,10 @@ Check:
 
 Scope:
 - The application library, including the MSI reader, success codes, reboot behavior, detection rules, and dependencies.
+- The Applications screen, where an admin uploads an app's files and sets its command, detection rule, and dependencies. The admin tests a detection rule with an agent command on a PC that the admin picks ([Owner input on #12](https://github.com/Tsukidy/deployarr/issues/12#issuecomment-8044632030)). See [Screens](architecture/web-ui.md#screens).
 - App lists that come from a task sequence, a pre-staged record, or an order column.
 - The `InstallUpdates` step for Windows Update and WSUS, with its passes, reboots, and policy restore, enabled in the built-in Windows client template after applications. See [Windows Update](architecture/windows-update.md#windows-update).
+- The built-in Windows client template. M7 ships it, and [M8](#m8-task-sequence-editor-and-management-ui) adds its `ApplyJoinProfile` join slots.
 
 Check:
 - A lab deployment installs four apps:
@@ -306,8 +308,8 @@ Check:
 - Tests with a fake Windows Update Agent cover an update that fails once and then installs, an update that still fails at `max_passes` under each `missing` value, a failed search, a phase past its time limit, and a crash in each phase. The pass count and the saved policy values survive every reboot and crash.
 
 Scope of BitLocker:
-- `EnableBitLocker` and `SuspendBitLocker`: their types in `deployarr-core`, the compiler rule for a `Restart` into WinPE after `EnableBitLocker`, the server's Home and Server rules, and the agent's calls to `Win32_EncryptableVolume` in the full OS. See [BitLocker](architecture/bitlocker.md#bitlocker).
-- Both actions in `crates/deployarr-core/tests/data/windows-11-pro.json`, the sample that uses every action ([#185](https://github.com/Tsukidy/deployarr/issues/185)).
+- On `main`: the types of `EnableBitLocker` and `SuspendBitLocker` in `deployarr-core`, the compiler rule for a `Restart` into WinPE after `EnableBitLocker`, and both actions in `crates/deployarr-core/tests/data/windows-11-pro.json`, the sample that uses every action ([#185](https://github.com/Tsukidy/deployarr/issues/185)). The server's Server rule is also on `main` ([#561](https://github.com/Tsukidy/deployarr/issues/561)).
+- Remaining: the server's Home rule ([#1111](https://github.com/Tsukidy/deployarr/issues/1111)), and the agent's calls to `Win32_EncryptableVolume` in the full OS for both actions ([#1112](https://github.com/Tsukidy/deployarr/issues/1112), [#1113](https://github.com/Tsukidy/deployarr/issues/1113), [#1114](https://github.com/Tsukidy/deployarr/issues/1114)). See [BitLocker](architecture/bitlocker.md#bitlocker).
 
 Check of BitLocker:
 - On the UEFI VM, which runs Pro, a sequence with an `EnableBitLocker` step that sets `wait_secs` finishes. The OS volume is then fully encrypted with protection on. Its key protectors are one TPM protector and one numerical password. The run records the volume's conversion status and protection status when the step started, and whether `ProtectKeyWithTPM` succeeded.
