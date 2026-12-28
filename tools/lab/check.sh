@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# Checks the PXE lab and collects the evidence for issue #25 in one zip.
+# Checks the PXE lab and collects the evidence in one zip.
 # See docs/lab-setup.md.
 #
 # It checks that the host's CPU has the processor features that Windows 11
@@ -267,5 +267,5 @@ python3 -I "$here/check_summary.py" "$out" >"$summary" || true
 cat "$summary"
 
 python3 -I -m zipfile -c "$out.zip" "$out"
-echo "Attach $out.zip to issue #25."
+echo "The evidence zip is $out.zip."
 grep -q '^RESULT PASS' "$summary"
