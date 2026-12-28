@@ -376,6 +376,11 @@ Check:
 - An add-on built at the frozen level 1 installs on the release build. The release build refuses a level 0 build and shows both ranges.
 - A restore on a clean server brings back every add-on, enabled as before, with its data.
 - The installer, run against a server with an add-on that the new version cannot serve, names the add-on and stops for confirmation.
+- No admin route except the sign-in answers without a session.
+- After a deployment with a known local admin password, product key, and join password, a search of the server's database files finds none of them.
+- The container image starts with an empty volume and shows the sign-in page. A new container on the same volume keeps the CA and the accounts.
+- Two `ReadyToUse` deployments get different local admin passwords.
+- The audit log names the account and the time of a sign-in, a saved sequence, and a reveal of a secret.
 
 ## After the first release
 
