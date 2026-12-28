@@ -16,9 +16,10 @@ use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
 use uuid::Uuid;
 
 use super::{
-    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, ReportError, Reporter, SENT_FILE,
-    ServerEvents, Settings, admit, json_size, read_log, take_batch, wire,
+    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, Reporter, SENT_FILE, Settings, admit,
+    json_size, read_log, take_batch, wire,
 };
+use super::{ReportError, ServerEvents};
 use crate::server::Retry;
 use crate::testing::{Request, TestDir, TestServer, id, id_text};
 

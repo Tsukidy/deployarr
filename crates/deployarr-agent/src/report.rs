@@ -7,12 +7,12 @@
 //! the [`Reporter`]'s thread. That thread sends the queue in batches, with
 //! retries, and a heartbeat on a timer. A step never waits for the server.
 //! An event too large for a batch goes with only the start of its text,
-//! marked as truncated. When the server refuses a batch for what it holds, the
-//! agent leaves out only the refused events, with a warning.
+//! marked as truncated.
 //!
 //! The queue file outlives a restart of Windows and a crash, so the next run
 //! sends the events that the server has neither accepted nor refused, under
-//! their numbers.
+//! their numbers. When the server refuses a batch for what it holds, the agent
+//! leaves out only the refused events, with a warning.
 //! `docs/architecture/agent.md#agent` holds the rules.
 
 use std::collections::VecDeque;
