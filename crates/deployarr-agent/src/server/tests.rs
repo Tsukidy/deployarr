@@ -93,10 +93,20 @@ fn answer_one(
         }
         head.extend_from_slice(&buf[..read]);
     }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    // A socket that closes with unread bytes resets the connection, and the
+    // client can then lose the answer, so read the request's body first.
+    let length = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(Ok(0), |(_, value)| value.trim().parse())
+        .map_err(io::Error::other)?;
+    stream.read_exact(&mut vec![0; length])?;
     stream.write_all(answer)?;
     stream.conn.send_close_notify();
     stream.flush()?;
-    Ok(String::from_utf8_lossy(&head).into_owned())
+    Ok(head)
 }
 
 /// An HTTPS server on loopback that answers one connection with `answer`,
