@@ -19,7 +19,7 @@ crates/
 wit/                 the add-on API: one WIT package per capability, levels.toml,
                      and PENDING_CHANGES.md
 addons/              the in-tree add-ons, each a crate built for wasm32-wasip2
-xtask/               boot image builds, lab automation, packaging, and the
+xtask/               boot image builds, packaging, and the
                      `addon new`, `addon pack`, and `addon sign` commands
 ```
 
