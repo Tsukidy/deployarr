@@ -1026,6 +1026,173 @@ Run both steps again after you change the sequence or download a new agent. In t
 
 `C:\deployarr-m1\deployarr-agent.exe` and `C:\deployarr-m1\sequence.json` then hold the agent and the sequence, and `C:\deployarr-m1\content` holds the sequence's content. `deployarr-agent install C:\deployarr-m1\sequence.json`, run as administrator, installs the `DeployarrAgent` service for the sequence and starts it, as [Agent](architecture/agent.md#agent) says. In the lab run for #658, the sample sequence then finished, and its log shows each step once ([Result](research/m1-check-windows-11-26300.9457.md#result)).
 
+## Run the server on the lab host and point the M1 VM's agent at it
+
+The [M2 check](roadmap.md#m2-server-core) runs `deployarr-agent` in the `uefi` VM with a task sequence from `deployarr-server` on the lab host. These steps start the server, give it the sample sequence and a pre-staged record for the VM, open the web UI, and register the VM's agent. No lab run has followed these steps yet, so each one is marked "inferred, not run". Its commands and names come from the code, the design pages, and the steps above.
+
+You need:
+
+- Windows 11 on the `uefi` VM, with the NetKVM driver, from [Install Windows 11 on the M1 VM](#install-windows-11-on-the-m1-vm). The agent reaches the server over the VM's network.
+- The default lab network from [step 4](#4-start-the-lab-network), with the uplink off. The server listens on the lab host's address on `br-lab`, `10.41.0.1`, which exists only while the network is up. On another lab network, the host's network stack takes no part in the bridge, as [How the lab networks stay apart](#how-the-lab-networks-stay-apart) says, so the VM does not reach a server that runs there.
+- No PXE server on the bridge, as the install how-to says. `deployarr-server` has no PXE service yet.
+- The `curl` package, which is not in the package list of [step 1](#1-install-the-packages). Install it with `sudo apt-get install -y curl` (inferred, not run).
+- The commit under test, pushed to GitHub, with a successful run of the Rust workflow, and a checkout of that commit.
+
+### Get the server build
+
+The Rust workflow uploads the Linux build of the server as the `deployarr-server` artifact and the web UI's files as the `deployarr-ui` artifact, beside the `deployarr-agent` artifact. Take all three from one run, so that the server, the UI, and the agent come from the same commit.
+
+1. Find the run and keep its ID in `run_id`, as step 1 of [Get the agent build](#get-the-agent-build) says (inferred, not run).
+
+2. In the same terminal, download the server and the UI (inferred, not run):
+
+	```bash
+	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-server --dir ~/deployarr-m2-server
+	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-ui --dir ~/deployarr-m2-server/ui
+	```
+
+	The server looks for the UI in the folder `ui` beside its executable, as [Config file](architecture/server.md#config-file) says.
+
+3. Download the agent into the folder that the VM's media comes from (inferred, not run):
+
+	```bash
+	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-agent --dir ~/deployarr-m2-media
+	```
+
+Before you download another build, stop the server and delete the old files, because `gh run download` does not overwrite a file (inferred, not run). This keeps the config files and the data folder:
+
+```bash
+rm -rf ~/deployarr-m2-server/deployarr-server ~/deployarr-m2-server/ui ~/deployarr-m2-media/deployarr-agent.exe
+```
+
+### Start the server on the lab host
+
+1. Write the server's config file (inferred, not run):
+
+	```bash
+	cat > ~/deployarr-m2-server/server.toml <<'END'
+	data_dir = "data"
+	listen = ["10.41.0.1:8443", "127.0.0.1:8443"]
+	certificate_names = ["10.41.0.1"]
+	server_url = "https://10.41.0.1:8443"
+	END
+	```
+
+	The VM uses `10.41.0.1`, and the admin API and the web UI use `127.0.0.1`. The file leaves out `admin_allow_remote`, so both answer only the lab host itself. The data folder is `~/deployarr-m2-server/data`. It holds the private CA's key, so keep it out of the repository and out of the evidence.
+
+2. Write the CA certificate for `curl` and the agent config file for the VM (inferred, not run):
+
+	```bash
+	~/deployarr-m2-server/deployarr-server --config ~/deployarr-m2-server/server.toml ca-cert > ~/deployarr-m2-server/ca.pem
+	~/deployarr-m2-server/deployarr-server --config ~/deployarr-m2-server/server.toml agent-config ~/deployarr-m2-media/agent.toml
+	```
+
+	The first command creates the CA in the data folder. The [agent config file](architecture/server.md#agent-config-file) holds the server's URL and the CA certificate, and no secret. If you delete the data folder, the next start makes a new CA, so run both commands again and copy the new agent config file to the VM.
+
+3. Start the server in its own terminal, and leave it running (inferred, not run):
+
+	```bash
+	~/deployarr-m2-server/deployarr-server --config ~/deployarr-m2-server/server.toml serve
+	```
+
+	It logs `listening for HTTPS` once for each address. It needs no `sudo`, because port 8443 is above 1023. Ctrl-C stops it. A later start keeps the data.
+
+4. If the lab host runs ufw, let the VM reach the server (inferred, not run). `sudo ufw status` says `active` when it does:
+
+	```bash
+	sudo ufw allow in on br-lab
+	```
+
+### Save the sequence, its content, and the VM's record
+
+These commands call the [admin API](architecture/server.md#admin-api) from the lab host. The sample sequence is the one of the M1 check, `tools/lab/m1/sequence.json`. Its ID is `M1-THREE-RESTARTS`. Run the commands from the repository, in another terminal than the server's.
+
+1. Save the sample sequence (inferred, not run):
+
+	```bash
+	curl --cacert ~/deployarr-m2-server/ca.pem -H 'Content-Type: application/json' --data-binary @tools/lab/m1/sequence.json https://127.0.0.1:8443/api/v1/admin/task-sequences
+	```
+
+	The answer starts with `{"saved":` and names the version. Each save stores a new version, and a registration takes the latest one.
+
+2. Upload the script that the sequence runs, under the name that its steps give, `append.ps1` (inferred, not run):
+
+	```bash
+	curl --cacert ~/deployarr-m2-server/ca.pem -T tools/lab/m1/content/append.ps1 https://127.0.0.1:8443/api/v1/admin/content/append.ps1
+	```
+
+	The answer holds the name, the SHA-256, and the size of the file.
+
+3. Add the pre-staged record of the `uefi` VM, by the MAC address in the table at the top of this page (inferred, not run):
+
+	```bash
+	curl --cacert ~/deployarr-m2-server/ca.pem -H 'Content-Type: application/json' --data '{"mac": "52:54:00:41:00:11", "task_sequence": "M1-THREE-RESTARTS"}' https://127.0.0.1:8443/api/v1/admin/pre-staged-records
+	```
+
+	The answer is the record as the server stored it. A record that is already there gets a `refused` answer, and the server keeps the old one. The server refuses a record whose sequence it does not hold, so save the sequence first.
+
+### Open the UI
+
+1. On the lab host, open `https://127.0.0.1:8443/` in a browser (inferred, not run). The UI refuses a client at any other address, so do not open it at `10.41.0.1`. The browser warns about the certificate, because it does not trust the server's private CA. Go on past the warning.
+
+	When the lab host has no desktop, forward the port through SSH from your own PC, and open the same address there (inferred, not run). The server then sees a client at `127.0.0.1`:
+
+	```bash
+	ssh -L 8443:127.0.0.1:8443 <host>
+	```
+
+2. Choose Task sequences, and check that the list shows `M1-THREE-RESTARTS` (inferred, not run). Then choose Deployments and leave the page open, so that it shows the deployment live from its start.
+
+### Copy the agent and its config file to the VM
+
+1. Make an ISO from the folder that holds `deployarr-agent.exe` and `agent.toml` (inferred, not run). The options are those of [Make the media](#make-the-media):
+
+	```bash
+	xorriso -as mkisofs -o ~/deployarr-m2-media.iso -V DEPLOYARR_M2 -J -joliet-long -r ~/deployarr-m2-media
+	```
+
+	The media holds no sequence and no content, because the agent gets both from the server.
+
+2. Start the `uefi` VM with the ISO as a CD drive (inferred, not run). Set or leave out `LAB_DIR` as [Attach the media and copy the files](#attach-the-media-and-copy-the-files) says:
+
+	```bash
+	LAB_DIR=$HOME/deployarr-lab-m1 LAB_DISK_FIRST=1 tools/lab/vm.sh uefi \
+	    -drive if=none,id=cd0,media=cdrom,readonly=on,file="$HOME/deployarr-m2-media.iso" \
+	    -device ide-cd,drive=cd0,bus=ide.0
+	```
+
+3. In Windows, open Command Prompt as administrator. Copy the files to the VM's disk, with the CD's drive letter in place of the `D:` in the command (inferred, not run):
+
+	```bat
+	xcopy D:\ C:\deployarr-m2\ /s /e /i /y
+	```
+
+### Register the agent
+
+1. If an earlier run, such as the M1 check, failed on this VM, remove what it left (inferred, not run). A finished run leaves no service and no `C:\Deployarr`:
+
+	```bat
+	C:\deployarr-m2\deployarr-agent.exe remove
+	```
+
+2. Delete the check file of an earlier run, because the sample sequence appends to it (inferred, not run). `del` says that it cannot find the file when there is none:
+
+	```bat
+	del C:\Windows\Temp\Deployarr\m1-check.txt
+	```
+
+3. Register the VM and start the run (inferred, not run):
+
+	```bat
+	C:\deployarr-m2\deployarr-agent.exe install --config C:\deployarr-m2\agent.toml
+	```
+
+	The command prints `Registered with https://10.41.0.1:8443, which sent deployment <id>, and started the DeployarrAgent service to run it.` The Deployments page then shows the deployment. Click it to see its steps and log lines live. The sample restarts Windows three times, and the service goes on after each restart, as [Agent](architecture/agent.md#agent) says.
+
+	The error `the server has no pre-staged record for the MAC addresses that the agent sent` names those addresses. Compare them with the record.
+
+[Carry files out of the M1 VM](#carry-files-out-of-the-m1-vm) says how to bring the agent's log to the host. The agent also sends the server its log at the end of the run, but the admin API has no route that reads it yet.
+
 ## Carry files out of the M1 VM
 
 These steps bring files, such as the agent's log, out of the `uefi` VM on a small disk image. They do not use the VM's network. Windows begins to encrypt the disk in the boot that attaches it, so the steps turn BitLocker off on it before the VM shuts down. The lab run for #658 carried its files out this way on 2026-12-22, but it turned BitLocker off in a second boot. [BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk) says what the run did. A step marked "inferred, not run" is one that the run did not run as written.
