@@ -181,6 +181,7 @@ Check:
 - A TFTP test suite covers option-less requests, window size clamping, a retransmitted request, an ACK in the middle of a window, and a missing file.
 - The time to transfer `boot.wim` is measured and recorded with the image size, the network speed, and each block and window size tried.
 - As many VMs as the lab host can run, and at least four, PXE-boot at the same time. Each one reaches WinPE. The time each takes to load `boot.wim` is recorded next to the time for one VM alone, to show how load time grows with the number of PCs.
+- One real PC of the kind the owner builds PXE-boots from deployarr with Secure Boot on, beside a separate DHCP server. It deploys with a pre-staged record and the key from its sticker.
 
 ### M-A. Add-on host
 
@@ -273,6 +274,7 @@ Check:
 - With the add-on disabled and no `ManualList` in the chain, the server skips the add-on's resolvers, the trace says so, and an unknown VM reaches the no-match screen with its disk untouched.
 - With the add-on not installed, a VM with no pre-staged record shows the manual list and deploys the task sequence picked there. The server opens no connection besides its own SQLite file. The base binary holds the drivers and uses none.
 - With a chain of only the pre-staged record, an unknown VM stops at the no-match screen, and its disk is untouched.
+- One real PC of the kind the owner builds, with no pre-staged record, deploys from its order. It deploys once by its baseboard serial, if the board has a usable one, and once by the order number.
 
 ### M6. Drivers
 
@@ -286,6 +288,7 @@ Check:
 - A VM with virtio disk, network, and balloon devices deploys with drivers that come only from the library. `VerifyDrivers` reports no problem devices.
   - On the lab's Windows 11 VMs, the library also holds `fwcfg/w11/amd64` of virtio-win 0.1.302, for QEMU's `fw_cfg` device, `ACPI\QEMU0002`. Without a driver, the device has problem code 28, which `VerifyDrivers` would report (inferred). The package cleared that code in a lab run on a copy of the `uefi` VM's disk with Secure Boot on ([Result](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md#result), [What is inferred](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md#what-is-inferred), [What changes in deployarr](research/windows-11-26300.9457-virtio-win-0.1.302-fwcfg.md#what-changes-in-deployarr), item 1).
 - After the balloon driver is removed from the library, the next deployment's `VerifyDrivers` reports that device with its hardware ID and applies the configured policy.
+- One real PC of the kind the owner builds deploys with drivers that come only from the library. The run records what `VerifyDrivers` reports.
 
 ### M7. Applications
 
@@ -349,7 +352,7 @@ Check:
 - The UEFI VM deploys again with a `Domain` profile that names the lab domain by its NetBIOS name. The domain join check passes. See [Directory join](architecture/directory-join.md#directory-join).
 - The BIOS VM, which runs Home, has no pre-staged record, so lookup reaches its order row by baseboard serial. The row sets a `Domain` profile. The deployment stops before the disk changes, and its error names the edition ID and the profile.
 - The server refuses to save a sequence that applies a Server image and sets an Entra ID join profile, and the error names the installation type and the profile. It refuses a pre-staged record that sets that profile for such a sequence the same way.
-- A human checks Entra ID join and Autopilot registration on Pro against a test tenant, because the lab has no tenant. Home supports neither (see [Directory join](architecture/directory-join.md#directory-join)).
+- A human checks Entra ID join and Autopilot registration on Pro against a test tenant, because the lab has no tenant. The PC is a real PC of the kind the owner builds, and deployarr deploys it for the Entra ID join and for the Autopilot registration. Home supports neither (see [Directory join](architecture/directory-join.md#directory-join)).
 - The lowered program for `deployarr.entra-join` holds one `AddProvisioningPackage` step and no command. Planning refuses a test add-on that expands to a `RunCommand` naming the enrollment package (item 9).
 - On the UEFI VM, which runs Pro, a step that sets `JoinProfile` from a `Workgroup` profile to a join profile from an add-on fails, and so does one that sets it from an add-on's profile to `Domain`. A step that switches from `Workgroup` to `Domain` before the unattend file is written passes. See [Directory join](architecture/directory-join.md#directory-join).
 - On the UEFI VM, a step after the `ApplyUnattend` step that switches `JoinProfile` from `Workgroup` to `Domain` fails, and so does one that switches from `Domain` to `Workgroup`. The error says that the join profile is fixed. See [Directory join](architecture/directory-join.md#directory-join).
