@@ -299,7 +299,7 @@ ours() {
     local label=$1 pid=$2 parent=$3
     if [[ $label == swtpm ]]; then
         alive "$pid" && [[ $(cat "/proc/$pid/comm" 2>/dev/null) == swtpm ]] &&
-            tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF "dir=$vmdir/tpm"
+            [[ $(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") == *"dir=$vmdir/tpm"* ]]
         return
     fi
     alive "$pid" && descends "$pid" "$parent" || return 1
