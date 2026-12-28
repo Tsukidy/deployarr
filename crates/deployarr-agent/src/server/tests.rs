@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 use super::{
     BODY_BUDGET_BASE, BODY_BUDGET_RATE, CONNECT_TIMEOUT, CONTENT_ATTEMPTS,
-    CONTENT_FIRST_RETRY_DELAY, ContentError, ContentFailure, READ_TIMEOUT, RESPONSE_TIMEOUT, Retry,
-    ServerClient, ServerContent, Timeouts, read_config,
+    CONTENT_FIRST_RETRY_DELAY, ContentError, ContentFailure, READ_TIMEOUT, RESPONSE_TIMEOUT,
+    ReportBody, ReportMethod, Retry, ServerClient, ServerContent, Timeouts, read_config,
 };
 use crate::registration::{RegisterError, register};
 use crate::testing::TestDir;
@@ -93,10 +93,20 @@ fn answer_one(
         }
         head.extend_from_slice(&buf[..read]);
     }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    // A socket that closes with unread bytes resets the connection, and the
+    // client can then lose the answer, so read the request's body first.
+    let length = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(Ok(0), |(_, value)| value.trim().parse())
+        .map_err(io::Error::other)?;
+    stream.read_exact(&mut vec![0; length])?;
     stream.write_all(answer)?;
     stream.conn.send_close_notify();
     stream.flush()?;
-    Ok(String::from_utf8_lossy(&head).into_owned())
+    Ok(head)
 }
 
 /// An HTTPS server on loopback that answers one connection with `answer`,
@@ -136,6 +146,49 @@ fn serve_silence() -> (SocketAddr, Arc<AtomicBool>, JoinHandle<usize>) {
             }
         }
         held.len()
+    });
+    (addr, stop, thread)
+}
+
+/// An HTTPS server on loopback that answers the first request with 302 and a
+/// `Location` on itself, and every later one with 204. It runs until the flag
+/// is set, and its thread returns the head of each request.
+fn serve_redirect(ca: &TestCa) -> (SocketAddr, Arc<AtomicBool>, JoinHandle<Vec<String>>) {
+    let config = tls_config(ca);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = listener.local_addr().expect("the bound address");
+    listener
+        .set_nonblocking(true)
+        .expect("a nonblocking listener");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: https://{addr}/elsewhere\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let no_content = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+        let mut heads = Vec::new();
+        while !stopped.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    // On Windows the socket is nonblocking like the listener.
+                    socket.set_nonblocking(false).expect("a blocking socket");
+                    let answer = if heads.is_empty() {
+                        redirect.as_str()
+                    } else {
+                        no_content
+                    };
+                    let head = answer_one(socket, Arc::clone(&config), answer.as_bytes());
+                    heads.push(head.expect("a request"));
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        }
+        heads
     });
     (addr, stop, thread)
 }
@@ -684,4 +737,63 @@ fn a_read_whose_first_attempt_stalls_succeeds_on_a_later_one() {
     assert_eq!(bytes, blob);
     let head = server.join().unwrap().unwrap();
     assert!(head.starts_with("GET /api/v1/agent/deployments/"), "{head}");
+}
+
+#[test]
+fn a_redirected_report_returns_the_redirects_status_after_one_request() {
+    let dir = TestDir::create("server-redirected-report");
+    let ca = TestCa::new("deployarr test CA");
+    let (addr, stop, server) = serve_redirect(&ca);
+
+    let status = client_from_file(&dir, &ca, addr)
+        .report(
+            ReportMethod::Post,
+            "/report",
+            &credential(),
+            ReportBody::Json(b"{}"),
+        )
+        .unwrap();
+    stop.store(true, Ordering::SeqCst);
+
+    let heads = server.join().unwrap();
+    assert_eq!((status, heads.len()), (302, 1), "{heads:?}");
+}
+
+#[test]
+fn a_redirected_registration_fails_with_the_status_after_one_request() {
+    let dir = TestDir::create("server-redirected-registration");
+    let ca = TestCa::new("deployarr test CA");
+    let (addr, stop, server) = serve_redirect(&ca);
+    let client = client_from_file(&dir, &ca, addr);
+
+    let error = register(&client, &["00:15:5D:01:02:03".to_owned()]).unwrap_err();
+    stop.store(true, Ordering::SeqCst);
+
+    assert!(matches!(error, RegisterError::Status(302)), "{error:?}");
+    let heads = server.join().unwrap();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+}
+
+#[test]
+fn a_redirected_content_read_fails_with_the_status_and_no_retry() {
+    let dir = TestDir::create("server-redirected-read");
+    let ca = TestCa::new("deployarr test CA");
+    let (addr, stop, server) = serve_redirect(&ca);
+    let mut content = ServerContent::new(
+        client_from_file(&dir, &ca, addr),
+        deployment_id(),
+        credential(),
+        [entry("data.bin", b"data")],
+    );
+    content.retry = TEST_RETRY;
+
+    let error = content.read(&content_ref("data.bin")).unwrap_err();
+    stop.store(true, Ordering::SeqCst);
+
+    assert!(
+        matches!(content_error(&error).failure, ContentFailure::Status(302)),
+        "{error:?}"
+    );
+    let heads = server.join().unwrap();
+    assert_eq!(heads.len(), 1, "{heads:?}");
 }

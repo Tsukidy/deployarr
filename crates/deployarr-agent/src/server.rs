@@ -194,7 +194,8 @@ impl std::error::Error for ConfigError {
 /// The HTTPS client of the agent API. It trusts the CA certificate of the
 /// agent config file and no other root, so a server whose certificate
 /// another CA signed is refused. Each request has the timeouts of
-/// [`Timeouts::AGENT`].
+/// [`Timeouts::AGENT`]. The client follows no redirect, so each request is
+/// one exchange, and a 3xx answer comes back as its status.
 #[derive(Debug, Clone)]
 pub struct ServerClient {
     agent: ureq::Agent,
@@ -234,6 +235,9 @@ impl ServerClient {
                 .tls_config(tls)
                 .proxy(None)
                 .http_status_as_error(false)
+                // Each redirect would start the timeouts again, and `ureq`
+                // turns a redirected `POST` or `PUT` into a `GET`.
+                .max_redirects(0)
                 .timeout_connect(Some(timeouts.connect))
                 .timeout_recv_response(Some(timeouts.response))
                 .timeout_per_read(Some(timeouts.read))
