@@ -5,6 +5,7 @@ These are planned for later and kept out of the first release on purpose:
 - BitLocker protectors that need a PIN or a startup key (see [Enable BitLocker](bitlocker.md#enable-bitlocker))
 - user state migration, the refresh scenario, and in-place upgrades
 - image capture
+- servicing of WinPE bases with DISM on a Windows server (see [Boot image](boot-image.md#boot-image))
 - offline update and language packages
 - local Group Policy packs, which an add-on step kind may provide (see [Extension points](add-ons.md#extension-points))
 - multicast

@@ -172,6 +172,7 @@ Scope:
 - Prototype first. Answer the six questions in [Risks to settle with a prototype first](architecture/pxe.md#risks-to-settle-with-a-prototype-first) on an OVMF Secure Boot VM and a SeaBIOS VM, using a minimal proxyDHCP and TFTP server and packet captures. Try the single-stage chain (`bootmgfw.efi` and option 252) and ConfigMgr's two-stage chain (`wdsmgfw.efi` or `wdsnbp.com` with option 250, then the boot manager with option 252). Try boot programs signed with the 2011 and 2023 certificates.
 - Choose the single-stage or two-stage chain, or switch to the fallbacks in [Architecture](architecture/pxe.md#risks-to-settle-with-a-prototype-first), and record the choice and the captures in the architecture.
 - Then build the proxyDHCP service, the TFTP server, boot file choice by client architecture, the no-reply rule for PCs whose deployment succeeded, and the PXE settings page.
+- The check of a sequence against the WinPE optional components of a boot image, with a warning at save and a refusal at registration. See [Boot image](architecture/boot-image.md#boot-image).
 
 Check:
 - Both VM types PXE-boot WinPE from deployarr with no key press while a separate DHCP server hands out addresses.
@@ -384,6 +385,7 @@ None of these are scheduled yet:
 - BitLocker protectors that need a PIN or a startup key
 - user state migration, the refresh scenario, and in-place upgrades
 - image capture
+- servicing of WinPE bases with DISM on a Windows server
 - offline update and language packages
 - local Group Policy packs, which an add-on step kind may provide
 - an auto-logon session for installers that fail as LocalSystem
