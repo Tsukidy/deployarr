@@ -258,7 +258,7 @@ fn queued_events_outlive_a_restart_and_keep_their_numbers() {
     let dir = TestDir::create("report-restart");
     let server = TestServer::start();
     server.set_down(true);
-    let (reporter, mut events) = Reporter::start(
+    let (mut reporter, mut events) = Reporter::start(
         server.client(&dir),
         deployment(),
         credential(),
@@ -272,6 +272,11 @@ fn queued_events_outlive_a_restart_and_keep_their_numbers() {
     assert!(events.take_error().is_none());
     // Windows restarts: the agent's process ends with the events unsent.
     drop(events);
+    // The process ends its thread too. Dropping a `Reporter` does not wait for
+    // the thread, whose last call could then reach the server once it is up.
+    reporter.stop();
+    let thread = reporter.thread.take().expect("the thread's handle");
+    thread.join().expect("the thread ends");
     drop(reporter);
     let queue = std::fs::read_to_string(dir.file(EVENTS_FILE)).expect("read the queue file");
     assert_eq!(queue.matches("\"number\"").count(), 3, "{queue}");
