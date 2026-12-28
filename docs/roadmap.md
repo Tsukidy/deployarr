@@ -186,7 +186,7 @@ Check:
 
 ### M-A. Add-on host
 
-M-A starts when M2 passes and runs alongside M3 and M4. It needs only the server. M5 waits for it, because SQL order lookup is an add-on. See [Add-ons](architecture/add-ons.md#add-ons).
+M-A starts when M2 passes and runs alongside M3 and M4. It needs only the server and the agent of M2. M5 waits for it, because SQL order lookup is an add-on. See [Add-ons](architecture/add-ons.md#add-ons).
 
 Scope:
 - The `deployarr-addons` crate, with `AddOnHost` as its only public item. It holds these:
@@ -197,6 +197,7 @@ Scope:
   - the operation journal and `reconcile`
   - the store of each add-on and the job queue
   - connections and HTTP egress
+- The agent API's route for a `ServerCall` step, which calls the add-on's `steps.call`, and the agent's side of the call. See [What runs on the PC](architecture/add-ons.md#what-runs-on-the-pc).
 - `wit/`, with the packages, `wit/levels.toml`, and `wit/PENDING_CHANGES.md`.
 - `deployarr-addon-sdk`, and `cargo xtask addon new`, `pack`, and `sign`.
 - The Add-ons screen, the review dialog, settings forms rendered from a schema, and the Trust page.
@@ -334,6 +335,7 @@ Scope:
 - Version history with a diff view, and templates.
 - The monitoring dashboard.
 - Join profiles for a workgroup and a domain, and the join kinds that add-ons declare.
+- The agent API's route that gives a running deployment one secret input when a step needs it, and the agent's `AddProvisioningPackage`. The input is the join password of a profile or the secret file of an `AddProvisioningPackage` step. See [What runs on the PC](architecture/add-ons.md#what-runs-on-the-pc).
 - The domain join check. With a `Domain` profile, the agent fails the deployment in the full OS when the PC did not join the profile's domain. See [Directory join](architecture/directory-join.md#directory-join).
 - Step kinds from add-ons in the palette, forms drawn from their schemas, the read-only view of a step whose add-on is unavailable, and plan errors. See [Task sequences stay loadable](architecture/add-ons.md#task-sequences-stay-loadable).
 - Export and import of task sequences, with the descriptors of their add-on steps and the derived list of the add-ons they need.
