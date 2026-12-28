@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use deployarr_core::action::ReadinessDefaults;
@@ -1356,4 +1357,94 @@ fn an_event_too_large_to_send_reaches_the_server_shortened_and_the_log_whole_wit
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
     assert!(!warnings[0].contains("xxx"));
+}
+
+#[test]
+fn an_event_that_the_server_refuses_leaves_a_warning_in_the_log_during_the_run_and_at_its_end() {
+    let dir = TestDir::create("deployment-reports-refused");
+    let server = TestServer::start();
+    // The server is busy when it first gets event 6. The thread then waits
+    // for longer than the run takes, so the end of the run sends event 6.
+    let settings = Settings {
+        first_delay: Duration::from_secs(600),
+        max_delay: Duration::from_secs(600),
+        ..QUICK
+    };
+    let busy = AtomicBool::new(true);
+    server.set_answer(move |path, body| {
+        let body = String::from_utf8_lossy(body);
+        if !path.ends_with("/events") {
+            204
+        } else if body.contains("last-mark") && busy.swap(false, Ordering::SeqCst) {
+            503
+        } else if body.contains("first-mark") || body.contains("last-mark") {
+            422
+        } else {
+            204
+        }
+    });
+    let steps = vec![
+        set_variable(2, "First", "first-mark"),
+        command(3, &signal_and_wait(&dir, "step3", "go-on")),
+        set_variable(4, "Last", "last-mark"),
+    ];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let mut service = WatchingService {
+        server: &server,
+        calls: Vec::new(),
+    };
+    let accepted = |requests: &[Request]| {
+        let requests: Vec<_> = requests
+            .iter()
+            .filter(|request| request.status == 204)
+            .cloned()
+            .collect();
+        received(&requests, deployment)
+            .iter()
+            .map(|(event, _)| event.number)
+            .collect::<Vec<_>>()
+    };
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            run_with_settings(
+                &Content::Server,
+                &paths,
+                &mut FakeReboot::new(&paths),
+                &mut service,
+                settings,
+            )
+        });
+        wait_for_file(&dir.file("step3"));
+        // The server accepts step 3's start only after it refused event 1.
+        server.wait_for("step 3's start", |requests| accepted(requests).contains(&3));
+        std::fs::write(dir.file("go-on"), "").expect("release step 3");
+        run.join()
+            .expect("the run's thread")
+            .expect("the run finishes");
+    });
+
+    // Events 1 and 6 are the starts of steps 2 and 4.
+    assert_eq!(accepted(&server.requests()), [2, 3, 4, 5, 7]);
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    for (number, node) in [(1, 2), (6, 4)] {
+        let what = format!(
+            "the server refused event {number}, a step start of node {} with status 422",
+            id_text(node)
+        );
+        let warnings: Vec<_> = log.lines().filter(|line| line.contains(&what)).collect();
+        assert_eq!(warnings.len(), 1, "{log}");
+        assert!(warnings[0].contains(r#"type="2""#), "{}", warnings[0]);
+        assert!(!warnings[0].contains("-mark"), "{}", warnings[0]);
+    }
+    assert!(!log.contains("Sent the deployment's events"), "{log}");
+    // The uploaded copy holds the warning from the run, and not the one from
+    // the calls at its end.
+    let requests = server.requests();
+    let upload = requests
+        .iter()
+        .find(|request| request.path == route(deployment, "log"))
+        .expect("the server got the log");
+    let upload = String::from_utf8_lossy(&upload.body);
+    assert!(upload.contains("the server refused event 1,"), "{upload}");
+    assert!(!upload.contains("the server refused event 6,"), "{upload}");
 }

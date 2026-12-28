@@ -1,6 +1,11 @@
 //! Tests of [`ServerEvents`] and [`Reporter`] against a test HTTPS server
 //! on loopback. CI runs them on its Windows job.
 
+use std::collections::HashSet;
+use std::ops::RangeInclusive;
+use std::slice;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use deployarr_core::action::ActionKind;
@@ -11,11 +16,11 @@ use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
 use uuid::Uuid;
 
 use super::{
-    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, Reporter, SENT_FILE, Settings, admit,
-    json_size, read_log, take_batch, wire,
+    BATCH_BYTES, BATCH_EVENTS, EVENT_BYTES, EVENTS_FILE, ReportError, Reporter, SENT_FILE,
+    ServerEvents, Settings, admit, json_size, read_log, take_batch, wire,
 };
 use crate::server::Retry;
-use crate::testing::{Request, TestDir, TestServer, id};
+use crate::testing::{Request, TestDir, TestServer, id, id_text};
 
 /// Short waits, so a test of a server that is down ends in seconds.
 const QUICK: Settings = Settings {
@@ -465,6 +470,281 @@ fn an_event_that_an_earlier_agent_queued_over_the_batch_cap_does_not_block_the_q
         })
         .collect();
     assert_eq!(marks, [(1, true), (2, false), (3, false)]);
+}
+
+/// The text that marks an event for a test server to refuse.
+const REFUSE: &str = "refuse-me";
+
+/// The timing of a run whose first failed send is also its last, so events
+/// stay in the queue until the end of the run.
+const ONE_TRY: Settings = Settings {
+    heartbeat: Duration::from_secs(600),
+    first_delay: Duration::from_secs(600),
+    max_delay: Duration::from_secs(600),
+    end: QUICK.end,
+};
+
+fn start(server: &TestServer, dir: &TestDir, settings: Settings) -> (Reporter, ServerEvents) {
+    Reporter::start(
+        server.client(dir),
+        deployment(),
+        credential(),
+        dir.path(),
+        settings,
+    )
+    .expect("start the reports")
+}
+
+/// Queues the events `numbers`, whose text holds [`REFUSE`] when `refused`
+/// holds the event's number.
+fn queue(events: &mut ServerEvents, numbers: RangeInclusive<u32>, refused: &[u32]) {
+    for n in numbers {
+        events.event(&if refused.contains(&n) {
+            Event::Log {
+                node: id(2),
+                severity: Severity::Info,
+                text: format!("line {n} {REFUSE}"),
+            }
+        } else {
+            log_event(n)
+        });
+    }
+}
+
+/// Makes `server` answer `status` to each batch that holds a marked event.
+fn refuse_marked(server: &TestServer, status: u16) {
+    server.set_answer(move |_, body| if marked(body) { status } else { 204 });
+}
+
+fn marked(body: &[u8]) -> bool {
+    String::from_utf8_lossy(body).contains(REFUSE)
+}
+
+/// The requests that `server` answered with `status`.
+fn answered(server: &TestServer, status: u16) -> Vec<Request> {
+    let mut requests = server.requests();
+    requests.retain(|request| request.status == status);
+    requests
+}
+
+/// Waits until `server` accepts a batch whose last event is `number`.
+fn wait_until_accepted(server: &TestServer, number: u64) {
+    server.wait_for(&format!("event {number} to accept"), |requests| {
+        requests.iter().any(|request| {
+            request.status == 204 && numbers(slice::from_ref(request)).last() == Some(&number)
+        })
+    });
+}
+
+fn accepted(server: &TestServer) -> Vec<u64> {
+    numbers(&answered(server, 204))
+}
+
+fn sent_file(dir: &TestDir) -> String {
+    std::fs::read_to_string(dir.file(SENT_FILE)).expect("read the sent file")
+}
+
+/// Checks that `warnings` names the events `numbers`, one in each, with
+/// their kind, node, and status, and holds none of their text.
+fn assert_left_out(warnings: &[String], numbers: &[u32], status: u16) {
+    assert_eq!(warnings.len(), numbers.len(), "{warnings:?}");
+    for (warning, number) in warnings.iter().zip(numbers) {
+        let what = format!("event {number}, a log line of node {}", id_text(2));
+        assert!(warning.contains(&what), "{warning}");
+        assert!(warning.contains(&format!("status {status}")), "{warning}");
+        assert!(!warning.contains(REFUSE), "{warning}");
+        assert!(!warning.contains("line 1"), "{warning}");
+    }
+}
+
+/// Queues more than two batches with the events `refused` marked, against a
+/// server that refuses them with `status`, and checks that the server
+/// accepts every other event once, in order, while the run goes on.
+fn a_run_leaves_out_only(refused: &[u32], status: u16) {
+    const EVENTS: u32 = 600;
+    let dir = TestDir::create("report-refused");
+    let server = TestServer::start();
+    refuse_marked(&server, status);
+    // The events queue up while the server is down, so they go in full
+    // batches.
+    server.set_down(true);
+    let (reporter, mut events) = start(&server, &dir, QUICK);
+    queue(&mut events, 1..=EVENTS, refused);
+    server.set_down(false);
+    let expected: Vec<u64> = (1..=EVENTS)
+        .filter(|n| !refused.contains(n))
+        .map(u64::from)
+        .collect();
+    wait_until_accepted(&server, EVENTS.into());
+    assert_eq!(accepted(&server), expected);
+    assert_left_out(&events.take_warnings(), refused, status);
+
+    // No batch went twice, and the refused ones shrank to one event.
+    let batches = answered(&server, status);
+    let bodies: HashSet<_> = batches.iter().map(|request| &request.body).collect();
+    assert_eq!(bodies.len(), batches.len());
+    let alone = batches
+        .iter()
+        .filter(|request| numbers(slice::from_ref(request)).len() == 1)
+        .count();
+    assert_eq!(alone, refused.len());
+
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert!(end.events.is_ok() && end.left_out.is_empty(), "{end:?}");
+    assert_eq!(accepted(&server), expected);
+    assert_eq!(sent_file(&dir), EVENTS.to_string());
+}
+
+#[test]
+fn a_run_leaves_out_only_the_event_that_the_server_refuses_with_422() {
+    a_run_leaves_out_only(&[100], 422);
+}
+
+#[test]
+fn a_run_leaves_out_only_the_event_that_the_server_refuses_with_413() {
+    a_run_leaves_out_only(&[100], 413);
+}
+
+#[test]
+fn a_run_leaves_out_each_of_two_refused_events_in_one_batch() {
+    a_run_leaves_out_only(&[7, 130], 422);
+}
+
+#[test]
+fn the_end_of_a_run_leaves_out_a_refused_event_and_sends_what_is_behind_it() {
+    let dir = TestDir::create("report-refused-end");
+    let server = TestServer::start();
+    server.set_down(true);
+    let (reporter, mut events) = start(&server, &dir, ONE_TRY);
+    queue(&mut events, 1..=600, &[100]);
+    // The thread makes one heartbeat and one send, and then waits.
+    let tried = Instant::now();
+    while server.refused() < 2 {
+        assert!(tried.elapsed() < Duration::from_secs(30), "no send");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    refuse_marked(&server, 422);
+    server.set_down(false);
+    let end = reporter.finish(&DeploymentResult::Succeeded, Some(b"the log"));
+    assert!(end.events.is_ok() && end.result.is_ok(), "{end:?}");
+    assert!(matches!(end.log, Some(Ok(()))), "{end:?}");
+    assert_left_out(&end.left_out, &[100], 422);
+    let expected: Vec<u64> = (1..=600).filter(|n| *n != 100).collect();
+    assert_eq!(accepted(&server), expected);
+    let paths: Vec<_> = answered(&server, 204)
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    assert!(paths.ends_with(&[route("result"), route("log")]));
+}
+
+#[test]
+fn the_next_run_does_not_send_a_left_out_event_and_gives_its_number_to_no_other() {
+    let dir = TestDir::create("report-refused-restart");
+    let server = TestServer::start();
+    refuse_marked(&server, 422);
+    let (reporter, mut events) = start(&server, &dir, QUICK);
+    queue(&mut events, 1..=3, &[3]);
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert_left_out(&end.left_out, &[3], 422);
+    assert_eq!(accepted(&server), [1, 2]);
+    assert_eq!(sent_file(&dir), "3");
+    let refused = answered(&server, 422).len();
+
+    let (reporter, mut events) = start(&server, &dir, QUICK);
+    events.event(&log_event(4));
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert!(end.events.is_ok() && end.left_out.is_empty(), "{end:?}");
+    assert_eq!(accepted(&server), [1, 2, 4]);
+    assert_eq!(answered(&server, 422).len(), refused);
+}
+
+#[test]
+fn a_part_of_a_refused_batch_is_tried_again_after_a_transient_status() {
+    let dir = TestDir::create("report-refused-busy");
+    let server = TestServer::start();
+    server.set_down(true);
+    // The server is busy for the first two tries of the event alone.
+    let busy = AtomicU32::new(0);
+    server.set_answer(move |_, body| match marked(body) {
+        true if String::from_utf8_lossy(body).matches("number").count() > 1 => 422,
+        true if busy.fetch_add(1, Ordering::SeqCst) < 2 => 503,
+        true => 422,
+        false => 204,
+    });
+    let (reporter, mut events) = start(&server, &dir, QUICK);
+    queue(&mut events, 1..=8, &[4]);
+    server.set_down(false);
+    wait_until_accepted(&server, 8);
+    assert_eq!(numbers(&answered(&server, 503)), [4, 4]);
+    assert_eq!(accepted(&server), [1, 2, 3, 5, 6, 7, 8]);
+    assert_left_out(&events.take_warnings(), &[4], 422);
+    drop(reporter);
+}
+
+#[test]
+fn a_401_leaves_out_no_event() {
+    let dir = TestDir::create("report-unauthorized");
+    let server = TestServer::start();
+    server.set_answer(|_, _| 401);
+    let (reporter, mut events) = start(&server, &dir, QUICK);
+    queue(&mut events, 1..=3, &[]);
+    server.wait_for("three tries of all the events", |requests| {
+        requests
+            .iter()
+            .filter(|request| numbers(slice::from_ref(request)) == [1, 2, 3])
+            .count()
+            >= 3
+    });
+    server.set_answer(|_, _| 204);
+    wait_until_accepted(&server, 3);
+    assert_eq!(accepted(&server), [1, 2, 3]);
+
+    // The end of a run leaves out none either, and the next run sends them.
+    server.set_answer(|_, _| 401);
+    events.event(&log_event(4));
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert!(
+        matches!(end.events, Err(ReportError::Status(401))),
+        "{end:?}"
+    );
+    assert!(end.left_out.is_empty(), "{end:?}");
+    assert!(events.take_warnings().is_empty());
+    server.set_answer(|_, _| 204);
+    let (reporter, _events) = start(&server, &dir, QUICK);
+    reporter.finish(&DeploymentResult::Succeeded, None);
+    assert_eq!(accepted(&server), [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_thread_whose_reporter_is_dropped_leaves_a_refused_event_to_the_next_run() {
+    let dir = TestDir::create("report-refused-dropped");
+    let server = TestServer::start();
+    server.set_down(true);
+    let (reporter, mut events) = start(&server, &dir, ONE_TRY);
+    queue(&mut events, 1..=1, &[1]);
+    let tried = Instant::now();
+    while server.refused() < 2 {
+        assert!(tried.elapsed() < Duration::from_secs(30), "no send");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    refuse_marked(&server, 422);
+    server.set_down(false);
+    // What the thread does when the reporter is dropped during its call.
+    let (calls, shared) = (reporter.calls.clone(), Arc::clone(&reporter.shared));
+    drop(reporter);
+    let batch = shared.lock().next_batch();
+    calls
+        .send_queued(&shared, &batch)
+        .expect("the server answers");
+    assert_eq!(numbers(&answered(&server, 422)), [1]);
+    assert!(events.take_warnings().is_empty());
+    assert!(!dir.file(SENT_FILE).exists());
+
+    let (reporter, _events) = start(&server, &dir, QUICK);
+    let end = reporter.finish(&DeploymentResult::Succeeded, None);
+    assert_left_out(&end.left_out, &[1], 422);
+    assert_eq!(sent_file(&dir), "1");
 }
 
 /// The event, as [`admit`] shortens it to at most `limit` bytes, and the
