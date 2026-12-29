@@ -30,6 +30,10 @@ pub struct Config {
     /// When the file leaves it out, it is the folder `ui` beside the
     /// server's executable.
     pub ui_dir: PathBuf,
+    /// The folder whose driver packages the server reads. A relative path in
+    /// the file is relative to the folder of the file. `None` when the file
+    /// leaves it out, and the server then has no driver packages.
+    pub driver_dir: Option<PathBuf>,
     /// The URL that agents use to reach the server, such as
     /// `https://deploy.example.lan:8443`, written without a path. The agent
     /// config file holds it. Its host is a name that the server certificate
@@ -50,6 +54,7 @@ struct File {
     #[serde(default)]
     admin_allow_remote: bool,
     ui_dir: Option<PathBuf>,
+    driver_dir: Option<PathBuf>,
     server_url: Option<String>,
     #[serde(default)]
     readiness: ReadinessTables,
@@ -75,8 +80,8 @@ impl Config {
             .with_context(|| format!("check the config file {}", path.display()))
     }
 
-    /// Parses config text. A relative `data_dir` or `ui_dir` is joined to
-    /// `base`.
+    /// Parses config text. A relative `data_dir`, `ui_dir`, or `driver_dir`
+    /// is joined to `base`.
     pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
         let file: File = toml::from_str(text)?;
         if file.listen.is_empty() {
@@ -104,6 +109,7 @@ impl Config {
                 Some(dir) => base.join(dir),
                 None => default_ui_dir()?,
             },
+            driver_dir: file.driver_dir.map(|dir| base.join(dir)),
             server_url,
             readiness: readiness_defaults(file.readiness),
         })
@@ -344,6 +350,15 @@ mod tests {
         assert_eq!(default.ui_dir, exe.parent().unwrap().join("ui"));
         let named = Config::parse(&format!("{base}ui_dir = \"web\"\n"), Path::new("etc")).unwrap();
         assert_eq!(named.ui_dir, Path::new("etc").join("web"));
+    }
+
+    #[test]
+    fn the_file_names_one_driver_folder_or_none() {
+        let config = Config::parse(REQUIRED, Path::new("etc")).unwrap();
+        assert_eq!(config.driver_dir, None);
+        let text = format!("{REQUIRED}driver_dir = \"drivers\"\n");
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(config.driver_dir, Some(Path::new("etc").join("drivers")));
     }
 
     /// The config that the systemd unit's header describes.

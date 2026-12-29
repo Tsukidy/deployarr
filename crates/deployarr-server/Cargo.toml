@@ -16,6 +16,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls"] }
 clap = { version = "4", features = ["derive"] }
 deployarr-core = { path = "../deployarr-core" }
+# Reads the device class of each INF file in the driver folder.
+deployarr-inf = { path = "../deployarr-inf" }
 # Builds the admin API's server-sent event streams. `axum` already builds
 # it.
 futures-util = { version = "0.3", default-features = false }
@@ -36,7 +38,7 @@ sha2 = "0.11"
 # the build needs no database.
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 time = "0.3"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # Serves the web UI's files from the folder that `cargo xtask ui` writes,
 # and the content store's blobs.
 tower-http = { version = "0.7", default-features = false, features = ["fs"] }

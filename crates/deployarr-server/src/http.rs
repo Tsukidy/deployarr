@@ -49,6 +49,7 @@ use tracing::error;
 
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
+use crate::drivers::{self, DriverFolder};
 use crate::monitor;
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, Refusal};
@@ -96,6 +97,8 @@ pub struct AppState {
     /// The folder of the web UI's files.
     pub ui_dir: PathBuf,
     pub content: content::Store,
+    /// The folder whose driver packages `PUT /drivers/scan` reads again.
+    pub drivers: DriverFolder,
     /// The one source of the save check's inputs: the catalog, the images,
     /// and the readiness defaults. The save route, the planning of a
     /// deployment, and `GET /check-inputs` all read them here.
@@ -124,6 +127,8 @@ pub fn router(state: AppState) -> Router {
             get(get_sequence_version),
         )
         .route("/content/{*name}", put(upload_content))
+        .route("/drivers", get(list_drivers))
+        .route("/drivers/scan", put(scan_drivers))
         .route(
             "/pre-staged-records",
             get(list_records)
@@ -358,6 +363,25 @@ async fn upload_content(
                 size: blob.size,
             },
         ),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `GET /drivers`: the driver packages and the rejected INF files of the
+/// latest scan, as [`drivers::Drivers`].
+async fn list_drivers(State(state): State<AppState>) -> Response {
+    match drivers::list(&state.pool).await {
+        Ok(drivers) => json(StatusCode::OK, &drivers),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /drivers/scan`: scans the driver folder, and answers as
+/// [`list_drivers`] does. It is a `PUT` for the reason that
+/// [`upload_content`] gives.
+async fn scan_drivers(State(state): State<AppState>) -> Response {
+    match state.drivers.scan(&state.pool, &state.content).await {
+        Ok(()) => list_drivers(State(state)).await,
         Err(error) => internal(&error),
     }
 }
@@ -1077,6 +1101,7 @@ mod tests {
                 // The folder does not exist. These tests read the admin API.
                 ui_dir: dir.path().join("ui"),
                 content: store.clone(),
+                drivers: DriverFolder::default(),
                 check_inputs: Arc::new(check_inputs),
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
@@ -1709,6 +1734,7 @@ mod tests {
                 pool,
                 admin_allow_remote,
                 content: content::Store::open(dir.path()).unwrap(),
+                drivers: DriverFolder::default(),
                 ui_dir,
                 check_inputs: Arc::new(CheckInputs::default()),
                 live: monitor::Live::default(),

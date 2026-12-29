@@ -848,6 +848,18 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
         .find(|request| request.path == format!("{reports}result"))
         .expect("the server got the result");
     assert_eq!(result.body, b"\"succeeded\"");
+    // The uploaded log starts where the log on the PC ended at the install,
+    // and holds the lines from before and after the crash.
+    let upload = requests
+        .iter()
+        .find(|request| request.path == format!("{reports}log"))
+        .expect("the server got the log");
+    let upload = String::from_utf8_lossy(&upload.body);
+    assert!(
+        log_text.starts_with(&*upload),
+        "{upload}\nThe log:\n{log_text}"
+    );
+    assert_eq!(count(&upload, "runs from instruction"), 2, "{upload}");
     let mut events = std::collections::BTreeMap::new();
     for request in requests
         .iter()

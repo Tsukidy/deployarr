@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod server;
+
 const SERVER: Ipv4Addr = Ipv4Addr::new(10, 41, 0, 1);
 const UEFI_CLIENT: Ipv4Addr = Ipv4Addr::new(10, 41, 0, 176);
 const BIOS_CLIENT: Ipv4Addr = Ipv4Addr::new(10, 41, 0, 192);
