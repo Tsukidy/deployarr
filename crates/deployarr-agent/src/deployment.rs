@@ -353,7 +353,8 @@ fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<Deploymen
 ///
 /// It deletes only what the install command makes: the state file,
 /// [`Paths::server_file`], [`Paths::config_file`], and the temporary file of
-/// each. Then it deletes `paths.state` and `paths.root`, each only when it is
+/// each. A config file that the technician put at [`Paths::config_file`] goes
+/// too. Then it deletes `paths.state` and `paths.root`, each only when it is
 /// empty. Every other file and folder stays, because a technician can keep
 /// the sequence file and its `content` folder in the Deployarr folder.
 ///
