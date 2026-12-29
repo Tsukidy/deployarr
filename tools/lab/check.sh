@@ -48,9 +48,10 @@ HOME=$(getent passwd "$user" | cut -d: -f6)
 source "$here/lab.conf"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
-# The check boots each VM from the network, so a caller's LAB_DISK_FIRST never
-# reaches vm.sh.
+# The check boots each VM from the network, so a caller's LAB_DISK_FIRST or
+# LAB_BOOT_ISO never reaches vm.sh.
 unset LAB_DISK_FIRST
+unset LAB_BOOT_ISO
 # The check starts each VM without a balloon device, so a caller's LAB_BALLOON
 # never reaches vm.sh. With LAB_BALLOON=1, vm.sh refuses to start the bios VM.
 unset LAB_BALLOON

@@ -176,7 +176,7 @@ sudo env LAB_MEM_MIB=4096 LAB_CORES=2 tools/lab/check.sh uefi
 
 The check prints the size on its `Booting` line, and each `qemu-<vm>.log` in the evidence folder holds the size lines of [Memory and cores of a VM](#memory-and-cores-of-a-vm). A value out of range stops the check before it starts anything.
 
-The check does not pass `LAB_BALLOON` or `LAB_DISK_FIRST` to its VMs, so each VM runs without a balloon device and boots from the network first, whatever your shell sets. [Run an experiment](#run-an-experiment) says what the two variables do.
+The check does not pass `LAB_BALLOON`, `LAB_DISK_FIRST`, or `LAB_BOOT_ISO` to its VMs, so each VM runs without a balloon device or a CD drive and boots from the network first, whatever your shell sets. [Run an experiment](#run-an-experiment) says what the three variables do.
 
 The check refuses to start when the host has no room for the VMs it boots, or while another lab network holds the host for a timing run. It then starts no VM and writes no folder. [Run several lab networks](#run-several-lab-networks) says how to check another lab network.
 
@@ -445,6 +445,18 @@ The script then gives the disk `bootindex=1` and the network device `bootindex=2
 
 Unset or empty, the variable changes nothing. Any other value stops the script with exit code 2 before it creates or starts anything, and the script prints `LAB_DISK_FIRST must be 1 or empty, not '<value>'.` The variable leaves nothing behind, so the next start without it tries the network first again. In the same run, a start without it tried the four network boot entries before Windows Boot Manager again, and logged event 6005 about 4 min 23 s after the start. At every boot, OVMF rewrites its `BootOrder` variable from QEMU's `bootindex` values. In upstream OVMF at tag `edk2-stable202511`, [`PlatformBootManagerAfterConsole`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c#L1711) calls [`SetBootOrderFromQemu`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L2172). The patches of the lab host's Ubuntu package, `ovmf 2025.11-3ubuntu7.3`, were not checked. `vm.sh` reads the variable for every VM name, `uefi`, `uefi2023`, `uefi2`, and `bios`. The lab run confirmed the new boot order on the `uefi` VM only. For `uefi2023`, `uefi2`, and `bios`, only the tests in `tools/lab/test_vm.py` cover it, so their boot order is inferred, not run. The harness unsets the variable, and the [lab check](#5-check-the-lab) does not pass it to its VMs, so their VMs keep the network first.
 
+To start a VM with a boot ISO, set `LAB_BOOT_ISO` to the file:
+
+```bash
+LAB_BOOT_ISO=$HOME/deployarr-boot.iso tools/lab/vm.sh uefi
+```
+
+The script then gives the VM the ISO as a CD drive. The disk gets `bootindex=1`, the CD `bootindex=2`, and the network device `bootindex=3`, with or without `LAB_DISK_FIRST=1`. The script prints `LAB_BOOT_ISO=<file>, so uefi boots from its disk first, then the ISO, and its network device last.`
+
+The ISO sits behind the disk because deployarr's boot ISO starts with no key press. An empty disk falls through to the ISO, which starts WinPE. After WinPE applies the image, the restart starts Windows from the disk. With the CD ahead of the disk, the restart would start WinPE again. The network device comes last because its boot attempts take minutes. In the [lab run of #633](research/windows-11-26300.9457-virtio-win-0.1.302-install.md#the-firmwares-boot-order-after-the-install), the CD came first and the disk last, and every boot of the installed VM waited for the four network entries. No lab run has started a VM with this variable yet, so how the firmware follows the order is inferred, and only the tests in `tools/lab/test_vm_boot_iso.py` cover it.
+
+The variable works for every VM. If the file does not exist, the script stops with exit code 2 before it creates or starts anything, and it prints `LAB_BOOT_ISO names a file that does not exist: <file>`. Unset or empty, the variable changes nothing. The CD drive sits on the IDE bus `ide.0`, so a CD that you add with extra QEMU arguments needs another bus, such as `ide.1`. The harness unsets the variable, and the [lab check](#5-check-the-lab) does not pass it to its VMs.
+
 `vm.sh` creates a VM's disk image, `disk.qcow2` in the VM's folder, with 64 GiB the first time the VM starts. To give a VM a disk of another size, stop the VM, delete its disk image, and start it with `LAB_DISK_BYTES` set to the size in bytes. The 32 GB disk runs of the [M3 check](roadmap.md#m3-bare-metal-deployment-from-boot-media) use 32,000,000,000 bytes, which is 32 GB in the [readiness check](architecture/readiness-check.md#readiness-check)'s unit of 10^9 bytes:
 
 ```bash
@@ -535,7 +547,7 @@ LAB_NET=1 tools/lab/experiment.sh run ~/deployarr-lab/runs/<ticket>/experiment.c
 
 On a lab network other than the default, the prototype runs in the lab network's namespace on `pxe0`, and the capture stays on the bridge in the host's network stack. The config file names no lab network, so one config serves every lab network.
 
-`run` unsets `LAB_NO_TPM`, `LAB_DISK_BYTES`, `LAB_DISK_FIRST`, `LAB_MEM_MIB`, `LAB_CORES`, and `LAB_BALLOON` before it checks the config, so it ignores them in the caller's shell. Each run's VM starts as `vm.sh` starts it with none of them set, so it has no balloon device. It runs at the default size, the 4096 MiB and 2 cores of `VM_MEM_MIB` and `VM_CORES` in `lab.conf`. The idle check counts room for a VM of that size, so its count matches the VM that the run starts. The run's `qemu-cmdline.txt` shows the size, and its `vm.out` holds no `LAB_MEM_MIB=` or `LAB_CORES=` line.
+`run` unsets `LAB_NO_TPM`, `LAB_DISK_BYTES`, `LAB_DISK_FIRST`, `LAB_BOOT_ISO`, `LAB_MEM_MIB`, `LAB_CORES`, and `LAB_BALLOON` before it checks the config, so it ignores them in the caller's shell. Each run's VM starts as `vm.sh` starts it with none of them set, so it has no balloon device and no CD drive. It runs at the default size, the 4096 MiB and 2 cores of `VM_MEM_MIB` and `VM_CORES` in `lab.conf`. The idle check counts room for a VM of that size, so its count matches the VM that the run starts. The run's `qemu-cmdline.txt` shows the size, and its `vm.out` holds no `LAB_MEM_MIB=` or `LAB_CORES=` line.
 
 Before it starts anything, `run` checks the config again. It checks the root's links and store, that the checkout has no local change in `tools/lab/` or `tools/pxe-prototype/` and matches `lab_pin`, and that the run's folder does not exist. Then it takes two locks and runs the idle check of its lab network. The first lock is `<run_folder>/.run.lock`, which `run`, `derive`, and `copy` each take, so only one of them runs at a time in a run folder. The second is one per lab network, `~/deployarr-lab/runs/.lab-run.lock` for the default lab network and `~/deployarr-lab/runs/.lab<n>-run.lock` for lab network `<n>`. So a run on one lab network neither waits for a run on another nor refuses because of it. The harness never takes `/run/lock/deployarr-lab.lock`, which `vm.sh` holds only while it counts the lab VMs and starts one.
 
@@ -1316,6 +1328,7 @@ The first command writes the partition as a file. In a cloud session for #805, 7
 | A script stops with `LAB_MEM_MIB must be a whole number of MiB` or `LAB_CORES must be a whole number` | Give a value in the range that the message names, or leave the variable out. See [Memory and cores of a VM](#memory-and-cores-of-a-vm). |
 | `vm.sh` stops with `LAB_NO_TPM must be 1 or empty` | Set `LAB_NO_TPM=1` to start a UEFI VM without its TPM, or leave the variable out to keep the TPM. See [Run an experiment](#run-an-experiment). |
 | `vm.sh` stops with `LAB_DISK_FIRST must be 1 or empty` | Set `LAB_DISK_FIRST=1` to boot the VM from its disk before its network device, or leave the variable out to try the network first. See [Run an experiment](#run-an-experiment). |
+| `vm.sh` stops with `LAB_BOOT_ISO names a file that does not exist: <file>` | Give the path of the boot ISO, or leave the variable out to start the VM without a CD drive. See [Run an experiment](#run-an-experiment). |
 | `vm.sh` stops with `LAB_DISK_BYTES must be a whole number of bytes that is a multiple of 512` | Give the size in bytes with no suffix, such as `LAB_DISK_BYTES=32000000000` for 32 GB, or leave the variable out. Without it, a new disk gets 64 GiB. See [Run an experiment](#run-an-experiment). |
 | `vm.sh` stops with `LAB_BALLOON must be 1 or empty` | Set `LAB_BALLOON=1` to give a UEFI VM a virtio balloon device, or leave the variable out to start the VM without one. See [Run an experiment](#run-an-experiment). |
 | `vm.sh` stops with `LAB_BALLOON=1 works only for the UEFI VMs, not for bios.` | Use the variable only with `uefi`, `uefi2023`, or `uefi2`. Leave it out to start `bios`. See [Run an experiment](#run-an-experiment). |
