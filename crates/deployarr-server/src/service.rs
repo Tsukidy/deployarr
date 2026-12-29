@@ -11,6 +11,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -39,9 +40,13 @@ pub const NAME: &str = "DeployarrServer";
 /// failed listener reports.
 pub const FAILED: u32 = 1;
 
-/// How long the service control manager waits for the start before it
-/// counts the service as hung.
+/// How long the service control manager waits for the next report of a start
+/// before it counts the service as hung.
 const START_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a start that still runs reports. The scan of a large driver
+/// folder takes longer than [`START_WAIT`].
+const START_REPORT: Duration = Duration::from_secs(20);
 
 /// The config file's path, which `run` passes to the service's thread. The
 /// thread loads the file, so that a file that does not load reports a
@@ -93,7 +98,7 @@ fn service_main(_arguments: Vec<OsString>) {
     let exit = if outcome.is_ok() { 0 } else { FAILED };
     *OUTCOME.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
     let end = report_stopped(status, |status| {
-        report(status, ServiceState::Stopped, exit, Duration::ZERO)
+        report(status, ServiceState::Stopped, exit, 0, Duration::ZERO)
     });
     if let End::Exit(code) = end {
         std::process::exit(code);
@@ -160,12 +165,22 @@ fn serve(status: &mut Option<ServiceStatusHandle>) -> anyhow::Result<()> {
     .context("register the service control handler")?;
     *status = Some(handle);
 
-    report(handle, ServiceState::StartPending, 0, START_WAIT)?;
+    report(handle, ServiceState::StartPending, 0, 0, START_WAIT)?;
     let config = Config::load(&path)?;
     let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
     runtime.block_on(async {
-        let server = crate::start(&config).await?;
-        report(handle, ServiceState::Running, 0, Duration::ZERO)?;
+        let mut start = pin!(crate::start(&config));
+        let mut checkpoint = 0;
+        let server = loop {
+            tokio::select! {
+                server = &mut start => break server?,
+                () = tokio::time::sleep(START_REPORT) => {
+                    checkpoint += 1;
+                    report(handle, ServiceState::StartPending, 0, checkpoint, START_WAIT)?;
+                }
+            }
+        };
+        report(handle, ServiceState::Running, 0, 0, Duration::ZERO)?;
         info!("running as the {NAME} service");
         server
             .run_until(async {
@@ -174,7 +189,7 @@ fn serve(status: &mut Option<ServiceStatusHandle>) -> anyhow::Result<()> {
                 // close the database, which waits for a write that still
                 // waits for the write lock.
                 let wait = STOP_GRACE + BUSY_TIMEOUT + Duration::from_secs(5);
-                if let Err(error) = report(handle, ServiceState::StopPending, 0, wait) {
+                if let Err(error) = report(handle, ServiceState::StopPending, 0, 0, wait) {
                     error!("{error:#}");
                 }
             })
@@ -188,11 +203,13 @@ fn log(error: &anyhow::Error) {
 }
 
 /// Tells the service control manager the service's state. A running service
-/// accepts stop and shutdown requests.
+/// accepts stop and shutdown requests. A state that is pending for longer
+/// than `wait_hint` reports again with a higher `checkpoint`.
 fn report(
     status: ServiceStatusHandle,
     state: ServiceState,
     exit: u32,
+    checkpoint: u32,
     wait_hint: Duration,
 ) -> anyhow::Result<()> {
     let controls_accepted = if state == ServiceState::Running {
@@ -211,7 +228,7 @@ fn report(
             current_state: state,
             controls_accepted,
             exit_code,
-            checkpoint: 0,
+            checkpoint,
             wait_hint,
             process_id: None,
         })

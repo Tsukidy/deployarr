@@ -215,9 +215,10 @@ impl std::error::Error for RegisterError {
 }
 
 /// What a deployment that the server sent needs beside its state file: its
-/// credential and its content manifest.
+/// credential, its content manifest, and where its lines start in the CMTrace
+/// log.
 ///
-/// It is written as JSON, `{"credential", "manifest"}`, in
+/// It is written as JSON, `{"credential", "manifest", "log_start"}`, in
 /// [`ServerFile::NAME`] in the state folder. The state folder's protected
 /// DACL guards the credential, as it guards the secret values in the state
 /// file.
@@ -226,6 +227,12 @@ impl std::error::Error for RegisterError {
 pub struct ServerFile {
     pub credential: Credential,
     pub manifest: Vec<ManifestEntry>,
+    /// The CMTrace log's length in bytes when `install --config` created the
+    /// deployment, so its lines start there. `None`, and no field in the
+    /// file, when the length could not be read, or when an agent from before
+    /// this field wrote the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_start: Option<u64>,
 }
 
 impl ServerFile {

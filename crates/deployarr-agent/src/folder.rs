@@ -1,13 +1,15 @@
 //! The agent's protected folders, `<system drive>\Deployarr` and the log
 //! folder: the agent creates each with a DACL that grants only SYSTEM and
 //! Administrators, and refuses one that is already there with any other
-//! owner or DACL, or that is a reparse point.
+//! owner or DACL, or that is a reparse point. It also refuses `state` and
+//! `scripts` in `<system drive>\Deployarr` when one is a reparse point.
 //!
 //! `docs/architecture/agent.md#agent` holds the rule.
 
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
@@ -50,7 +52,7 @@ const SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// `ACCESS_ALLOWED_ACE_TYPE` under a feature that the agent does not enable.
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 
-/// Why a folder failed [`ensure`].
+/// Why a folder failed [`ensure`] or [`refuse_reparse_point`].
 #[derive(Debug)]
 pub struct FolderError {
     pub path: PathBuf,
@@ -138,6 +140,33 @@ pub fn ensure(path: &Path) -> Result<(), FolderError> {
         return Err(fail(Reason::Dacl));
     }
     Ok(())
+}
+
+/// Refuses `path` when it is there and is a reparse point, such as a junction
+/// or a symbolic link. The check does not follow the link, and it creates and
+/// changes nothing. A path that is absent passes.
+///
+/// It is for a folder inside one that [`ensure`] accepted. Such a folder
+/// inherits its DACL, so [`ensure`] would refuse it, and this check reads
+/// neither its owner nor its DACL.
+///
+/// # Errors
+///
+/// A [`FolderError`] that names the path, with [`Reason::ReparsePoint`], or
+/// with [`Reason::Read`] when the path's attributes cannot be read.
+pub fn refuse_reparse_point(path: &Path) -> Result<(), FolderError> {
+    let reason = match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => Reason::Read(error),
+        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => {
+            Reason::ReparsePoint
+        }
+        Ok(_) => return Ok(()),
+    };
+    Err(FolderError {
+        path: path.to_owned(),
+        reason,
+    })
 }
 
 /// Creates the folder `path` with the security descriptor `sddl`.

@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 use super::{RegisterError, ServerFile, ServerFileError, answer};
 use crate::content::Content;
-use crate::deployment::{CreateError, Ended, Paths, create, create_from_server, run, undo_create};
+use crate::deployment::{
+    CreateError, Ended, Paths, create, create_from_server, run, undo_create, undo_for,
+};
 use crate::folder;
 use crate::reboot::Reboot;
 use crate::service::ServiceControl;
@@ -165,12 +167,30 @@ fn the_server_file_reads_back_what_was_written_and_hides_its_text() {
     let file = ServerFile {
         credential: sent.credential,
         manifest: sent.manifest,
+        log_start: Some(6_820),
     };
     file.write(&path).expect("write the file");
     assert_eq!(ServerFile::read(&path).expect("read the file"), file);
     assert!(
         !dir.file("server.json.new").exists(),
         "the temporary file stays"
+    );
+
+    // An agent from before the log's start wrote the file without the field.
+    let mut json = serde_json::to_value(&file).expect("the file is JSON");
+    let fields = json.as_object_mut().expect("the file is an object");
+    assert_eq!(fields.remove("log_start"), Some(6_820.into()));
+    std::fs::write(&path, json.to_string()).expect("write the older file");
+    let older = ServerFile {
+        log_start: None,
+        ..file
+    };
+    assert_eq!(ServerFile::read(&path).expect("read the older file"), older);
+    older.write(&path).expect("write the file with no start");
+    assert_eq!(
+        serde_json::from_slice::<Json>(&std::fs::read(&path).expect("read the file"))
+            .expect("the file is JSON"),
+        json
     );
 
     let secret = credential().expose();
@@ -226,6 +246,7 @@ fn install_from_the_server_keeps_the_config_the_credential_and_the_first_state()
         ServerFile {
             credential: sent.credential.clone(),
             manifest: sent.manifest.clone(),
+            log_start: Some(0),
         }
     );
     assert_eq!(paths.server_file().parent(), Some(paths.state.as_path()));
@@ -342,6 +363,136 @@ fn a_failed_write_of_the_first_state_leaves_no_credential_or_config() {
     assert!(!paths.server_file().exists(), "the credential stays");
     assert!(!paths.config_file().exists(), "the config file stays");
     assert!(blocker.is_dir(), "the folder is gone");
+}
+
+/// Puts the agent config file at [`Paths::config_file`], as a technician can,
+/// and returns its text.
+fn config_in_the_deployarr_folder(paths: &Paths, dir: &TestDir) -> String {
+    let (config, text) = config_file(dir);
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    std::fs::rename(config, paths.config_file()).expect("move the agent config file");
+    text
+}
+
+/// Asserts that the Deployarr folder holds the agent config file with `text`,
+/// and nothing else.
+fn assert_only_the_config(paths: &Paths, text: &str) {
+    let names: Vec<_> = std::fs::read_dir(&paths.root)
+        .expect("read the Deployarr folder")
+        .map(|entry| entry.expect("read an entry").file_name())
+        .collect();
+    assert_eq!(names, ["agent.toml"]);
+    assert_eq!(
+        std::fs::read_to_string(paths.config_file()).expect("read the agent config file"),
+        text
+    );
+}
+
+#[test]
+fn a_no_match_keeps_the_given_config_in_the_deployarr_folder_for_the_next_install() {
+    let dir = TestDir::create("install-given");
+    let paths = Paths::in_folder(dir.path());
+    let text = config_in_the_deployarr_folder(&paths, &dir);
+    create_from_server(&paths.config_file(), &paths, |_| {
+        Err(RegisterError::NoMatch { macs: macs() })
+    })
+    .expect_err("no match");
+    assert_only_the_config(&paths, &text);
+
+    let sent = registered(vec![]);
+    let deployment = create_from_server(&paths.config_file(), &paths, |_| Ok(sent.clone()))
+        .expect("the next install creates the deployment");
+    assert_eq!(deployment, sent.deployment_id);
+}
+
+/// The first write is the config file's copy, and the last one is the first
+/// state. A folder with the name of a write's temporary file makes it fail.
+#[test]
+fn a_failed_write_keeps_the_given_config_in_the_deployarr_folder() {
+    let blockers: [fn(&Paths) -> std::path::PathBuf; 2] = [
+        |paths| paths.root.join("agent.toml.new"),
+        |paths| paths.state.join(FileStorage::TEMP),
+    ];
+    for blocker in blockers {
+        let dir = TestDir::create("install-given");
+        let paths = Paths::in_folder(dir.path());
+        let text = config_in_the_deployarr_folder(&paths, &dir);
+        let blocker = blocker(&paths);
+        std::fs::create_dir_all(&blocker).expect("block the temporary file");
+        let error = create_from_server(&paths.config_file(), &paths, |_| Ok(registered(vec![])))
+            .expect_err("a file cannot be written");
+        assert!(
+            matches!(error, CreateError::CopyConfig(_) | CreateError::Save(_)),
+            "{error:?}"
+        );
+        std::fs::remove_dir(&blocker).expect("the blocking folder stays, and is empty");
+        if paths.state.exists() {
+            std::fs::remove_dir(&paths.state).expect("the state folder holds no file");
+        }
+        assert_only_the_config(&paths, &text);
+    }
+}
+
+/// The install command picks the undo while it registers, and calls it when it
+/// cannot install the service.
+#[test]
+fn a_failed_service_install_keeps_the_given_config_in_the_deployarr_folder() {
+    let dir = TestDir::create("install-given");
+    let paths = Paths::in_folder(dir.path());
+    let text = config_in_the_deployarr_folder(&paths, &dir);
+    // The second install is not refused because of what the first one left.
+    for _ in 0..2 {
+        let mut undo: fn(&Paths) = undo_create;
+        create_from_server(&paths.config_file(), &paths, |_| {
+            undo = undo_for(&paths.config_file(), &paths);
+            Ok(registered(vec![]))
+        })
+        .expect("create the deployment");
+        assert!(paths.server_file().exists(), "no credential to delete");
+        undo(&paths);
+        assert_only_the_config(&paths, &text);
+    }
+}
+
+#[test]
+fn the_given_config_is_the_deployarr_folders_however_its_path_is_written() {
+    let dir = TestDir::create("install-given");
+    let paths = Paths::in_folder(dir.path());
+    let text = config_in_the_deployarr_folder(&paths, &dir);
+    for path in [
+        dir.path().join("DEPLOYARR").join("AGENT.TOML"),
+        paths.root.join("..").join("Deployarr").join("agent.toml"),
+    ] {
+        create_from_server(&path, &paths, |_| {
+            Err(RegisterError::NoMatch { macs: macs() })
+        })
+        .expect_err("no match");
+        assert_only_the_config(&paths, &text);
+
+        let undo = undo_for(&path, &paths);
+        create_from_server(&path, &paths, |_| Ok(registered(vec![])))
+            .expect("create the deployment");
+        undo(&paths);
+        assert_only_the_config(&paths, &text);
+    }
+}
+
+/// An `agent.toml` in the Deployarr folder that is not the given file is one
+/// that an earlier install can have left, so it goes, even with the same
+/// bytes.
+#[test]
+fn a_no_match_deletes_a_config_in_the_deployarr_folder_that_is_not_the_given_one() {
+    let dir = TestDir::create("install-given");
+    let paths = Paths::in_folder(dir.path());
+    config_in_the_deployarr_folder(&paths, &dir);
+    let given = dir.file("agent.toml");
+    std::fs::copy(paths.config_file(), &given).expect("write the given file");
+    create_from_server(&given, &paths, |_| {
+        Err(RegisterError::NoMatch { macs: macs() })
+    })
+    .expect_err("no match");
+    assert!(!paths.root.exists(), "the Deployarr folder stays");
+    assert!(given.exists(), "the given file is gone");
 }
 
 /// A state file that another process holds open with no sharing cannot be

@@ -70,7 +70,8 @@ const SHORTENED_NOTE: &str =
     " [The agent shortened this reason. The CMTrace log holds the whole reason.]";
 
 /// The most bytes of the CMTrace log that the agent uploads, the server's
-/// limit. A longer log is sent as its last this many bytes.
+/// limit. A deployment's longer part of the log is sent as its last this many
+/// bytes.
 pub const LOG_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// The wait before the thread sends a batch again after a failed send. Each
@@ -858,21 +859,27 @@ fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-/// The CMTrace log at `path` to upload: the whole file, or its last
-/// [`LOG_LIMIT`] bytes when it is longer.
+/// The part of the CMTrace log at `path` to upload: from the byte `start`,
+/// where the deployment's lines start, to the end, or the last [`LOG_LIMIT`]
+/// bytes of that part when it is longer.
+///
+/// With no `start`, or with a file that is shorter than `start`, the part is
+/// the whole file, so no line of the deployment is lost.
 ///
 /// # Errors
 ///
 /// An error that names the file when it cannot be read.
-pub fn read_log(path: &Path) -> io::Result<Vec<u8>> {
+pub fn read_log(path: &Path, start: Option<u64>) -> io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut file = File::open(path).map_err(|error| at(path, error))?;
     let length = file.metadata().map_err(|error| at(path, error))?.len();
-    if length > LOG_LIMIT {
-        file.seek(SeekFrom::Start(length - LOG_LIMIT))
-            .map_err(|error| at(path, error))?;
-    }
+    let start = start
+        .filter(|start| *start <= length)
+        .unwrap_or(0)
+        .max(length.saturating_sub(LOG_LIMIT));
+    file.seek(SeekFrom::Start(start))
+        .map_err(|error| at(path, error))?;
     let mut bytes = Vec::new();
     file.take(LOG_LIMIT)
         .read_to_end(&mut bytes)

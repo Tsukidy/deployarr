@@ -58,6 +58,18 @@ jobs:
       - name: Run the server as a Windows service
         if: matrix.windows_service
         run: cargo test -p deployarr-server --test windows_service -- --ignored
+      # The tests build network namespaces, so the step runs the test program
+      # as root, and `cargo test` skips them everywhere else.
+      - name: Run the proxyDHCP service in network namespaces
+        if: matrix.systemd
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+        run: cargo test -p deployarr-pxe namespaces -- --ignored
+      # The tests need the machine's own network adapters. They print what
+      # they saw to the job's log.
+      - name: Run the proxyDHCP service on the machine's network adapters
+        if: matrix.windows_service
+        run: cargo test -p deployarr-pxe windows -- --ignored --nocapture
       - name: Add the wasm32 target
         if: matrix.wasm
         run: rustup target add wasm32-unknown-unknown
