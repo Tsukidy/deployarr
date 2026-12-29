@@ -154,7 +154,7 @@ fn ready_to_use(xml: &mut Xml, vars: &Vars, admin: LocalAdmin<'_>) -> Result<(),
 /// # Errors
 ///
 /// An [`UnattendError`] that names the first variable that fails, with its
-/// value unless that is secret or a list.
+/// value unless that is a list, is secret, or holds a secret's value.
 pub fn check_deployment_vars(
     vars: &Vars,
     environment: Option<AgentEnvironment>,
@@ -201,7 +201,7 @@ fn one_of<'a>(
         Some(value) if allowed.contains(&value) => Ok(value),
         Some(value) => Err(UnattendError::Value {
             variable,
-            value: (!is_secret(vars, variable)).then(|| value.to_owned()),
+            value: (!holds_secret(vars, variable, value)).then(|| value.to_owned()),
             allowed,
         }),
     }
@@ -217,8 +217,11 @@ fn text<'a>(vars: &'a Vars, variable: &'static str) -> Result<Option<&'a str>, U
     }
 }
 
-fn is_secret(vars: &Vars, variable: &'static str) -> bool {
+/// Whether the variable is secret, or its value holds a secret's value. A
+/// sequence default can copy a secret into a plain variable through `%Name%`.
+fn holds_secret(vars: &Vars, variable: &'static str, value: &str) -> bool {
     vars.get(&var_name(variable)).is_some_and(Var::is_secret)
+        || vars.redactor().redact(value) != value
 }
 
 fn var_name(variable: &'static str) -> VarName {
@@ -227,11 +230,12 @@ fn var_name(variable: &'static str) -> VarName {
         .expect("the names in this module are valid")
 }
 
-/// Why [`check_deployment_vars`], [`check_oobe_vars`], or [`render`] failed. No variant holds a secret.
+/// Why [`check_deployment_vars`], [`check_oobe_vars`], or [`render`] failed.
+/// No variant holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnattendError {
     /// The variable holds a value that its setting does not take. `value` is
-    /// `None` when the variable is secret.
+    /// `None` when the variable is secret or its value holds a secret's value.
     Value {
         variable: &'static str,
         value: Option<String>,

@@ -303,6 +303,21 @@ fn an_error_leaves_out_a_secret_value() {
     assert!(error.to_string().contains("ProtectYourPC"));
 }
 
+/// A sequence default can copy a secret into a plain variable through
+/// `%Name%`. The quote is a character that the error text would escape.
+#[test]
+fn an_error_leaves_out_a_plain_value_that_holds_a_secret() {
+    for name in ["EndState", "JoinProfile", "HideEULAPage", "ProtectYourPC"] {
+        let mut vars = Vars::new();
+        set(&mut vars, "AdminPassword", "hunter\"2", Sensitivity::Secret);
+        set(&mut vars, name, "a hunter\"2 copy", Sensitivity::Plain);
+        let error = check_deployment_vars(&vars, None).unwrap_err();
+
+        assert!(!format!("{error} {error:?}").contains("hunter"), "{error}");
+        assert!(error.to_string().contains(name));
+    }
+}
+
 #[test]
 fn the_built_in_template_has_a_valid_id() {
     let id: UnattendTemplateId = UnattendTemplateId::BUILT_IN.parse().expect("a valid ID");
