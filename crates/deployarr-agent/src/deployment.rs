@@ -174,6 +174,9 @@ pub enum CreateError {
     Protect(FolderError),
     /// The state folder already holds a state file.
     Exists(PathBuf),
+    /// The agent could not find out whether the state folder holds a state
+    /// file.
+    FindStateFile(PathBuf, io::Error),
     /// A file that an interrupted `install --config` left could not be
     /// deleted. The error names the file.
     Leftover(io::Error),
@@ -200,6 +203,9 @@ impl fmt::Display for CreateError {
                 "{} already holds a deployment, so the agent does not create another",
                 path.display()
             ),
+            Self::FindStateFile(path, error) => {
+                write!(f, "cannot look for {}: {error}", path.display())
+            }
             Self::Leftover(error) => write!(
                 f,
                 "cannot delete a file that an interrupted install left: {error}"
@@ -230,7 +236,8 @@ impl std::error::Error for CreateError {}
 ///
 /// # Errors
 ///
-/// A [`CreateError`]. It fails before it writes or deletes anything when the
+/// A [`CreateError`]. It fails before it writes or deletes anything when it
+/// cannot check for a state file ([`CreateError::FindStateFile`]), when the
 /// state folder already holds a state file, and before it reads or writes
 /// anything in a folder that [`folder::ensure`] refuses. It creates no
 /// deployment when it cannot delete a leftover file.
@@ -246,10 +253,7 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     .map_err(CreateError::Plan)?;
     folder::ensure(&paths.root).map_err(CreateError::Protect)?;
     folder::ensure(&paths.log).map_err(CreateError::Protect)?;
-    let state_file = paths.state.join(FileStorage::STATE);
-    if state_file.exists() {
-        return Err(CreateError::Exists(state_file));
-    }
+    refuse_a_deployment(paths)?;
     for file in [paths.server_file(), paths.config_file()] {
         delete(&temporary_file(&file)).map_err(CreateError::Leftover)?;
         delete(&file).map_err(CreateError::Leftover)?;
@@ -263,6 +267,18 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     )
     .map_err(CreateError::Save)?;
     Ok(deployment)
+}
+
+/// Refuses a state folder that holds a state file, or that the agent cannot
+/// check for one. A failed check says nothing about the file, and the caller
+/// would delete or replace the files of the deployment that it belongs to.
+fn refuse_a_deployment(paths: &Paths) -> Result<(), CreateError> {
+    let state_file = paths.state.join(FileStorage::STATE);
+    match state_file.try_exists() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(CreateError::Exists(state_file)),
+        Err(error) => Err(CreateError::FindStateFile(state_file, error)),
+    }
 }
 
 /// Creates a deployment that the server sends: reads the agent config file
@@ -284,7 +300,8 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
 ///
 /// # Errors
 ///
-/// A [`CreateError`]. It fails before it writes anything when the agent
+/// A [`CreateError`]. It fails before it writes anything when it cannot check
+/// for a state file ([`CreateError::FindStateFile`]), when the agent
 /// config file does not parse, when the state folder already holds a state
 /// file, and in a folder that [`folder::ensure`] refuses. When the
 /// registration or a later write fails, it deletes only what it made, with
@@ -301,10 +318,7 @@ pub fn create_from_server(
         .map_err(|error| CreateError::Config(ConfigError::Parse(Box::new(error))))?;
     folder::ensure(&paths.root).map_err(CreateError::Protect)?;
     folder::ensure(&paths.log).map_err(CreateError::Protect)?;
-    let state_file = paths.state.join(FileStorage::STATE);
-    if state_file.exists() {
-        return Err(CreateError::Exists(state_file));
-    }
+    refuse_a_deployment(paths)?;
     let result = register(&config)
         .map_err(CreateError::Register)
         .and_then(|registered| keep(&text, registered, paths));
