@@ -96,17 +96,46 @@ deployarr's PXE design follows ConfigMgr's PXE responder, `sccmpxe.exe`, which b
 - The smallest `blksize` that the server accepts is 8, the smallest value that RFC 2348 allows. A smaller `blksize`, a `windowsize` of 0, or a value of either option that is not a decimal number gets ERROR code 8, as in the prototype. The server does not read the value of `tsize`. The OACK leaves out an option that the server does not know.
 - Block numbers have 16 bits, so a long file wraps them. The block number after 65535 is 0. The prototype sent it this way, and both boot managers finished a `boot.wim` of 393,333 blocks ([Single-stage boot chain in the PXE lab](../research/pxe-lab/single-stage-chain.md#tftp-requests), [its `bios` run](../research/pxe-lab/single-stage-chain.md#tftp-requests-1)).
 - File sizes and counters are 64-bit. ConfigMgr's 32-bit sizes cannot serve a file of 2 GiB or more.
-- One session exists per client address, port, and file, so a retransmitted request does not start a second transfer. ConfigMgr starts one for each.
+- One session exists per client address, port, and file, so a retransmitted request does not start a second transfer. ConfigMgr starts one for each. The server drops the repeated request, and the running transfer's timer sends the unanswered packet again. No two requests in the [lab captures](../research/pxe-lab/captures/) share a client address, port, and file, so a boot manager that asks for a file again does not meet its own earlier session.
 - No setting limits how many transfers run at once. Each transfer is its own async task, so the network link and the disk set the limit.
 - Each transfer has its own socket on the address that received the request. The retransmit timer is 5 seconds, with 5 retries, as in ConfigMgr. Both values are settings.
+- The timer starts again each time the server sends. A packet that the server passes over, such as a repeated ACK, does not move it. The retries count from the last ACK that acknowledged something new, so a long transfer can lose more than five packets.
+- Any error on a transfer's socket counts as a lost packet. The system reports an ICMP message there, such as one that says the client's port is closed or that a packet needs fragmentation. So a client that goes away ends its transfer on the timer, whether its host still answers or not, and a stray ICMP message ends no transfer (design decision). Each transfer has its own socket, so the error reaches no other transfer and no listener.
 - A request without options gets plain 512-byte blocks and no OACK. ConfigMgr's own WinPE TFTP client sends requests like that.
 - A missing file gets ERROR code 1 at once, so the boot manager's probes for files that do not exist fail fast. In the single-stage lab runs, the `uefi` boot sent 20 requests for files that do not exist, and the `bios` boot 3 ([Single-stage boot chain in the PXE lab](../research/pxe-lab/single-stage-chain.md#what-changes-in-deployarr)).
 - The boot managers probe a file's size before they download it. They request the file with `tsize=0` only, and answer the OACK with ERROR 0 `TFTP Aborted`. OVMF probes its boot file too, and ends the probe with ERROR 8 `User aborted the transfer`. The server ends such a transfer as a size probe, not as a failed transfer ([Single-stage boot chain in the PXE lab](../research/pxe-lab/single-stage-chain.md#tftp-requests)). That the boot managers sent their probes is inferred, as in [BCD](#bcd).
 - A file that is an exact number of blocks ends with an empty DATA block, as RFC 1350 asks. Neither boot manager ACKs that block, although each has ACKed every byte of the file ([TFTP transfer time in the PXE lab](../research/pxe-lab/tftp-transfer-time.md#empty-last-block)). So when a client that asked for `tsize` has ACKed every byte, the server counts the transfer as complete. It still resends the empty block on its timer, and the missing ACK for that block does not fail the transfer. In the lab, the boot went on while the prototype resent that block.
+- Each transfer ends with one record, which goes to the log and to a sink that the caller supplies. [Transfer records](#transfer-records) lists its fields and outcomes.
 - Paths are normalized: `/` becomes `\`, leading `\` is removed, case is ignored, and `..` and `:` are rejected with ERROR code 2. A write request gets ERROR code 2 too, and stores nothing. The boot managers do not always ask with the folder's case. With a store that has no `fontpath`, `bootmgr.exe` asked for `\boot\Fonts\wgl4_boot.ttf` and got the font from `boot/fonts` only because the lab server ignores case ([No `fontpath` element and no boot fonts folder in the PXE lab](../research/pxe-lab/no-fontpath.md#result)). A server that matches case would answer File not found (inferred, not run) ([No `fontpath` element and no boot fonts folder in the PXE lab](../research/pxe-lab/no-fontpath.md#what-is-inferred)).
 - WinPE images are 300 MB or larger. ConfigMgr records no transfer speeds, so the lab measured `boot.wim` transfer time for each block and window size ([TFTP transfer time in the PXE lab](../research/pxe-lab/tftp-transfer-time.md#result)). The prototype served a 572,691,590-byte `boot.wim` on the lab bridge. With the boot managers' own 1456-byte blocks and a window of 1, it took 48 to 52 seconds on the `uefi` VM and 89 to 92 seconds on the `bios` VM ([TFTP transfer time in the PXE lab](../research/pxe-lab/tftp-transfer-time.md#default-runs)). With 32768 and 32, it took 4.7 seconds on `uefi` and 13.4 seconds on `bios`. On `bios`, a window above 8 gained nothing at 1456 bytes.
 - With the default BCD templates, the boot managers ask for 1456-byte blocks and a window of 8, the sizes the owner chose ([BCD](#bcd)). On the lab bridge, these sizes cut `boot.wim` to 11.1 seconds on `uefi` and 39.6 seconds on `bios`, from 48.7 and 89.5 seconds with no TFTP elements in the same series ([TFTP transfer time in the PXE lab](../research/pxe-lab/tftp-transfer-time.md#result)).
 - A 1456-byte block, with its 4-byte TFTP, 8-byte UDP, and 20-byte IPv4 headers, fits in one packet on a 1500-byte MTU. The blocks of 4096 to 32768 bytes that the lab also measured travel as IP fragments there (inferred) ([TFTP transfer time in the PXE lab](../research/pxe-lab/tftp-transfer-time.md#what-is-inferred)). The lab bridge lost no packets, so no run shows what a lost packet costs.
+
+### Transfer records
+
+A transfer starts when the server has opened the file and granted the options. A request that gets an ERROR instead leaves no record.
+
+| Log field | Holds |
+| --- | --- |
+| `client` | The client's address and port |
+| `file` | The normalized path |
+| `size` | The size of the file in bytes |
+| `blksize`, `windowsize` | The sizes that the transfer used, after the clamp |
+| `bytes_acked` | The bytes of the file that the client ACKed |
+| `retransmits` | The OACK and DATA packets that the server sent again. A window of 8 blocks sent again adds 8 |
+| `seconds` | The time from the request to the last ACK that acknowledged something new. The field is absent when no such ACK came. The wait for an ACK of an empty last block adds nothing to it |
+| `outcome` | One of the outcomes below |
+
+| Outcome | Meaning |
+| --- | --- |
+| `complete` | The client ACKed the last block, or it asked for `tsize` and ACKed every byte |
+| `size-probe` | The client asked for `tsize` and answered the OACK with an ERROR, whatever its code |
+| `timeout` | Failed. The timer ran out after the last retry |
+| `client-error` | Failed. The client sent an ERROR at any other point |
+| `read-error` | Failed. The server could not read the file. The log adds the kind of error |
+| `stopped` | Failed. The server stopped during the transfer |
+
+A client that asked for `tsize` and ACKed every byte counts as `complete`, whatever ends its transfer after that.
 
 ## Risks to settle with a prototype first
 

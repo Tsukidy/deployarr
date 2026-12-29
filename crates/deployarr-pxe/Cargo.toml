@@ -13,10 +13,12 @@ getifaddrs = "0.6"
 # `SO_BINDTODEVICE`.
 socket2 = { version = "0.6", features = ["all"] }
 # The TFTP server runs each transfer as its own task.
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tracing = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["fs", "time"] }
+tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync", "test-util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 # The namespace tests open sockets in the network namespace of each host.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -95,6 +95,8 @@ impl Request {
 pub(super) struct Negotiated {
     pub(super) blksize: usize,
     pub(super) windowsize: usize,
+    /// The request asked for `tsize`.
+    pub(super) tsize: bool,
     /// The packet that grants the request's options, when it names one that
     /// the server knows.
     pub(super) oack: Option<Vec<u8>>,
@@ -135,6 +137,7 @@ pub(super) fn negotiate(
     Ok(Negotiated {
         blksize: blksize.unwrap_or(DEFAULT_BLKSIZE),
         windowsize: windowsize.unwrap_or(1),
+        tsize: tsize.is_some(),
         oack: any_granted.then_some(oack),
     })
 }

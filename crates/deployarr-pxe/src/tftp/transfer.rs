@@ -5,62 +5,153 @@ use std::io;
 
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::net::UdpSocket;
+use tokio::time::{Instant, timeout_at};
 
 use super::packet::{self, Answer, ErrorCode, Negotiated, Refusal};
-use super::{File, RECEIVE_BUFFER};
+use super::record::Recorder;
+use super::{Failure, File, Outcome, RECEIVE_BUFFER, Retransmit};
 
 /// A `tokio` file starts a blocking task for each read, so the transfer
 /// reads many blocks at once.
 const READ_BUFFER: usize = 256 * 1024;
 
-/// Sends `file` to the client that `socket` is connected to.
+/// Sends `file` to the client that `socket` is connected to, and records how
+/// the transfer ends.
 pub(super) async fn send<R: AsyncRead + Unpin>(
     socket: &UdpSocket,
     file: File<R>,
     negotiated: &Negotiated,
-) -> io::Result<()> {
-    let mut buffer = vec![0; RECEIVE_BUFFER];
+    retransmit: Retransmit,
+    mut recorder: Recorder,
+) {
+    let outcome = exchange(socket, file, negotiated, retransmit, &mut recorder)
+        .await
+        .unwrap_or_else(Outcome::Failed);
+    recorder.end(outcome);
+}
+
+async fn exchange<R: AsyncRead + Unpin>(
+    socket: &UdpSocket,
+    file: File<R>,
+    negotiated: &Negotiated,
+    retransmit: Retransmit,
+    recorder: &mut Recorder,
+) -> Result<Outcome, Failure> {
+    let mut link = Link::new(socket, retransmit);
     if let Some(oack) = &negotiated.oack {
-        socket.send(oack).await?;
+        link.send([oack]).await;
         loop {
-            match answer(socket, &mut buffer).await? {
-                Answer::Ack(0) => break,
-                Answer::Ack(_) => {}
-                Answer::Error => return Ok(()),
+            match link.answer().await {
+                Some(Answer::Ack(0)) => break,
+                Some(Answer::Ack(_)) => {}
+                Some(Answer::Error) if negotiated.tsize => return Ok(Outcome::SizeProbe),
+                Some(Answer::Error) => return Err(Failure::ClientError),
+                None => {
+                    link.use_retry()?;
+                    recorder.resent(1);
+                    link.send([oack]).await;
+                }
             }
         }
+        recorder.acked(0);
+        link.restore_retries();
     }
 
     let mut window = Window::new(file, negotiated);
     loop {
-        if let Err(error) = window.advance().await {
-            let refusal = Refusal::new(ErrorCode::NotDefined, "Cannot read the file");
-            socket.send(&refusal.encode()).await?;
-            return Err(error);
-        }
-        for packet in &window.packets {
-            socket.send(packet).await?;
-        }
+        let resent = match window.advance().await {
+            Ok(resent) => resent,
+            Err(error) => {
+                let refusal = Refusal::new(ErrorCode::NotDefined, "Cannot read the file");
+                link.send([&refusal.encode()]).await;
+                return Err(Failure::Read(error.kind()));
+            }
+        };
+        recorder.resent(resent);
+        link.send(&window.packets).await;
         loop {
-            match answer(socket, &mut buffer).await? {
-                Answer::Ack(block) => match window.ack(block) {
-                    Acked::Done => return Ok(()),
-                    Acked::SendWindow => break,
-                    Acked::Ignored => {}
-                },
-                Answer::Error => return Ok(()),
+            match link.answer().await {
+                Some(Answer::Ack(block)) => {
+                    let had = window.acked;
+                    let acked = window.ack(block);
+                    if window.acked > had {
+                        recorder.acked(window.acked);
+                        link.restore_retries();
+                    }
+                    match acked {
+                        Acked::Done => return Ok(Outcome::Complete),
+                        Acked::SendWindow => break,
+                        Acked::Ignored => {}
+                    }
+                }
+                Some(Answer::Error) => return Err(Failure::ClientError),
+                None => {
+                    link.use_retry()?;
+                    break;
+                }
             }
         }
     }
 }
 
-/// Waits for an ACK or an ERROR, and passes over any other packet.
-async fn answer(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Answer> {
-    loop {
-        let len = socket.recv(buffer).await?;
-        if let Some(answer) = Answer::parse(&buffer[..len]) {
-            return Ok(answer);
+/// The socket to the client, with the retransmit timer.
+///
+/// An error on the socket counts as a lost packet, so only the timer and the
+/// client end a transfer. The system reports most ICMP messages here, on the
+/// next send or receive, and anyone on the network can send one.
+struct Link<'a> {
+    socket: &'a UdpSocket,
+    buffer: Vec<u8>,
+    retransmit: Retransmit,
+    retries_left: u32,
+    /// When the server sends again. Each send moves it, and a packet that the
+    /// server passes over does not.
+    deadline: Instant,
+}
+
+impl<'a> Link<'a> {
+    fn new(socket: &'a UdpSocket, retransmit: Retransmit) -> Self {
+        Self {
+            socket,
+            buffer: vec![0; RECEIVE_BUFFER],
+            retransmit,
+            retries_left: retransmit.retries,
+            deadline: Instant::now(),
         }
+    }
+
+    /// Sends `packets` and starts the timer.
+    async fn send(&mut self, packets: impl IntoIterator<Item = &Vec<u8>, IntoIter: Send>) {
+        for packet in packets {
+            let _ = self.socket.send(packet).await;
+        }
+        self.deadline = Instant::now() + self.retransmit.timeout;
+    }
+
+    /// Waits for an ACK or an ERROR, and passes over any other packet. Gives
+    /// `None` when the timer runs out first.
+    async fn answer(&mut self) -> Option<Answer> {
+        loop {
+            let received = timeout_at(self.deadline, self.socket.recv(&mut self.buffer)).await;
+            match received {
+                Ok(Ok(len)) => {
+                    if let Some(answer) = Answer::parse(&self.buffer[..len]) {
+                        return Some(answer);
+                    }
+                }
+                Ok(Err(_)) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn use_retry(&mut self) -> Result<(), Failure> {
+        self.retries_left = self.retries_left.checked_sub(1).ok_or(Failure::Timeout)?;
+        Ok(())
+    }
+
+    fn restore_retries(&mut self) {
+        self.retries_left = self.retransmit.retries;
     }
 }
 
@@ -109,7 +200,8 @@ impl<R: AsyncRead + Unpin> Window<R> {
     }
 
     /// Reads the blocks that the window lacks, and counts all of it as sent.
-    async fn advance(&mut self) -> io::Result<()> {
+    /// Gives how many of its blocks were sent before.
+    async fn advance(&mut self) -> io::Result<u64> {
         let mut end = self.acked + self.packets.len() as u64;
         while self.packets.len() < self.windowsize && end < self.last_block {
             end += 1;
@@ -123,11 +215,12 @@ impl<R: AsyncRead + Unpin> Window<R> {
             self.unread -= len as u64;
             self.packets.push_back(packet);
         }
-        if self.sent > self.acked {
+        let sent_before = self.sent - self.acked;
+        if sent_before > 0 {
             self.resent = self.resent.max(Some(self.sent));
         }
         self.sent = end;
-        Ok(())
+        Ok(sent_before)
     }
 
     fn ack(&mut self, block: u16) -> Acked {
