@@ -21,9 +21,10 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use uuid::Uuid;
 
 use super::{
-    BODY_BUDGET_BASE, BODY_BUDGET_RATE, CONNECT_TIMEOUT, CONTENT_ATTEMPTS,
-    CONTENT_FIRST_RETRY_DELAY, ContentError, ContentFailure, READ_TIMEOUT, RESPONSE_TIMEOUT,
-    ReportBody, ReportMethod, Retry, ServerClient, ServerContent, Timeouts, read_config,
+    BODY_BUDGET_BASE, BODY_BUDGET_RATE, Blob, CONNECT_TIMEOUT, CONTENT_ATTEMPTS,
+    CONTENT_FIRST_RETRY_DELAY, ContentError, ContentFailure, DownloadError, READ_TIMEOUT,
+    RESPONSE_TIMEOUT, ReportBody, ReportMethod, Retry, ServerClient, ServerContent, Timeouts,
+    read_config,
 };
 use crate::registration::{RegisterError, register};
 use crate::testing::TestDir;
@@ -796,4 +797,285 @@ fn a_redirected_content_read_fails_with_the_status_and_no_retry() {
     );
     let heads = server.join().unwrap();
     assert_eq!(heads.len(), 1, "{heads:?}");
+}
+
+/// An HTTPS server on loopback that gives each answer to one connection, in
+/// order, and closes the connection after it. Its thread returns the head of
+/// each request.
+fn serve_each(ca: &TestCa, answers: Vec<Vec<u8>>) -> (SocketAddr, JoinHandle<Vec<String>>) {
+    let config = tls_config(ca);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = listener.local_addr().expect("the bound address");
+    let thread = std::thread::spawn(move || {
+        answers
+            .iter()
+            .map(|answer| {
+                let (socket, _) = listener.accept().expect("a connection");
+                answer_one(socket, Arc::clone(&config), answer).expect("a request")
+            })
+            .collect()
+    });
+    (addr, thread)
+}
+
+/// The answer to a `Range` request for `blob` from byte `offset` on.
+fn rest(blob: &[u8], offset: usize) -> Vec<u8> {
+    let rest = &blob[offset..];
+    let mut answer = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {offset}-{}/{}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        blob.len() - 1,
+        blob.len(),
+        rest.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(rest);
+    answer
+}
+
+/// `answer` without its last `missing` bytes. The connection closes in their
+/// place.
+fn cut(mut answer: Vec<u8>, missing: usize) -> Vec<u8> {
+    answer.truncate(answer.len() - missing);
+    answer
+}
+
+/// The `Range` header of each request.
+fn ranges(heads: &[String]) -> Vec<Option<&str>> {
+    heads
+        .iter()
+        .map(|head| {
+            head.lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+                .map(|(_, value)| value.trim())
+        })
+        .collect()
+}
+
+/// 300,000 bytes, so the blob arrives in more than one read.
+fn large_blob() -> Vec<u8> {
+    (0..300_000_u32).map(|n| (n % 251) as u8).collect()
+}
+
+/// A download of `blob` into `blob.bin` in a new folder.
+struct TestDownload {
+    dir: TestDir,
+    ca: TestCa,
+    blob: Vec<u8>,
+    /// What the callback got.
+    progress: Vec<(u64, u64)>,
+}
+
+impl TestDownload {
+    fn new(label: &str, blob: Vec<u8>) -> Self {
+        Self {
+            dir: TestDir::create(label),
+            ca: TestCa::new("deployarr test CA"),
+            blob,
+            progress: Vec::new(),
+        }
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        self.dir.file("blob.bin")
+    }
+
+    /// Downloads from the server at `addr`.
+    fn run(&mut self, addr: SocketAddr) -> Result<(), DownloadError> {
+        let entry = entry("blob.bin", &self.blob);
+        let credential = credential();
+        let progress = &mut self.progress;
+        client_from_file(&self.dir, &self.ca, addr).download_with_retry(
+            &Blob {
+                deployment_id: deployment_id(),
+                credential: &credential,
+                sha256: entry.sha256,
+                size: entry.size,
+            },
+            &self.dir.file("blob.bin"),
+            &mut |received, size| progress.push((received, size)),
+            TEST_RETRY,
+        )
+    }
+
+    /// Downloads from a server that gives `answers`, which must use up every
+    /// one of them, and returns the request heads too.
+    fn run_with(&mut self, answers: Vec<Vec<u8>>) -> (Result<(), DownloadError>, Vec<String>) {
+        let (addr, server) = serve_each(&self.ca, answers);
+        let result = self.run(addr);
+        (result, server.join().unwrap())
+    }
+
+    fn assert_whole(&self) {
+        // Not `assert_eq!`, which would print both blobs.
+        assert!(std::fs::read(self.file()).unwrap() == self.blob);
+        let size = self.blob.len() as u64;
+        assert_eq!(self.progress.last(), Some(&(size, size)));
+    }
+}
+
+#[test]
+fn a_download_cut_in_the_middle_asks_for_the_rest() {
+    let blob = large_blob();
+    let mut download = TestDownload::new("download-cut", blob.clone());
+
+    let start = Instant::now();
+    let (result, heads) = download.run_with(vec![
+        cut(ok(&blob), 100_000),
+        cut(rest(&blob, 200_000), 1),
+        rest(&blob, 299_999),
+    ]);
+
+    result.unwrap();
+    // The waits of `TEST_RETRY` before the second and the third request.
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert_eq!(
+        ranges(&heads),
+        [None, Some("bytes=200000-"), Some("bytes=299999-")]
+    );
+    download.assert_whole();
+    // The callback hears of the parts as they arrive.
+    let progress = &download.progress;
+    assert!(progress.len() > 3, "{progress:?}");
+    assert!(
+        progress.iter().all(|(_, size)| *size == 300_000),
+        "{progress:?}"
+    );
+    assert!(
+        progress.is_sorted_by(|earlier, later| earlier.0 < later.0),
+        "{progress:?}"
+    );
+}
+
+#[test]
+fn a_whole_answer_to_a_range_request_starts_the_download_over() {
+    let blob = large_blob();
+    let mut download = TestDownload::new("download-over", blob.clone());
+
+    let (result, heads) = download.run_with(vec![cut(ok(&blob), 100_000), ok(&blob)]);
+
+    result.unwrap();
+    assert_eq!(ranges(&heads), [None, Some("bytes=200000-")]);
+    download.assert_whole();
+}
+
+#[test]
+fn a_download_that_loses_every_connection_fails_and_a_later_one_resumes_it() {
+    let blob = large_blob();
+    let mut download = TestDownload::new("download-lost", blob.clone());
+
+    let (result, heads) = download.run_with(vec![
+        cut(ok(&blob), 200_000),
+        cut(rest(&blob, 100_000), 200_000),
+        cut(rest(&blob, 100_000), 50_000),
+    ]);
+
+    assert!(
+        matches!(result, Err(DownloadError::Retries { attempts: 3, .. })),
+        "{result:?}"
+    );
+    assert_eq!(heads.len(), 3);
+
+    let (result, heads) = download.run_with(vec![rest(&blob, 250_000)]);
+
+    result.unwrap();
+    assert_eq!(ranges(&heads), [Some("bytes=250000-")]);
+    download.assert_whole();
+}
+
+#[test]
+fn a_blob_with_the_wrong_hash_or_size_fails_and_leaves_no_file() {
+    let blob = large_blob();
+    let mut wrong = blob.clone();
+    wrong[7] ^= 1;
+    let mut long = blob.clone();
+    long.push(0);
+    let mut download = TestDownload::new("download-wrong", blob.clone());
+
+    let (result, _) = download.run_with(vec![ok(&wrong)]);
+    assert!(
+        matches!(result, Err(DownloadError::Hash { .. })),
+        "{result:?}"
+    );
+    assert!(!download.file().exists());
+
+    let (result, _) = download.run_with(vec![ok(&long)]);
+    assert!(
+        matches!(result, Err(DownloadError::Size { received, .. }) if received > 300_000),
+        "{result:?}"
+    );
+    assert!(!download.file().exists());
+
+    let (result, _) = download.run_with(vec![ok(&blob[..1000])]);
+    assert!(
+        matches!(result, Err(DownloadError::Size { received: 1000, .. })),
+        "{result:?}"
+    );
+    assert!(!download.file().exists());
+
+    // The rest that a resumed download gets is checked the same way.
+    let (result, _) = download.run_with(vec![cut(ok(&blob), 100_000), rest(&long, 200_000)]);
+    assert!(
+        matches!(result, Err(DownloadError::Size { .. })),
+        "{result:?}"
+    );
+    assert!(!download.file().exists());
+}
+
+#[test]
+fn a_file_that_is_already_whole_is_not_downloaded_again() {
+    let blob = large_blob();
+    let mut download = TestDownload::new("download-again", blob.clone());
+    download.run_with(vec![ok(&blob)]).0.unwrap();
+    download.progress.clear();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    download.run(listener.local_addr().unwrap()).unwrap();
+
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(download.progress, [(300_000, 300_000)]);
+    download.assert_whole();
+}
+
+#[test]
+fn a_file_with_wrong_bytes_from_an_earlier_run_is_replaced() {
+    let blob = large_blob();
+    let mut download = TestDownload::new("download-stale", blob.clone());
+
+    // A part whose bytes are wrong is resumed, fails the hash, and is
+    // replaced.
+    std::fs::write(download.file(), vec![0; 1000]).unwrap();
+    let (result, heads) = download.run_with(vec![rest(&blob, 1000), ok(&blob)]);
+    result.unwrap();
+    assert_eq!(ranges(&heads), [Some("bytes=1000-"), None]);
+    download.assert_whole();
+
+    // A file of the right size, and one that is too long, are replaced at
+    // once.
+    for size in [300_000, 300_001] {
+        std::fs::write(download.file(), vec![0; size]).unwrap();
+        let (result, heads) = download.run_with(vec![ok(&blob)]);
+        result.unwrap();
+        assert_eq!(ranges(&heads), [None]);
+        download.assert_whole();
+    }
+}
+
+#[test]
+fn a_refused_download_fails_with_the_status_and_never_shows_the_credential() {
+    let mut download = TestDownload::new("download-refused", large_blob());
+
+    let (result, _) = download.run_with(vec![
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+    ]);
+
+    let error = result.unwrap_err();
+    assert!(matches!(error, DownloadError::Status(401)), "{error:?}");
+    let text = format!("{error} {error:?}");
+    assert!(!text.contains(&credential().expose()), "{text}");
 }
