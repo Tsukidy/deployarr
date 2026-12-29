@@ -5,7 +5,6 @@
 
 use std::fs::{self, File};
 use std::process::Command;
-use std::time::Instant;
 
 use nix::sched::{CloneFlags, setns};
 use socket2::{Domain, SockRef, Socket, Type};

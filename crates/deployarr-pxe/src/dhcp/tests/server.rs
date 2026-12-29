@@ -4,11 +4,13 @@
 use std::future::{pending, ready};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
-use crate::dhcp::server::Server;
+use crate::dhcp::server::{MAX_EXCHANGES, Server};
 use crate::interface::Interface;
 
 #[cfg(target_os = "linux")]
@@ -120,6 +122,32 @@ fn neither_bad_input_nor_a_slow_answer_nor_a_closed_client_stops_the_service() {
         .unwrap();
     let (ack, _) = receive(&client).unwrap();
     assert_eq!(ack.file_name(), BOOT_FILE);
+}
+
+#[test]
+fn a_flood_of_requests_with_no_answer_yet_holds_a_limited_number_of_exchanges() {
+    let address = Ipv4Addr::new(127, 0, 0, 9);
+    let running = Arc::new(AtomicUsize::new(0));
+    let answers = Arc::clone(&running);
+    start(
+        Server::bind(&[interface("lo", &[address])], false).unwrap(),
+        move |_| {
+            answers.fetch_add(1, Ordering::Relaxed);
+            pending()
+        },
+    );
+    let client = client(address);
+    let request = ovmf_boot_file_request().encode();
+    let deadline = Instant::now() + REPLY_WAIT;
+    while running.load(Ordering::Relaxed) < MAX_EXCHANGES {
+        assert!(Instant::now() < deadline, "the service stopped early");
+        client.send_to(&request, (address, 4011)).unwrap();
+    }
+    for _ in 0..100 {
+        client.send_to(&request, (address, 4011)).unwrap();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(running.load(Ordering::Relaxed), MAX_EXCHANGES);
 }
 
 /// Binds the service where another socket holds `port` of `address`, and

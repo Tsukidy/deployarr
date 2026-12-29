@@ -16,6 +16,11 @@ use crate::interface::Interface;
 /// is longer than the buffer.
 const RECEIVE_BUFFER: usize = 65536;
 
+/// How many requests of one socket can wait for the caller's answer. The
+/// requests past it wait in the system's receive buffer, which drops them
+/// when it is full. So a flood of requests cannot use up the host's memory.
+pub(super) const MAX_EXCHANGES: usize = 1024;
+
 impl Port {
     fn number(self) -> u16 {
         match self {
@@ -174,13 +179,11 @@ where
     let mut buffer = vec![0; RECEIVE_BUFFER];
     loop {
         tokio::select! {
-            received = socket.recv_from(&mut buffer) => {
+            received = socket.recv_from(&mut buffer), if exchanges.len() < MAX_EXCHANGES => {
                 let (len, source) = match received {
                     Ok((len, SocketAddr::V4(source))) => (len, source),
                     Ok((_, SocketAddr::V6(_))) => continue,
-                    // Windows reports here that an earlier reply reached a
-                    // closed port.
-                    Err(error) if error.kind() == io::ErrorKind::ConnectionReset => continue,
+                    Err(error) if tells_of_an_earlier_reply(&error) => continue,
                     Err(error) => return Err(error),
                 };
                 let datagram = buffer[..len].to_vec();
@@ -196,6 +199,15 @@ where
             Some(_) = exchanges.join_next() => {}
         }
     }
+}
+
+/// Windows reports an ICMP message about an earlier reply on the next receive.
+/// `ConnectionReset` tells of a closed port, and `WSAENETRESET` of a time to
+/// live that ran out.
+fn tells_of_an_earlier_reply(error: &io::Error) -> bool {
+    const WSAENETRESET: i32 = 10052;
+    error.kind() == io::ErrorKind::ConnectionReset
+        || cfg!(windows) && error.raw_os_error() == Some(WSAENETRESET)
 }
 
 /// The reply to one datagram, with the caller's answer for the PC.
