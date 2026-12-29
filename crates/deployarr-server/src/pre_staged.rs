@@ -12,7 +12,7 @@ use anyhow::Context;
 use deployarr_core::lookup::Resolver;
 use deployarr_core::mac::MacAddress;
 use deployarr_core::sequence::TaskSequenceId;
-use deployarr_core::store::{ReadOnlyError, Sensitivity, SetSource, Value, Vars};
+use deployarr_core::store::{ReadOnlyError, Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::variable::SettableVarName;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -39,11 +39,17 @@ pub struct Record {
 }
 
 impl Record {
-    /// The record's variables, each with the `PreStaged` lookup match as its
-    /// source. Each value is plain, not secret.
-    pub fn vars(&self) -> Result<Vars, ReadOnlyError> {
-        let mut vars = Vars::new();
+    /// Sets the record's variables in `vars`, each with the `PreStaged`
+    /// lookup match as its source. Each value is plain, not secret. A
+    /// variable that a gathered fact set keeps its value.
+    pub fn apply(&self, vars: &mut Vars) -> Result<(), ReadOnlyError> {
         for var in &self.variables {
+            let fact = vars
+                .get(var.name.as_var_name())
+                .is_some_and(|var| *var.source() == Source::Fact);
+            if fact {
+                continue;
+            }
             vars.set(
                 var.name.as_var_name().clone(),
                 var.value.clone(),
@@ -51,7 +57,7 @@ impl Record {
                 SetSource::Lookup(Resolver::PreStaged),
             )?;
         }
-        Ok(vars)
+        Ok(())
     }
 }
 
@@ -190,7 +196,6 @@ mod tests {
     use crate::sequences;
     use crate::testing::{TestDir, sequence_json, times_out_then_succeeds};
     use deployarr_core::sequence::AuthoredSequence;
-    use deployarr_core::store::Source;
     use time::OffsetDateTime;
 
     #[test]
@@ -227,7 +232,8 @@ mod tests {
 
         let mac = "00:15:5D:01:02:03".parse().unwrap();
         let stored = find(&pool, mac).await.unwrap().unwrap();
-        let vars = stored.vars().unwrap();
+        let mut vars = Vars::new();
+        stored.apply(&mut vars).unwrap();
 
         let found: Vec<(&str, &Value, &Source, bool)> = vars
             .iter()

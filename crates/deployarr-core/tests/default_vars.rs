@@ -294,3 +294,15 @@ fn the_error_holds_no_value() {
         }
     }
 }
+
+#[test]
+fn a_default_does_not_fill_an_empty_fact() {
+    let mut vars = gathered();
+    vars.set(name("HypervisorVendor"), "", Plain, SetSource::Fact)
+        .unwrap();
+
+    apply(&defaults(&[("HypervisorVendor", "None")]), &mut vars).unwrap();
+
+    assert_eq!(value_of(&vars, "HypervisorVendor"), Some("".into()));
+    assert_eq!(source(&vars, "HypervisorVendor"), Source::Fact);
+}
