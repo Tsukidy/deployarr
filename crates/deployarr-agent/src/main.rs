@@ -148,11 +148,13 @@ mod windows_main {
         Ok(())
     }
 
-    /// Installs and starts the service. When that fails, it deletes the
-    /// Deployarr folder, which would otherwise only stop the next install.
+    /// Installs and starts the service. When that fails, it deletes only what
+    /// the install command made, with [`deployment::undo_create`], so the next
+    /// install is not refused. A technician's own files in the Deployarr
+    /// folder stay.
     fn install_service(exe: &Path, content: &Content, paths: &Paths) -> Result<(), String> {
         service::install(exe, content).map_err(|error| {
-            let _ = deployment::remove(paths);
+            deployment::undo_create(paths);
             format!("cannot install the {} service: {error}", service::NAME)
         })
     }

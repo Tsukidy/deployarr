@@ -1105,3 +1105,71 @@ fn install_with_the_service_installed_sends_nothing_and_changes_nothing() {
     assert!(remove.status.success(), "remove failed");
     assert!(!installed(), "remove left the service");
 }
+
+/// The service is there, so the install of a second one fails. The install
+/// command then deletes only what it made.
+#[test]
+#[ignore = "creates the DeployarrAgent service and runs the install command at the fixed paths. CI runs it on its Windows job."]
+fn a_failed_service_install_keeps_the_sequence_file_and_its_content() {
+    let _serial = serial();
+    let paths = Paths::system().expect("read the Windows folder");
+    assert!(
+        !paths.state.join(FileStorage::STATE).exists(),
+        "{} already holds a deployment",
+        paths.state.display()
+    );
+    let dir = test_folder(
+        "failed-service-install",
+        1,
+        vec![step(
+            2,
+            json!({ "set_variable": { "name": "A", "value": "b" } }),
+        )],
+    );
+    let _cleanup = ServerCleanup {
+        dir: dir.clone(),
+        paths: paths.clone(),
+    };
+    let create = Command::new("sc.exe")
+        .args(["create", service::NAME])
+        .args(["binPath=", "C:\\leftover.exe service --server"])
+        .args(["start=", "demand"])
+        .output()
+        .expect("run sc.exe");
+    assert!(create.status.success(), "sc.exe create failed: {create:?}");
+    // An earlier test can leave the folder.
+    deployment::remove(&paths).expect("delete the Deployarr folder");
+    folder::ensure(&paths.root).expect("create the Deployarr folder");
+    let sequence = paths.root.join("sequence.json");
+    std::fs::copy(dir.join("sequence.json"), &sequence).expect("write the sequence");
+    let content = ContentFolder::beside(&sequence).dir().to_owned();
+    std::fs::create_dir(&content).expect("create the content folder");
+    std::fs::write(content.join("setup.ps1"), "setup").expect("write a content file");
+
+    // The second install fails on the service too, and not on a deployment
+    // that the first one left.
+    for _ in 0..2 {
+        let install = agent(&["install", &text(&sequence)]);
+        assert!(!install.status.success(), "the install command succeeded");
+        let stderr = String::from_utf8_lossy(&install.stderr);
+        assert!(
+            stderr.contains("cannot install the DeployarrAgent service"),
+            "{stderr}"
+        );
+        assert!(!paths.state.exists(), "the state folder is still there");
+        assert_eq!(
+            std::fs::read(&sequence).expect("the sequence file stays"),
+            std::fs::read(dir.join("sequence.json")).expect("read the sequence")
+        );
+        assert_eq!(
+            std::fs::read_to_string(content.join("setup.ps1")).expect("the content stays"),
+            "setup"
+        );
+    }
+
+    // With nothing else in the folder, the failed install leaves no folder.
+    deployment::remove(&paths).expect("delete the Deployarr folder");
+    let install = agent(&["install", &text(&dir.join("sequence.json"))]);
+    assert!(!install.status.success(), "the install command succeeded");
+    assert!(!paths.root.exists(), "the Deployarr folder is still there");
+}

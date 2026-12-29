@@ -304,8 +304,8 @@ fn refuse_a_deployment(paths: &Paths) -> Result<(), CreateError> {
 /// for a state file ([`CreateError::FindStateFile`]), when the agent
 /// config file does not parse, when the state folder already holds a state
 /// file, and in a folder that [`folder::ensure`] refuses. When the
-/// registration or a later write fails, it deletes the Deployarr folder with
-/// [`remove`], so a registration that sends no deployment, such as a
+/// registration or a later write fails, it deletes only what it made, with
+/// [`undo_create`], so a registration that sends no deployment, such as a
 /// [`RegisterError::NoMatch`], leaves no state, credential, or config file.
 pub fn create_from_server(
     config_file: &Path,
@@ -323,10 +323,7 @@ pub fn create_from_server(
         .map_err(CreateError::Register)
         .and_then(|registered| keep(&text, registered, paths));
     if result.is_err() {
-        // The folder holds no deployment, so nothing in it is worth
-        // keeping. The error to report is the one above, whether the delete
-        // succeeds or not.
-        let _ = remove(paths);
+        undo_create(paths);
     }
     result
 }
@@ -349,6 +346,52 @@ fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<Deploymen
     )
     .map_err(CreateError::Save)?;
     Ok(deployment)
+}
+
+/// Undoes [`create`] and [`create_from_server`] after an install that fails,
+/// so that no credential stays and the next install is not refused.
+///
+/// It deletes only what the install command makes: the state file,
+/// [`Paths::server_file`], [`Paths::config_file`], and the temporary file of
+/// each. A config file that the technician put at [`Paths::config_file`] goes
+/// too. Then it deletes `paths.state` and `paths.root`, each only when it is
+/// empty. Every other file and folder stays, because a technician can keep
+/// the sequence file and its `content` folder in the Deployarr folder.
+///
+/// The state file goes first, so a crash after it leaves only files that the
+/// next install deletes or replaces. A delete that fails stops no other
+/// delete. The function returns no error, because the one to report is why
+/// the install failed.
+///
+/// The deletes follow no junction or symbolic link. In a `paths.root` that is
+/// one, nothing is deleted. A `paths.state` that is one is deleted as a link,
+/// and its target stays, as with [`remove`].
+pub fn undo_create(paths: &Paths) {
+    // `is_dir` is false for a junction or a link to a folder.
+    let is_folder =
+        |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir());
+    if !is_folder(&paths.root) {
+        return;
+    }
+    let server_file = paths.server_file();
+    let config_file = paths.config_file();
+    if is_folder(&paths.state) {
+        for file in [
+            paths.state.join(FileStorage::STATE),
+            paths.state.join(FileStorage::TEMP),
+            temporary_file(&server_file),
+            server_file,
+        ] {
+            let _ = fs::remove_file(file);
+        }
+    }
+    for file in [temporary_file(&config_file), config_file] {
+        let _ = fs::remove_file(file);
+    }
+    // `remove_dir` deletes only an empty folder, or a link and not its
+    // target.
+    let _ = fs::remove_dir(&paths.state);
+    let _ = fs::remove_dir(&paths.root);
 }
 
 /// Deletes the Deployarr folder `paths.root` with everything in it, so that

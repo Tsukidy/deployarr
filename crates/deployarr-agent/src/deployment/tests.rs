@@ -22,7 +22,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
-    remove, run, run_with_settings,
+    remove, run, run_with_settings, undo_create,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -568,6 +568,34 @@ fn the_deletes_refuse_a_deployarr_folder_that_is_a_junction() {
     assert!(text.contains("junction or a symbolic link"), "{text}");
     assert!(text.contains(&*paths.root.to_string_lossy()), "{text}");
     assert_eq!(names(&outside), ["keep.txt"]);
+}
+
+/// A state folder that is a junction goes as a link, and the files in its
+/// target stay.
+#[test]
+fn the_undo_of_an_install_follows_no_junction() {
+    let dir = TestDir::create("deployment-paths");
+    let paths = Paths::in_folder(dir.path());
+    let outside = dir.file("outside");
+    std::fs::create_dir(&outside).expect("make a folder outside");
+    for name in [FileStorage::STATE, ServerFile::NAME] {
+        std::fs::write(outside.join(name), "keep").expect("write a file outside");
+    }
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    junction(&paths.state, &outside);
+
+    undo_create(&paths);
+    assert!(!paths.root.exists(), "{:?}", names(&paths.root));
+    assert_eq!(names(&outside), [ServerFile::NAME, FileStorage::STATE]);
+
+    // A Deployarr folder that is a junction stays, with its target.
+    junction(&paths.root, &outside);
+    std::fs::write(paths.config_file(), "keep").expect("write a config file outside");
+    undo_create(&paths);
+    assert_eq!(
+        names(&paths.root),
+        ["agent.toml", ServerFile::NAME, FileStorage::STATE]
+    );
 }
 
 /// The install command works after a finished run and after remove, and the

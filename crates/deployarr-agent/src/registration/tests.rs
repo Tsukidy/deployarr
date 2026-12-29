@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use super::{RegisterError, ServerFile, ServerFileError, answer};
 use crate::content::Content;
-use crate::deployment::{CreateError, Ended, Paths, create, create_from_server, run};
+use crate::deployment::{CreateError, Ended, Paths, create, create_from_server, run, undo_create};
+use crate::folder;
 use crate::reboot::Reboot;
 use crate::service::ServiceControl;
 use crate::testing::{TestDir, command, sequence};
@@ -254,6 +255,116 @@ fn a_no_match_leaves_no_state_credential_or_config() {
         assert!(error.to_string().contains(mac), "{error}");
     }
     assert!(!paths.root.exists(), "the Deployarr folder stays");
+}
+
+/// Puts a sequence file and its `content` folder in the Deployarr folder, as a
+/// technician can.
+fn technician_files(paths: &Paths) {
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    std::fs::write(paths.root.join("sequence.json"), "sequence").expect("write the sequence");
+    std::fs::create_dir(paths.root.join("content")).expect("make the content folder");
+    std::fs::write(paths.root.join("content").join("setup.ps1"), "setup").expect("write a script");
+}
+
+/// Asserts that the Deployarr folder holds what [`technician_files`] put
+/// there, and nothing else.
+fn assert_only_technician_files(paths: &Paths) {
+    let mut names: Vec<_> = std::fs::read_dir(&paths.root)
+        .expect("read the Deployarr folder")
+        .map(|entry| entry.expect("read an entry").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["content", "sequence.json"]);
+    for (file, text) in [
+        (paths.root.join("sequence.json"), "sequence"),
+        (paths.root.join("content").join("setup.ps1"), "setup"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(file).expect("read a technician's file"),
+            text
+        );
+    }
+}
+
+#[test]
+fn a_no_match_keeps_a_technicians_files() {
+    let dir = TestDir::create("install-no-match");
+    let (config, _) = config_file(&dir);
+    let paths = Paths::in_folder(dir.path());
+    technician_files(&paths);
+    create_from_server(&config, &paths, |_| {
+        Err(RegisterError::NoMatch { macs: macs() })
+    })
+    .expect_err("no match");
+    assert_only_technician_files(&paths);
+}
+
+/// The install command calls [`undo_create`] when it cannot install the
+/// service.
+#[test]
+fn a_failed_service_install_keeps_only_a_technicians_files() {
+    let dir = TestDir::create("install-undo");
+    let (config, _) = config_file(&dir);
+    let paths = Paths::in_folder(dir.path());
+    technician_files(&paths);
+    // The second install is not refused because of what the first one left.
+    for _ in 0..2 {
+        create_from_server(&config, &paths, |_| Ok(registered(vec![])))
+            .expect("create the deployment");
+        undo_create(&paths);
+        assert_only_technician_files(&paths);
+    }
+}
+
+#[test]
+fn a_failed_service_install_leaves_no_deployarr_folder() {
+    let dir = TestDir::create("install-undo");
+    let (config, _) = config_file(&dir);
+    let paths = Paths::in_folder(dir.path());
+    create_from_server(&config, &paths, |_| Ok(registered(vec![]))).expect("create the deployment");
+    undo_create(&paths);
+    assert!(!paths.root.exists(), "the Deployarr folder stays");
+}
+
+/// The first state is the last write, so the credential is on disk when it
+/// fails. A folder with the name of its temporary file makes it fail.
+#[test]
+fn a_failed_write_of_the_first_state_leaves_no_credential_or_config() {
+    let dir = TestDir::create("install-write");
+    let (config, _) = config_file(&dir);
+    let paths = Paths::in_folder(dir.path());
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    let blocker = paths.state.join(FileStorage::TEMP);
+    std::fs::create_dir_all(&blocker).expect("block the temporary state file");
+    let error = create_from_server(&config, &paths, |_| Ok(registered(vec![])))
+        .expect_err("the state file cannot be written");
+    assert!(matches!(error, CreateError::Save(_)), "{error:?}");
+    assert!(!paths.server_file().exists(), "the credential stays");
+    assert!(!paths.config_file().exists(), "the config file stays");
+    assert!(blocker.is_dir(), "the folder is gone");
+}
+
+/// A state file that another process holds open with no sharing cannot be
+/// deleted.
+#[test]
+fn a_file_that_cannot_be_deleted_does_not_keep_the_credential() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = TestDir::create("install-undo");
+    let (config, _) = config_file(&dir);
+    let paths = Paths::in_folder(dir.path());
+    create_from_server(&config, &paths, |_| Ok(registered(vec![]))).expect("create the deployment");
+    let state_file = paths.state.join(FileStorage::STATE);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&state_file)
+        .expect("hold the state file");
+    undo_create(&paths);
+    drop(held);
+    assert!(state_file.exists(), "the held state file is gone");
+    assert!(!paths.server_file().exists(), "the credential stays");
+    assert!(!paths.config_file().exists(), "the config file stays");
 }
 
 #[test]
