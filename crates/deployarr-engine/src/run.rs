@@ -503,7 +503,12 @@ fn execute(
             let mut vars = StepVars::new(state, storage, (node, author, run_in), sink);
             let outcome = executor.execute(node, exec, &mut vars);
             save_failed = vars.save_failed();
-            Ok(outcome)
+            match (outcome, vars.fail_reason()) {
+                (ExecOutcome::Failed { code }, Some(reason)) => {
+                    Err(StepFailure::Reason { code, reason })
+                }
+                (outcome, _) => Ok(outcome),
+            }
         }
         Err(error) => Err(error.log(sink, &state.vars, node)),
     };

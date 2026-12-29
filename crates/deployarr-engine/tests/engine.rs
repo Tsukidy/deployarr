@@ -2218,6 +2218,76 @@ fn the_executor_reads_each_steps_run_in() {
     assert_eq!(executor.0, [RunIn::WinPe, RunIn::FullOs, RunIn::Either]);
 }
 
+/// An executor that fails each step with code 5 and this reason.
+struct Fails(&'static str);
+
+impl Executor for Fails {
+    fn execute(
+        &mut self,
+        _node: NodeId,
+        _action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        vars.fail(5, self.0)
+    }
+}
+
+#[test]
+fn a_reason_that_the_executor_gives_is_redacted_in_the_result_the_event_and_the_journal() {
+    let mut state = start(program(vec![command(2)]));
+    state
+        .vars
+        .set(
+            name("ProductKey"),
+            "AAAAA-BBBBB",
+            Sensitivity::Secret,
+            SetSource::Prompt,
+        )
+        .expect("a name that a step can set");
+    let mut storage = FakeStorage::new();
+    let mut events: Vec<Event> = Vec::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut Fails("the key AAAAA-BBBBB is not valid"),
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut events,
+    );
+    let failure = StepFailure::Reason {
+        code: 5,
+        reason: "the key ████████ is not valid".to_owned(),
+    };
+    let text = "the step failed with code 5: the key ████████ is not valid";
+    assert_eq!(failure.to_string(), text);
+    assert_eq!(
+        stop,
+        Stop::Failed(Failure {
+            node: id(2),
+            cause: FailureCause::Step(failure.clone()),
+        })
+    );
+    assert_eq!(state.last, failed(2, failure.clone()));
+    assert_eq!(
+        events.last(),
+        Some(&Event::StepEnd {
+            node: id(2),
+            end: StepEnd::Failed {
+                reason: text.to_owned(),
+            },
+        })
+    );
+    let journal = read_journal(&mut storage).expect("the journal reads");
+    assert_eq!(
+        journal.last(),
+        Some(&JournalEntry::StepResult(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Failed(failure),
+        }))
+    );
+}
+
 /// A typed action as node 2, followed by step 3, that starts with progress
 /// 1.
 fn progress_program() -> (Program, RunState) {
