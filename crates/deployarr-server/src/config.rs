@@ -371,7 +371,7 @@ mod tests {
         ] {
             let text = format!("{REQUIRED}wimlib_imagex = {path:?}\n");
             let config = Config::parse(&text, Path::new(base)).unwrap();
-            assert_eq!(config.wimlib_imagex.as_os_str(), expected.as_os_str());
+            assert_eq!(config.wimlib_imagex, expected);
         }
     }
 
