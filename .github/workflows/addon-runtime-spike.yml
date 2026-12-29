@@ -1,0 +1,61 @@
+name: Add-on runtime spike
+
+on:
+  pull_request:
+    paths:
+      - tools/addon-runtime-spike/**
+      - .github/workflows/addon-runtime-spike.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: tools/addon-runtime-spike
+
+jobs:
+  component:
+    name: Spike component
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup target add wasm32-wasip2
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Build the component
+        run: cargo build --release --locked -p spike-guest --target wasm32-wasip2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spike-component
+          path: tools/addon-runtime-spike/target/wasm32-wasip2/release/spike_guest.wasm
+          if-no-files-found: error
+
+  # Both systems run the one file that the job above built, and print its SHA-256.
+  run:
+    name: Spike (${{ matrix.name }})
+    needs: component
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: actions/download-artifact@v8
+        with:
+          name: spike-component
+          path: tools/addon-runtime-spike/component
+      - name: Build the host
+        run: cargo build --release --locked -p spike-host
+      - name: Run every check and measurement
+        run: cargo run --release --locked -p spike-host -- component/spike_guest.wasm

@@ -1,0 +1,19 @@
+[package]
+name = "spike-host"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rand = { version = "0.10", default-features = false, features = ["std_rng"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+wasmparser = "0.261"
+# No `parallel-compilation`, so one compile uses one thread. No `gc` and no `threads`, because
+# add-ons need neither and the budget does not see their memory.
+wasmtime = { version = "=50.0.5", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "=50.0.5", default-features = false, features = ["p2"] }
+wat = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
