@@ -367,8 +367,9 @@ fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<Deploymen
 /// `config_file`: [`undo_create_but_config`] when that file is itself
 /// [`Paths::config_file`], and [`undo_create`] when it is another file.
 ///
-/// Call it before [`create_from_server`], which replaces
-/// [`Paths::config_file`] with a copy.
+/// It opens [`Paths::config_file`], so call it only after [`folder::ensure`]
+/// accepted `paths.root`, and before [`create_from_server`] replaces that file
+/// with a copy. The `register` of [`create_from_server`] runs between the two.
 pub fn undo_for(config_file: &Path, paths: &Paths) -> fn(&Paths) {
     if is_same_file(config_file, &paths.config_file()) {
         undo_create_but_config
