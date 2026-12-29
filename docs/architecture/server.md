@@ -14,7 +14,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `server_url`, and `readiness` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, and `readiness` are optional:
 
 ```toml
 data_dir = "data"
@@ -22,6 +22,7 @@ listen = ["0.0.0.0:8443"]
 certificate_names = ["deploy.example.lan", "192.0.2.10"]
 admin_allow_remote = false
 ui_dir = "ui"
+driver_dir = "drivers"
 server_url = "https://deploy.example.lan:8443"
 
 [readiness.windows_11]
@@ -35,6 +36,11 @@ tpm_2_0 = "warn"
 - `admin_allow_remote` lets the admin API and the web UI answer a client at any address. It is `false` when the file leaves it out, so they answer only `127.0.0.1` and `::1`, and each start with it on logs a warning ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). See [Admin API](#admin-api).
 - `ui_dir` is the folder of the web UI's files, which `cargo xtask ui` writes. A relative path is relative to the config file's folder. When the file leaves it out, it is the folder `ui` beside the server's executable (design decision). A start whose folder holds no `index.html` logs a warning and still serves. See [Build and serve](web-ui.md#build-and-serve).
 - On an installed server, the UI goes in `/usr/local/share/deployarr/ui` on Linux, and the config names that folder as `ui_dir`. On Windows, it goes in the folder `ui` beside `deployarr-server.exe`, the default, so the config leaves `ui_dir` out ([Owner input on #787](https://github.com/Tsukidy/deployarr/issues/787#issuecomment-7962646007)). [Stop](#stop) describes the systemd unit and the Windows service.
+- `driver_dir` names the one driver folder that the server reads its driver packages from, until M6 builds the [library](drivers.md#library). A relative path is relative to the config file's folder. [Driver folder](drivers.md#driver-folder) says what a scan stores.
+  - The server scans the folder at each start, before it listens, and when an admin sends `PUT /api/v1/admin/drivers/scan`.
+  - When the file leaves the key out, the server has no driver packages and logs no warning (design decision).
+  - A folder that is missing or holds no package gives no packages and logs a warning, and the server starts.
+  - When the scan of a start fails, such as on a file that the server may not read, the server logs the error, keeps the packages of the last scan, and starts (design decision).
 - `server_url` is the URL that agents use to reach the server, which the [agent config file](#agent-config-file) holds. It is `https://` and a host with an optional port, with no path. Its host is a name in `certificate_names`, or `localhost`, `127.0.0.1`, or `::1`, so that the server certificate covers it. `agent-config` refuses to run when the file leaves it out. The server takes the URL from the config file because a server can have several names and addresses, and only the admin knows which one the PCs reach ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
 - `readiness` holds the readiness defaults, in one optional table for each image kind: `readiness.windows_11`, `readiness.windows_10`, and `readiness.server` (design decision). [Readiness check](readiness-check.md#readiness-check) says how a sequence uses them.
   - Each table takes the six checks under the names that a `CheckReadiness` step's JSON uses: `memory`, `disk`, `processor`, `uefi`, `tpm_2_0`, and `secure_boot`. So an admin writes a check the same way in both places.
@@ -49,7 +55,7 @@ The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certifica
 SQLite gives its write lock to one connection at a time.
 
 - A write that meets a held write lock waits up to 30 seconds for it, the busy timeout that `deployarr-server`'s `db::BUSY_TIMEOUT` holds, and then fails (design decision). It is half the 60 seconds that the agent waits for an answer, as [Agent](agent.md#agent) says. So an agent whose request waits that long once still gets the server's answer. The database is in WAL mode, so a read does not wait for the write lock.
-- The transaction that stores a new deployment begins with `BEGIN IMMEDIATE`. It takes the write lock before its first statement, so it waits for the lock only there. It is the only write that uses an immediate transaction. The transaction that stores an event batch starts with a write, so it also takes the lock before it reads. Each other write that a request makes is one statement.
+- The transaction that stores a new deployment begins with `BEGIN IMMEDIATE`. It takes the write lock before its first statement, so it waits for the lock only there. It is the only write that uses an immediate transaction. The transaction that stores an event batch starts with a write, so it also takes the lock before it reads. So does the transaction that stores the driver packages of a scan. Each other write that a request makes is one statement.
 - A transaction that reads before it writes must use `BEGIN IMMEDIATE`. In a deferred transaction, SQLite refuses the write at once, with no wait, when another connection wrote after the read ([Isolation in SQLite](https://www.sqlite.org/isolation.html)).
 - A request whose write waits past the busy timeout answers 500, and that write stores nothing in the database. The server's log says that another connection held the write lock for longer than the busy timeout.
 
@@ -60,7 +66,7 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 - Until M9 adds staff sign-in, the admin API answers only a client at `127.0.0.1` or `::1`, and refuses any other with 403 ([Owner input on #7, Q4](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). An IPv4 client on a dual stack listener shows as `::ffff:127.0.0.1`, and counts as `127.0.0.1`. With `admin_allow_remote = true` it answers every address, and each start logs a warning. The agent API listens on every address in `listen`.
 - The owner's decision covers the web UI too, so it follows the same rule.
 - A save needs `Content-Type: application/json` (design decision). A web page on another origin cannot send that type without a CORS preflight, and the server allows none. So a page that a browser on the server opens cannot save through the loopback address.
-- An upload uses `PUT` for the same reason (design decision). A web page on another origin cannot send a `PUT` without a CORS preflight.
+- An upload and a driver scan use `PUT` for the same reason (design decision). A web page on another origin cannot send a `PUT` without a CORS preflight.
 
 | Route | Answer |
 | --- | --- |
@@ -69,6 +75,8 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/check-inputs` | The save check's inputs as `{"catalog", "images", "readiness"}`, the JSON form of `deployarr_core::save::CheckInputs`. `catalog` is keyed by add-on ID, `images` maps each image name to `{"installation_type", "build"}`, and `readiness` holds the defaults of `windows_11`, `windows_10`, and `server`. See [Task sequence versions](#task-sequence-versions). |
 | `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
 | `PUT /api/v1/admin/content/{name}` | Stores the body in the [content store](#content-store) and names it `{name}` in the content library. The name may hold `/`, such as `scripts/append.ps1`. 201 with `{"name", "sha256", "size"}`, where `sha256` is 64 lowercase hex digits and `size` counts bytes. |
+| `GET /api/v1/admin/drivers` | What the latest scan of the [driver folder](drivers.md#driver-folder) stored, as `{"packages", "rejected"}`. Each package is `{"path", "classes"}`, and each rejected INF file is `{"path", "reason"}`, both by path. |
+| `PUT /api/v1/admin/drivers/scan` | Scans the driver folder that the config names and answers 200 as `GET /api/v1/admin/drivers` does. The request needs no body. 500 when the scan fails, and then the packages of the last scan stay. |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
