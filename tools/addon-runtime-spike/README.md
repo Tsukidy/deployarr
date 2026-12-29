@@ -1,6 +1,6 @@
 # Run the add-on runtime spike
 
-This spike checks whether `wasmtime` holds the limits that the [add-on design](../../docs/architecture/add-ons.md#runtime) sets, on Linux and on Windows. [Add-on runtime spike on wasmtime 50.0.5](../../docs/research/wasmtime-50.0.5-runtime-spike.md) records the results. The spike is throwaway, and deployarr shares no code with it.
+This spike checks whether `wasmtime` holds the limits that the [add-on design](../../docs/architecture/add-ons.md#runtime) sets, on Linux and on Windows. [Wasmtime 52.0.1 add-on runtime spike](../../docs/research/wasmtime-52.0.1.md) records the results. The spike is throwaway, and deployarr shares no code with it.
 
 ## What it contains
 

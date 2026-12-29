@@ -348,7 +348,7 @@ impl Held {
 pub fn config() -> Config {
     let mut config = Config::new();
     config.epoch_interruption(true);
-    // A block that takes and returns 1000 values lets a component of 15,057 bytes use more than
+    // A block that takes and returns 1000 values lets a component of 15 KB use more than
     // 7 GiB in the compiler, and no cap sees it. LLVM's output for add-ons does not need it.
     config.wasm_multi_value(false);
     config

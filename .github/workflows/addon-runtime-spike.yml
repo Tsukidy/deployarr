@@ -58,5 +58,4 @@ jobs:
       - name: Build the host
         run: cargo build --release --locked -p spike-host
       - name: Run every check and measurement
-        run: for k in store instance hello trap memory; do n=diag-$k; [ $k = memory ] && n=memory-after-traps; cargo run -q --release --locked -p spike-host -- component/spike_guest.wasm $n; done
-        shell: bash
+        run: cargo run --release --locked -p spike-host -- component/spike_guest.wasm

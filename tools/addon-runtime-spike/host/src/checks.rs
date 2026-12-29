@@ -25,10 +25,6 @@ const BESIDE_BUDGET: usize = 8 << 20;
 type Check = fn(&mut Report, Vec<u8>);
 
 pub const ALL: &[(&str, Check)] = &[
-    ("diag-store", |_, c| diag(c, 0)),
-    ("diag-instance", |_, c| diag(c, 1)),
-    ("diag-hello", |_, c| diag(c, 2)),
-    ("diag-trap", |_, c| diag(c, 3)),
     ("hello-and-permit", hello_and_permit),
     ("budget-growing-memories", |r, _| {
         budget(r, &hostile::memories(1, 999), true)
@@ -44,7 +40,12 @@ pub const ALL: &[(&str, Check)] = &[
     }),
     ("server-runtime", server_runtime),
     ("loop-deadline", loop_deadline),
-    ("memory-after-traps", memory_after_traps),
+    ("memory-after-large-traps", |r, component| {
+        memory_after_traps(r, component, 8 << 20, 1000)
+    }),
+    ("memory-after-many-traps", |r, component| {
+        memory_after_traps(r, component, 64 << 10, 40_000)
+    }),
     ("older-minor-version", |r, _| older_minor_version(r)),
     ("empty-context", empty_context),
     ("pure-call", pure_call),
@@ -262,19 +263,19 @@ fn loop_deadline(report: &mut Report, component: Vec<u8>) {
     }
 }
 
-fn memory_after_traps(report: &mut Report, component: Vec<u8>) {
-    const BYTES: u32 = 8 << 20;
-    const ROUNDS: usize = 10;
-    /// How much the calls after the first 1000 may add. A leak of 256 bytes a call adds more.
-    const GROWTH: usize = 2 << 20;
+/// Runs 3 rounds of calls that write to `bytes` of memory and trap. The first round fills the
+/// allocators' caches. After it, resident memory may grow by 1 MiB. In the check with 40,000
+/// calls a round, that is 13 bytes for each call.
+fn memory_after_traps(report: &mut Report, component: Vec<u8>, bytes: u32, calls: u32) {
+    const GROWTH: usize = 1 << 20;
     let runtime = runtime();
     let loaded = load(&runtime, &component);
     let mut trapped = 0;
     let mut resident = vec![memory().resident];
-    for _ in 0..ROUNDS {
+    for _ in 0..3 {
         runtime.handle().block_on(async {
-            for _ in 0..1000 {
-                let call = Call::TouchAndAbort { bytes: BYTES };
+            for _ in 0..calls {
+                let call = Call::TouchAndAbort { bytes };
                 let ended = runtime.call(&loaded, call, after(5000)).await;
                 // `abort` compiles to an `unreachable` instruction.
                 if matches!(ended, Ended::Trapped(e) if e.contains("unreachable")) {
@@ -286,12 +287,11 @@ fn memory_after_traps(report: &mut Report, component: Vec<u8>) {
     }
     let line: Vec<_> = resident.iter().map(|bytes| mib(*bytes)).collect();
     report.check(
-        trapped == ROUNDS * 1000 && resident[ROUNDS].saturating_sub(resident[1]) <= GROWTH,
+        trapped == 3 * calls && resident[3].saturating_sub(resident[1]) <= GROWTH,
         format!(
-            "{trapped} of {} calls wrote to {} and trapped. Resident memory at the start and after each 1000 calls, in MiB: {}",
-            ROUNDS * 1000,
-            mib(BYTES as usize),
-            line.join(", ").replace(" MiB", "")
+            "{trapped} of {} calls wrote to {bytes} bytes and trapped. Resident memory at the start and after each {calls} calls: {}",
+            3 * calls,
+            line.join(", ")
         ),
     );
 }
@@ -594,37 +594,4 @@ fn wide_blocks(report: &mut Report) {
         refusal.is_some(),
         format!("the runtime refuses it: {}", refusal.unwrap_or_default()),
     );
-}
-
-fn diag(component: Vec<u8>, kind: u32) {
-    let runtime = runtime();
-    let loaded = load(&runtime, &component);
-    let mut line = String::new();
-    for _ in 0..=10 {
-        let m = memory();
-        line += &format!(
-            " {:.2}/{:.2}",
-            m.resident as f64 / 1048576.0,
-            m.private as f64 / 1048576.0
-        );
-        runtime.handle().block_on(async {
-            for _ in 0..20_000 {
-                match kind {
-                    0 => drop(runtime.store(Scope::Granted, after(5000))),
-                    1 => drop(runtime.instantiate(&loaded).await),
-                    2 => drop(
-                        runtime
-                            .call(&loaded, Call::Hello("x".into()), after(5000))
-                            .await,
-                    ),
-                    _ => drop(
-                        runtime
-                            .call(&loaded, Call::TouchAndAbort { bytes: 65536 }, after(5000))
-                            .await,
-                    ),
-                }
-            }
-        });
-    }
-    println!("resident/private MiB every 20000: {line}");
 }
