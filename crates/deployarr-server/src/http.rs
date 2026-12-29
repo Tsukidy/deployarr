@@ -31,7 +31,9 @@ use deployarr_core::agent_api::{
     Credential, DeploymentResult, EventBatch, RegisterAnswer, Registration,
 };
 use deployarr_core::deployment::DeploymentId;
+use deployarr_core::mac::MacAddress;
 use deployarr_core::monitor::{DeploymentSummary, StoredEvent};
+use deployarr_core::pxe::{PxeSettings, PxeSettingsAnswer};
 use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
 use futures_util::stream::{self, Stream, StreamExt};
@@ -49,7 +51,8 @@ use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
 use crate::monitor;
 use crate::pki::{self, Pki};
-use crate::pre_staged::{self, Created, MacAddress, Refusal};
+use crate::pre_staged::{self, Created, Refusal};
+use crate::pxe_settings;
 use crate::reports::{self, Ended};
 use crate::sequences;
 
@@ -60,8 +63,9 @@ pub const ADMIN_API: &str = "/api/v1/admin";
 /// The prefix of every agent API route, versioned as [`ADMIN_API`] is.
 pub const AGENT_API: &str = "/api/v1/agent";
 
-/// The largest JSON document that the admin API takes in a task sequence save
-/// or a pre-staged record create, in bytes. A larger one gets 413.
+/// The largest JSON document that the admin API takes in a task sequence
+/// save, a pre-staged record create, or a PXE settings change, in bytes. A
+/// larger one gets 413.
 pub const DOCUMENT_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The largest event batch that the agent API takes, in bytes. A larger one
@@ -93,6 +97,8 @@ pub struct AppState {
     /// Wakes the admin API's streams after a write, and ends them at a
     /// stop.
     pub live: monitor::Live,
+    /// Wakes the PXE services after each saved change to the PXE settings.
+    pub pxe_changed: watch::Sender<()>,
 }
 
 /// The routes that the server answers. Serve them with
@@ -119,6 +125,12 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
         )
         .route("/pre-staged-records/{mac}", delete(delete_record))
+        .route(
+            "/pxe/settings",
+            get(get_pxe_settings)
+                .put(put_pxe_settings)
+                .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
+        )
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))
@@ -948,6 +960,46 @@ async fn delete_record(State(state): State<AppState>, Path(mac): Path<String>) -
     }
 }
 
+/// `GET /pxe/settings`: the PXE settings, as [`PxeSettings`].
+async fn get_pxe_settings(State(state): State<AppState>) -> Response {
+    match pxe_settings::read(&state.pool).await {
+        Ok(settings) => json(StatusCode::OK, &settings),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /pxe/settings`: replaces every PXE setting with the ones in the
+/// body, and wakes the receivers of `pxe_changed`. Answers 200 with
+/// [`PxeSettingsAnswer::Saved`], or 422 with [`PxeSettingsAnswer::Refused`]
+/// when a value does not parse or is out of its range. A body that is not
+/// marked `application/json` gets 415, and one larger than
+/// [`DOCUMENT_LIMIT`] gets 413.
+async fn put_pxe_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !is_json(&headers) {
+        return not_json("a PXE settings change");
+    }
+    let settings = match parse_json::<PxeSettings>(&body) {
+        Ok(settings) => settings,
+        Err((path, message)) => {
+            return json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &PxeSettingsAnswer::Refused { path, message },
+            );
+        }
+    };
+    match pxe_settings::replace(&state.pool, &settings).await {
+        Ok(()) => {
+            state.pxe_changed.send_replace(());
+            json(StatusCode::OK, &PxeSettingsAnswer::Saved(settings))
+        }
+        Err(error) => internal(&error),
+    }
+}
+
 /// The TLS settings that present the server certificate.
 pub fn tls_config(pki: &Pki) -> anyhow::Result<RustlsConfig> {
     let config = ServerConfig::builder_with_provider(pki::provider())
@@ -986,6 +1038,7 @@ mod tests {
         pool: SqlitePool,
         store: content::Store,
         live: monitor::Live,
+        pxe_changed: watch::Sender<()>,
     }
 
     impl Api {
@@ -1003,6 +1056,7 @@ mod tests {
             let pool = db::open(dir.path()).await.unwrap();
             let store = content::Store::open(dir.path()).unwrap();
             let live = monitor::Live::default();
+            let pxe_changed = watch::Sender::default();
             let router = router(AppState {
                 pool: pool.clone(),
                 admin_allow_remote,
@@ -1011,6 +1065,7 @@ mod tests {
                 content: store.clone(),
                 check_inputs: Arc::new(check_inputs),
                 live: live.clone(),
+                pxe_changed: pxe_changed.clone(),
             });
             Self {
                 _dir: dir,
@@ -1018,6 +1073,7 @@ mod tests {
                 pool,
                 store,
                 live,
+                pxe_changed,
             }
         }
 
@@ -1642,6 +1698,7 @@ mod tests {
                 ui_dir,
                 check_inputs: Arc::new(CheckInputs::default()),
                 live: monitor::Live::default(),
+                pxe_changed: watch::Sender::default(),
             });
             Self { _dir: dir, router }
         }
@@ -3607,6 +3664,176 @@ mod tests {
                 .unwrap();
             assert!(end.is_none(), "{end:?}");
         }
+    }
+
+    /// PXE settings that differ from the default in every field.
+    fn pxe_settings_json() -> Value {
+        json!({
+            "interfaces": ["00:15:5D:0A:0B:0C", "00:15:5D:0A:0B:0D"],
+            "skip_port_67": true,
+            "uefi_boot_manager": "signed_2011",
+            "bcd_block_size": 1024,
+            "bcd_window_size": 16,
+            "tftp_retransmit_secs": 3,
+            "tftp_retries": 7,
+        })
+    }
+
+    impl Api {
+        async fn put_pxe_settings(&self, settings: &Value) -> (StatusCode, Value) {
+            let (status, body) = self
+                .send(
+                    Method::PUT,
+                    "/pxe/settings",
+                    &settings.to_string(),
+                    LOOPBACK_V4,
+                )
+                .await;
+            (status, serde_json::from_str(&body).unwrap())
+        }
+
+        async fn pxe_settings(&self) -> Value {
+            let (status, body) = self.get("/pxe/settings").await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_str(&body).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_pxe_settings_are_the_defaults_until_a_change_replaces_them_all() {
+        let api = Api::new("http-pxe", false).await;
+        assert_eq!(
+            api.pxe_settings().await,
+            json!({
+                "interfaces": [],
+                "skip_port_67": false,
+                "uefi_boot_manager": "signed_2023",
+                "bcd_block_size": 1456,
+                "bcd_window_size": 8,
+                "tftp_retransmit_secs": 5,
+                "tftp_retries": 5,
+            })
+        );
+
+        let (status, answer) = api.put_pxe_settings(&pxe_settings_json()).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer, json!({ "saved": pxe_settings_json() }));
+        assert_eq!(api.pxe_settings().await, pxe_settings_json());
+        // A later change replaces every setting again, the interfaces too.
+        let mut fewer = pxe_settings_json();
+        fewer["interfaces"] = json!([]);
+        fewer["bcd_block_size"] = json!(1456);
+        assert_eq!(api.put_pxe_settings(&fewer).await.0, StatusCode::OK);
+        assert_eq!(api.pxe_settings().await, fewer);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_pxe_setting_is_refused_with_its_name_and_changes_nothing() {
+        let api = Api::new("http-pxe-refused", false).await;
+        api.put_pxe_settings(&pxe_settings_json()).await;
+        let changes = api.pxe_changed.subscribe();
+
+        for (field, value, path) in [
+            ("interfaces", json!("00:15:5D:0A:0B:0C"), "interfaces"),
+            (
+                "interfaces",
+                json!(["00:15:5D:0A:0B:0C", "eth0"]),
+                "interfaces[1]",
+            ),
+            ("interfaces", json!(["00:00:00:00:00:00"]), "interfaces[0]"),
+            ("skip_port_67", json!("yes"), "skip_port_67"),
+            (
+                "uefi_boot_manager",
+                json!("signed_2019"),
+                "uefi_boot_manager",
+            ),
+            ("bcd_block_size", json!("1456"), "bcd_block_size"),
+            ("bcd_block_size", json!(511), "bcd_block_size"),
+            ("bcd_block_size", json!(32769), "bcd_block_size"),
+            ("bcd_window_size", json!(1.5), "bcd_window_size"),
+            ("bcd_window_size", json!(0), "bcd_window_size"),
+            ("bcd_window_size", json!(33), "bcd_window_size"),
+            ("tftp_retransmit_secs", json!(null), "tftp_retransmit_secs"),
+            ("tftp_retransmit_secs", json!(0), "tftp_retransmit_secs"),
+            ("tftp_retransmit_secs", json!(61), "tftp_retransmit_secs"),
+            ("tftp_retries", json!(true), "tftp_retries"),
+            ("tftp_retries", json!(0), "tftp_retries"),
+            ("tftp_retries", json!(21), "tftp_retries"),
+            ("tftp_retries", json!(-1), "tftp_retries"),
+        ] {
+            let mut settings = pxe_settings_json();
+            settings[field] = value;
+            let (status, answer) = api.put_pxe_settings(&settings).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{settings}");
+            assert_eq!(answer["refused"]["path"], path, "{settings}: {answer}");
+        }
+        // A change gives every setting, and the message names one that it
+        // leaves out.
+        let mut without = pxe_settings_json();
+        without.as_object_mut().unwrap().remove("tftp_retries");
+        let (status, answer) = api.put_pxe_settings(&without).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let message = answer["refused"]["message"].as_str().unwrap();
+        assert!(message.contains("`tftp_retries`"), "{answer}");
+        // A change that is not marked as JSON is refused too.
+        let (status, _) = api
+            .send_as(
+                Method::PUT,
+                "/pxe/settings",
+                &without.to_string(),
+                LOOPBACK_V4,
+                "text/plain",
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let (status, _) = api
+            .send(
+                Method::PUT,
+                "/pxe/settings",
+                &padded(&pxe_settings_json().to_string(), DOCUMENT_LIMIT + 1),
+                LOOPBACK_V4,
+            )
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+        assert_eq!(api.pxe_settings().await, pxe_settings_json());
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_saved_pxe_settings_change_wakes_the_channel() {
+        let api = Api::new("http-pxe-wake", false).await;
+        let mut changes = api.pxe_changed.subscribe();
+        assert!(!changes.has_changed().unwrap());
+
+        api.put_pxe_settings(&pxe_settings_json()).await;
+
+        assert!(changes.has_changed().unwrap());
+        // The woken receiver reads the settings that the change stored.
+        changes.changed().await.unwrap();
+        let stored = pxe_settings::read(&api.pool).await.unwrap();
+        assert_eq!(serde_json::to_value(stored).unwrap(), pxe_settings_json());
+    }
+
+    #[tokio::test]
+    async fn the_pxe_settings_routes_refuse_a_remote_client_by_default() {
+        let api = Api::new("http-pxe-remote", false).await;
+        let before = api.pxe_settings().await;
+        for from in [REMOTE_V4, REMOTE_V6] {
+            for method in [Method::GET, Method::PUT] {
+                let (status, _) = api
+                    .send(
+                        method.clone(),
+                        "/pxe/settings",
+                        &pxe_settings_json().to_string(),
+                        from,
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} from {from}");
+            }
+        }
+        assert_eq!(api.pxe_settings().await, before);
     }
 
     impl Api {
