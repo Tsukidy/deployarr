@@ -6,8 +6,18 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Lists the host's network interfaces on Linux and on Windows without unsafe
+# code here.
+getifaddrs = "0.6"
+# The proxyDHCP sockets set options that tokio's sockets lack. `all` adds
+# `SO_BINDTODEVICE`.
+socket2 = { version = "0.6", features = ["all"] }
 # The TFTP server runs each transfer as its own task.
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["fs", "time"] }
+
+# The namespace tests open sockets in the network namespace of each host.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.32", default-features = false, features = ["sched"] }
