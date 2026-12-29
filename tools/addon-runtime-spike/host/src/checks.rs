@@ -260,13 +260,14 @@ fn loop_deadline(report: &mut Report, component: Vec<u8>) {
 
 fn memory_after_traps(report: &mut Report, component: Vec<u8>) {
     const BYTES: u32 = 8 << 20;
-    /// 1 KiB for each of the last 2000 calls.
+    const ROUNDS: usize = 10;
+    /// How much the calls after the first 1000 may add. A leak of 256 bytes a call adds more.
     const GROWTH: usize = 2 << 20;
     let runtime = runtime();
     let loaded = load(&runtime, &component);
     let mut trapped = 0;
     let mut resident = vec![memory().resident];
-    for _ in 0..3 {
+    for _ in 0..ROUNDS {
         runtime.handle().block_on(async {
             for _ in 0..1000 {
                 let call = Call::TouchAndAbort { bytes: BYTES };
@@ -281,11 +282,12 @@ fn memory_after_traps(report: &mut Report, component: Vec<u8>) {
     }
     let line: Vec<_> = resident.iter().map(|bytes| mib(*bytes)).collect();
     report.check(
-        trapped == 3000 && resident[3].saturating_sub(resident[1]) <= GROWTH,
+        trapped == ROUNDS * 1000 && resident[ROUNDS].saturating_sub(resident[1]) <= GROWTH,
         format!(
-            "{trapped} of 3000 calls wrote to {} and trapped. Resident memory after 0, 1000, 2000, and 3000 calls: {}",
+            "{trapped} of {} calls wrote to {} and trapped. Resident memory at the start and after each 1000 calls, in MiB: {}",
+            ROUNDS * 1000,
             mib(BYTES as usize),
-            line.join(", ")
+            line.join(", ").replace(" MiB", "")
         ),
     );
 }
