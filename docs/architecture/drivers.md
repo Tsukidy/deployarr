@@ -37,6 +37,7 @@ Until M6 builds the [library](#library), the server reads its packages from one 
 - A scan reads and hashes every file, and writes only the ones that the content store does not hold.
 - A scan follows no link below the driver folder, because a link to a folder above it would never end (design decision). It skips the link and logs a warning.
 - A file that the server cannot read, or a name that is not Unicode, fails the scan, and the packages of the last scan stay (design decision). A package without one of its files could fail on the PC.
+- A stop of the server, or a client that closes the connection of its scan request, stops the scan, and the packages of the last scan stay then too.
 
 ## Injection and verification
 

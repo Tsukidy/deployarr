@@ -6,7 +6,7 @@
 //! for the driver library until the library exists.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -75,43 +75,42 @@ impl DriverFolder {
     ///
     /// A folder that is missing or holds no package leaves no packages, and
     /// logs a warning. After an error, the packages that an earlier scan
-    /// stored stay.
+    /// stored stay. Dropping the call stops the scan, and they stay then too.
     pub async fn scan(&self, pool: &SqlitePool, store: &Store) -> anyhow::Result<()> {
         let _scanning = self.scanning.lock().await;
-        let mut found = match self.dir.clone() {
+        let found = match self.dir.clone() {
             Some(dir) => read(dir).await?,
             None => Found::default(),
         };
-        for file in found.packages.values_mut().flat_map(|p| &mut p.files) {
-            file.blob = keep(store, file)
+        let mut blobs = Vec::with_capacity(found.files.len());
+        for FoundFile { source, .. } in &found.files {
+            let blob = keep(store, source)
                 .await
-                .with_context(|| format!("store the driver file {}", file.source.display()))?;
+                .with_context(|| format!("store the driver file {}", source.display()))?;
+            blobs.push(blob);
         }
-        replace(pool, &found).await
+        replace(pool, &found, &blobs).await
     }
 }
 
 /// What a scan found in the driver folder.
 #[derive(Debug, Default)]
 struct Found {
-    /// The packages, by their folder.
-    packages: BTreeMap<String, FoundPackage>,
-    rejected: Vec<RejectedInf>,
-}
-
-#[derive(Debug, Default)]
-struct FoundPackage {
+    /// The classes of each package, by its folder.
+    packages: BTreeMap<String, Vec<String>>,
+    /// Each file of each package.
     files: Vec<FoundFile>,
-    classes: Vec<String>,
+    rejected: Vec<RejectedInf>,
 }
 
 #[derive(Debug)]
 struct FoundFile {
+    /// The package's folder.
+    package: String,
     /// The path inside the package.
     path: String,
     /// The file on disk.
     source: PathBuf,
-    blob: Blob,
 }
 
 /// Reads the folder `dir`, and logs what an admin needs to know about it.
@@ -142,8 +141,9 @@ async fn read(dir: PathBuf) -> anyhow::Result<Found> {
     Ok(found)
 }
 
-/// Finds the packages in `dir`, hashes their files, and returns them with
-/// each link and special file that it skipped.
+/// Finds the packages in `dir`, and returns them with each link and special
+/// file that it skipped. It reads only the INF files, because nothing can
+/// stop it before it ends.
 fn find(dir: &Path) -> anyhow::Result<(Found, Vec<PathBuf>)> {
     let mut files = BTreeMap::new();
     let mut skipped = Vec::new();
@@ -179,24 +179,21 @@ fn find(dir: &Path) -> anyhow::Result<(Found, Vec<PathBuf>)> {
             "" => (".", path.as_str()),
             _ => (folder, &path[folder.len() + 1..]),
         };
-        let package = found.packages.entry(package.to_owned()).or_default();
-        package.files.push(FoundFile {
+        found.files.push(FoundFile {
+            package: package.to_owned(),
             path: inside.to_owned(),
-            blob: hash(source).with_context(|| format!("read {}", source.display()))?,
             source: source.clone(),
         });
+        let known = found.packages.entry(package.to_owned()).or_default();
         // Class names have no case.
         if let Some(class) = classes.get(path.as_str())
-            && !package
-                .classes
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(class))
+            && !known.iter().any(|known| known.eq_ignore_ascii_case(class))
         {
-            package.classes.push(class.clone());
+            known.push(class.clone());
         }
     }
-    for package in found.packages.values_mut() {
-        package.classes.sort();
+    for classes in found.packages.values_mut() {
+        classes.sort();
     }
     Ok((found, skipped))
 }
@@ -242,14 +239,15 @@ fn is_inf(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("inf"))
 }
 
-/// The SHA-256 and the size of the file at `path`.
-fn hash(path: &Path) -> io::Result<Blob> {
-    let mut file = std::fs::File::open(path)?;
+/// The SHA-256 and the size of the file at `path`. It reads one chunk at a
+/// time, so that a stop of the server does not wait for a large file.
+async fn hash(path: &Path) -> io::Result<Blob> {
+    let mut file = tokio::fs::File::open(path).await?;
     let mut hasher = sha2::Sha256::new();
     let mut size = 0;
     let mut chunk = vec![0; CHUNK];
     loop {
-        let read = file.read(&mut chunk)?;
+        let read = file.read(&mut chunk).await?;
         if read == 0 {
             break;
         }
@@ -262,14 +260,15 @@ fn hash(path: &Path) -> io::Result<Blob> {
     })
 }
 
-/// Puts `file` in the store, unless the store already holds its blob, so that
-/// a scan of an unchanged folder writes no file. The file can change after it
-/// was hashed, so the blob is the one that the store wrote.
-async fn keep(store: &Store, file: &FoundFile) -> anyhow::Result<Blob> {
-    if tokio::fs::try_exists(store.path(&file.blob.sha256)).await? {
-        return Ok(file.blob);
+/// Puts the file at `source` in the store, unless the store already holds its
+/// blob, so that a scan of an unchanged folder writes no file. The file can
+/// change after it was hashed, so the blob is the one that the store wrote.
+async fn keep(store: &Store, source: &Path) -> anyhow::Result<Blob> {
+    let blob = hash(source).await?;
+    if tokio::fs::try_exists(store.path(&blob.sha256)).await? {
+        return Ok(blob);
     }
-    let source = tokio::fs::File::open(&file.source).await?;
+    let source = tokio::fs::File::open(source).await?;
     let chunks = stream::try_unfold(source, |mut source| async move {
         let mut chunk = Vec::with_capacity(CHUNK);
         let read = source.read_buf(&mut chunk).await?;
@@ -281,14 +280,15 @@ async fn keep(store: &Store, file: &FoundFile) -> anyhow::Result<Blob> {
 /// Replaces every stored package and rejected INF file in one transaction, so
 /// a crash leaves what the earlier scan stored or what this one found. The
 /// transaction starts with a write, so it waits for the write lock there.
-async fn replace(pool: &SqlitePool, found: &Found) -> anyhow::Result<()> {
-    write_rows(pool, found)
+/// `blobs` holds the blob of each of `found.files`, in the same order.
+async fn replace(pool: &SqlitePool, found: &Found, blobs: &[Blob]) -> anyhow::Result<()> {
+    write_rows(pool, found, blobs)
         .await
         .map_err(db::write_error)
         .context("store the driver packages")
 }
 
-async fn write_rows(pool: &SqlitePool, found: &Found) -> sqlx::Result<()> {
+async fn write_rows(pool: &SqlitePool, found: &Found, blobs: &[Blob]) -> sqlx::Result<()> {
     let mut write = pool.begin().await?;
     // The files of a package go with it.
     sqlx::query("DELETE FROM driver_packages")
@@ -297,24 +297,23 @@ async fn write_rows(pool: &SqlitePool, found: &Found) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM driver_rejected_infs")
         .execute(&mut *write)
         .await?;
-    for (path, package) in &found.packages {
+    for (path, classes) in &found.packages {
         sqlx::query("INSERT INTO driver_packages (path, classes) VALUES (?, ?)")
             .bind(path)
-            .bind(serde_json::json!(package.classes).to_string())
+            .bind(serde_json::json!(classes).to_string())
             .execute(&mut *write)
             .await?;
-        for file in &package.files {
-            sqlx::query(
-                "INSERT INTO driver_package_files (package, path, sha256, size) \
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(path)
-            .bind(&file.path)
-            .bind(file.blob.sha256.to_string())
-            .bind(file.blob.size as i64)
-            .execute(&mut *write)
-            .await?;
-        }
+    }
+    for (file, blob) in found.files.iter().zip(blobs) {
+        sqlx::query(
+            "INSERT INTO driver_package_files (package, path, sha256, size) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&file.package)
+        .bind(&file.path)
+        .bind(blob.sha256.to_string())
+        .bind(blob.size as i64)
+        .execute(&mut *write)
+        .await?;
     }
     for RejectedInf { path, reason } in &found.rejected {
         sqlx::query("INSERT INTO driver_rejected_infs (path, reason) VALUES (?, ?)")
