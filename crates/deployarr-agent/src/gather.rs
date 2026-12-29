@@ -8,17 +8,20 @@
 //! `docs/architecture/agent.md#chassis-and-vm-facts` and
 //! `docs/architecture/order-lookup.md#identity-facts` hold the rules.
 
+use std::fmt;
 use std::io;
 
-use deployarr_core::agent_api::{ChassisType, Facts};
+use deployarr_core::agent_api::{Adapter, ChassisType, Disk, Facts};
 use deployarr_core::lookup::{IdentityFact, IdentityKind};
 use deployarr_smbios::Smbios;
 
+mod firmware;
 #[cfg(test)]
 mod tests;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 mod windows;
 
+pub use self::firmware::Firmware;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub use self::windows::gather;
 
@@ -34,16 +37,55 @@ pub struct Gathered {
 
 /// What the agent read from the PC.
 #[derive(Debug)]
-pub struct Readings {
+pub struct Readings<F> {
     /// The bytes that `GetSystemFirmwareTable('RSMB')` returns.
     pub smbios: io::Result<Vec<u8>>,
     /// The hypervisor's CPUID signature, from [`hypervisor`].
     pub hypervisor: Option<String>,
-    /// The MAC addresses of the network adapters.
-    pub macs: io::Result<Vec<String>>,
+    /// The network adapters, without the loopback adapter.
+    pub adapters: io::Result<Vec<NetworkAdapter>>,
+    /// The reads behind the firmware type and the Secure Boot state.
+    pub firmware: F,
+    /// The installed memory in KiB.
+    pub memory_kib: io::Result<u64>,
+    pub processor_cores: io::Result<u32>,
+    pub disks: io::Result<Vec<ReadDisk>>,
 }
 
-impl Readings {
+/// A network adapter that the agent read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkAdapter {
+    pub description: String,
+    /// Such as `00:15:5D:01:02:03`. `None` when the physical address is not
+    /// six bytes long.
+    pub mac: Option<String>,
+}
+
+/// A disk that the agent found.
+#[derive(Debug)]
+pub struct ReadDisk {
+    /// The path of the disk's device interface, for the log.
+    pub path: String,
+    /// The error of opening the disk, or the reads of the open disk.
+    pub reads: io::Result<DiskReads>,
+}
+
+/// What the agent read from an open disk.
+#[derive(Debug)]
+pub struct DiskReads {
+    pub device: io::Result<StorageDevice>,
+    pub size_bytes: io::Result<u64>,
+}
+
+/// The parts of Windows' `STORAGE_DEVICE_DESCRIPTOR` that are facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageDevice {
+    /// The number of `STORAGE_BUS_TYPE`, such as 7 for USB.
+    pub bus_type: u32,
+    pub removable: bool,
+}
+
+impl<F: Firmware> Readings<F> {
     /// The facts that the readings give. `log` gets a line for each reading
     /// that failed and for each signal that says the PC is a virtual machine.
     pub fn assemble(self, log: &mut dyn FnMut(&str)) -> Gathered {
@@ -76,18 +118,72 @@ impl Readings {
         gathered.facts.is_vm = Some(is_vm(hypervisor_present, smbios_vm));
         gathered.facts.hypervisor_vendor = Some(self.hypervisor.unwrap_or_default());
 
-        match self.macs {
-            Ok(macs) => gathered
+        if let Some(adapters) = known("network adapters", self.adapters, log) {
+            let macs = unique_macs(&adapters);
+            gathered
                 .identity
                 .extend(macs.into_iter().map(|value| IdentityFact {
                     kind: IdentityKind::Mac,
                     value,
-                })),
-            Err(error) => log(&format!(
-                "The MAC addresses are unknown: cannot read the network adapters: {error}"
-            )),
+                }));
+            gathered.facts.adapters = Some(adapters.into_iter().map(adapter_fact).collect());
         }
+
+        let facts = &mut gathered.facts;
+        facts.firmware_type = firmware::firmware_type(&self.firmware, log);
+        facts.secure_boot = firmware::secure_boot(&self.firmware, log);
+        facts.memory_mib = known("installed memory", self.memory_kib, log)
+            .map(|kib| u32::try_from(kib / 1024).unwrap_or(u32::MAX));
+        facts.processor_cores = known("number of processor cores", self.processor_cores, log);
+        facts.disks = known("disks", self.disks, log)
+            .map(|disks| disks.into_iter().map(|disk| disk_fact(disk, log)).collect());
         gathered
+    }
+}
+
+/// The value of a read, or `None` and a log line with the error when the read
+/// failed. `what` names the fact.
+fn known<T>(what: impl fmt::Display, read: io::Result<T>, log: &mut dyn FnMut(&str)) -> Option<T> {
+    read.map_err(|error| log(&format!("Unknown fact: cannot read the {what}: {error}")))
+        .ok()
+}
+
+/// The MAC addresses of `adapters`, in their order, each once.
+pub fn unique_macs(adapters: &[NetworkAdapter]) -> Vec<String> {
+    let mut macs: Vec<String> = Vec::new();
+    for mac in adapters.iter().filter_map(|adapter| adapter.mac.as_ref()) {
+        if !macs.contains(mac) {
+            macs.push(mac.clone());
+        }
+    }
+    macs
+}
+
+/// The fact of one adapter. Its MAC address is unknown when it is a
+/// placeholder that two PCs could share.
+fn adapter_fact(adapter: NetworkAdapter) -> Adapter {
+    Adapter {
+        description: Some(adapter.description),
+        mac: adapter.mac.and_then(|mac| mac.parse().ok()),
+    }
+}
+
+/// The fact of one disk. A disk that cannot be read stays in the list with
+/// unknown values, so it never looks like a disk that is not there.
+fn disk_fact(disk: ReadDisk, log: &mut dyn FnMut(&str)) -> Disk {
+    let path = &disk.path;
+    let Some(reads) = known(format_args!("disk {path}"), disk.reads, log) else {
+        return Disk::default();
+    };
+    let device = known(
+        format_args!("bus type and removable flag of disk {path}"),
+        reads.device,
+        log,
+    );
+    Disk {
+        size_bytes: known(format_args!("size of disk {path}"), reads.size_bytes, log),
+        bus_type: device.map(|device| device.bus_type),
+        removable: device.map(|device| device.removable),
     }
 }
 

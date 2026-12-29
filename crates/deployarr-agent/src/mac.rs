@@ -1,4 +1,4 @@
-//! The MAC addresses of the PC's network adapters, which the agent sends to
+//! The PC's network adapters and their MAC addresses, which the agent sends to
 //! the server when it registers.
 //!
 //! `docs/architecture/agent.md#agent` holds the rules. The agent reads them
@@ -14,6 +14,8 @@ use windows::Win32::NetworkManagement::IpHelper::{
     IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
+
+use crate::gather::{NetworkAdapter, unique_macs};
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +37,17 @@ const FIRST_BUFFER: usize = 15 * 1024;
 /// Any error from `GetAdaptersAddresses` other than `ERROR_NO_DATA`, which
 /// means the PC has no adapter.
 pub fn mac_addresses() -> io::Result<Vec<String>> {
+    Ok(unique_macs(&adapters()?))
+}
+
+/// Each network adapter except the loopback adapter, in the order that
+/// `GetAdaptersAddresses` lists them. Its MAC address is as
+/// [`mac_addresses`] writes it.
+///
+/// # Errors
+///
+/// As [`mac_addresses`].
+pub fn adapters() -> io::Result<Vec<NetworkAdapter>> {
     // `u64` units keep the buffer aligned for `IP_ADAPTER_ADDRESSES_LH`.
     let mut buffer = vec![0_u64; FIRST_BUFFER.div_ceil(8)];
     let flags = GAA_FLAG_SKIP_UNICAST
@@ -66,7 +79,7 @@ pub fn mac_addresses() -> io::Result<Vec<String>> {
             code => return Err(io::Error::from_raw_os_error(code as i32)),
         }
     }
-    let mut macs = Vec::new();
+    let mut adapters = Vec::new();
     let mut next = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !next.is_null() {
         // SAFETY: `next` is the buffer's first entry or the `Next` of an
@@ -75,14 +88,22 @@ pub fn mac_addresses() -> io::Result<Vec<String>> {
         let adapter = unsafe { &*next };
         let length = adapter.PhysicalAddressLength as usize;
         let address = adapter.PhysicalAddress.get(..length).unwrap_or_default();
-        if let Some(mac) = mac_of(adapter.IfType, address)
-            && !macs.contains(&mac)
-        {
-            macs.push(mac);
+        if adapter.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+            let description = if adapter.Description.is_null() {
+                String::new()
+            } else {
+                // SAFETY: a description that is not null points to a
+                // NUL-terminated string in the buffer.
+                String::from_utf16_lossy(unsafe { adapter.Description.as_wide() })
+            };
+            adapters.push(NetworkAdapter {
+                description,
+                mac: mac_of(adapter.IfType, address),
+            });
         }
         next = adapter.Next;
     }
-    Ok(macs)
+    Ok(adapters)
 }
 
 /// The MAC address of an adapter of type `if_type` whose physical address is

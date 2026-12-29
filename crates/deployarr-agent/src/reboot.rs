@@ -10,13 +10,8 @@
 
 use std::io;
 
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, LUID, WIN32_ERROR,
-};
-use windows::Win32::Security::{
-    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
-    SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
-};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Security::SE_SHUTDOWN_NAME;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW,
     RegOpenKeyExW,
@@ -25,8 +20,9 @@ use windows::Win32::System::Shutdown::{
     InitiateShutdownW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_APPLICATION,
     SHTDN_REASON_MINOR_INSTALLATION, SHUTDOWN_FORCE_OTHERS, SHUTDOWN_FORCE_SELF, SHUTDOWN_RESTART,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{HSTRING, PCWSTR};
+
+use crate::privilege;
 
 #[cfg(test)]
 mod tests;
@@ -155,7 +151,9 @@ impl Reboot for WindowsReboot {
     /// restart at once. It logs off every session by force, the agent's own
     /// too, so a logged-on user cannot stop the restart.
     fn reboot(&mut self) -> io::Result<()> {
-        enable_shutdown_privilege()?;
+        // LocalSystem and administrators hold it. When the token does not,
+        // `InitiateShutdownW` fails with `ERROR_ACCESS_DENIED`.
+        privilege::enable(SE_SHUTDOWN_NAME)?;
         // SAFETY: the call takes no pointers: a null machine name is this
         // PC, and a null message shows none.
         let status = unsafe {
@@ -174,32 +172,4 @@ impl Reboot for WindowsReboot {
             error => Err(win32(error)),
         }
     }
-}
-
-/// Enables `SeShutdownPrivilege` in the process's token. LocalSystem and
-/// administrators hold it, disabled. When the token does not hold it,
-/// `InitiateShutdownW` fails with `ERROR_ACCESS_DENIED`.
-fn enable_shutdown_privilege() -> io::Result<()> {
-    let mut luid = LUID::default();
-    // SAFETY: the name is a NUL-terminated literal, and `luid` is a valid
-    // place for the result.
-    unsafe { LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &raw mut luid) }?;
-    let mut token = HANDLE::default();
-    // SAFETY: the process handle is the pseudo handle of this process, and
-    // `token` is a valid place for the opened token.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &raw mut token) }?;
-    let privileges = TOKEN_PRIVILEGES {
-        PrivilegeCount: 1,
-        Privileges: [LUID_AND_ATTRIBUTES {
-            Luid: luid,
-            Attributes: SE_PRIVILEGE_ENABLED,
-        }],
-    };
-    // SAFETY: `token` is open with `TOKEN_ADJUST_PRIVILEGES`, and
-    // `privileges` outlives the call. The previous state is not needed.
-    let adjusted =
-        unsafe { AdjustTokenPrivileges(token, false, Some(&raw const privileges), 0, None, None) };
-    // SAFETY: the call above opened `token`, and nothing else closes it.
-    let _ = unsafe { CloseHandle(token) };
-    adjusted.map_err(io::Error::from)
 }
