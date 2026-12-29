@@ -59,6 +59,10 @@ pub const ADMIN_API: &str = "/api/v1/admin";
 /// The prefix of every agent API route, versioned as [`ADMIN_API`] is.
 pub const AGENT_API: &str = "/api/v1/agent";
 
+/// The largest JSON document that the admin API takes in a task sequence save
+/// or a pre-staged record create, in bytes. A larger one gets 413.
+pub const DOCUMENT_LIMIT: usize = 2 * 1024 * 1024;
+
 /// The largest event batch that the agent API takes, in bytes. A larger one
 /// gets 413. The agent keeps its batches at or under 1 MiB.
 pub const EVENTS_LIMIT: usize = 2 * 1024 * 1024;
@@ -95,14 +99,24 @@ pub struct AppState {
 /// API and the web UI read the client's address.
 pub fn router(state: AppState) -> Router {
     let admin = Router::new()
-        .route("/task-sequences", get(list_sequences).post(save_sequence))
+        .route(
+            "/task-sequences",
+            get(list_sequences)
+                .post(save_sequence)
+                .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
+        )
         .route("/check-inputs", get(get_check_inputs))
         .route(
             "/task-sequences/{id}/versions/{version}",
             get(get_sequence_version),
         )
         .route("/content/{*name}", put(upload_content))
-        .route("/pre-staged-records", get(list_records).post(create_record))
+        .route(
+            "/pre-staged-records",
+            get(list_records)
+                .post(create_record)
+                .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
+        )
         .route("/pre-staged-records/{mac}", delete(delete_record))
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
@@ -213,7 +227,8 @@ fn is_json(headers: &HeaderMap) -> bool {
 
 /// `POST /task-sequences`: saves the task sequence JSON in the body as a new
 /// version. Answers 201 with [`SaveAnswer::Saved`], or 422 with
-/// [`SaveAnswer::Refused`] or [`SaveAnswer::Unreadable`].
+/// [`SaveAnswer::Refused`] or [`SaveAnswer::Unreadable`]. A body larger than
+/// [`DOCUMENT_LIMIT`] gets 413, whatever its content type.
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -858,6 +873,7 @@ async fn list_records(State(state): State<AppState>) -> Response {
 /// with the record as stored, 422 when it breaks a rule, or 409 when a
 /// record for its MAC address exists. A body that is not marked
 /// `application/json` gets 415, for the reason that [`save_sequence`] gives.
+/// A body larger than [`DOCUMENT_LIMIT`] gets 413, whatever its content type.
 async fn create_record(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1249,6 +1265,51 @@ mod tests {
             deployarr_ui::editor::check_findings(&samples[0], &inputs),
         );
         assert_eq!(api.get("/task-sequences").await.1, "[]");
+    }
+
+    /// `document` with spaces after it, `bytes` long in all.
+    fn padded(document: &str, bytes: usize) -> String {
+        document.to_owned() + &" ".repeat(bytes - document.len())
+    }
+
+    /// Sends `document` to `path` one byte over [`DOCUMENT_LIMIT`], and
+    /// checks that it gets 413 with any content type, and 403 from a client
+    /// at another address.
+    async fn assert_too_large(api: &Api, path: &str, document: &str) {
+        let over = padded(document, DOCUMENT_LIMIT + 1);
+        assert_eq!(over.len(), DOCUMENT_LIMIT + 1);
+        for (from, content_type, expected) in [
+            (
+                LOOPBACK_V4,
+                "application/json",
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (LOOPBACK_V4, "text/plain", StatusCode::PAYLOAD_TOO_LARGE),
+            (REMOTE_V4, "application/json", StatusCode::FORBIDDEN),
+        ] {
+            let (status, _) = api
+                .send_as(Method::POST, path, &over, from, content_type)
+                .await;
+            assert_eq!(status, expected, "{content_type} from {from}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sequence_over_2_mib_is_refused_and_one_of_2_mib_is_stored() {
+        assert_eq!(DOCUMENT_LIMIT, 2 * 1024 * 1024);
+        let api = Api::new("http-save-limit", false).await;
+        let document = sequence_json("W11", "Windows 11", 1);
+
+        assert_too_large(&api, "/task-sequences", &document).await;
+        let (status, list) = api.get("/task-sequences").await;
+        assert_eq!((status, list.as_str()), (StatusCode::OK, "[]"));
+
+        let largest = padded(&document, DOCUMENT_LIMIT);
+        assert_eq!(largest.len(), DOCUMENT_LIMIT);
+        let (status, _) = api.save(&largest).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (status, _) = api.get("/task-sequences/W11/versions/1").await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1661,6 +1722,21 @@ mod tests {
             assert_eq!(answer["refused"]["path"], path, "{record}");
         }
         assert_eq!(api.records().await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_record_over_2_mib_is_refused_and_one_of_2_mib_is_stored() {
+        assert_eq!(DOCUMENT_LIMIT, 2 * 1024 * 1024);
+        let api = Api::with_sequence("http-pre-staged-limit").await;
+
+        assert_too_large(&api, "/pre-staged-records", RECORD).await;
+        assert_eq!(api.records().await, json!([]));
+
+        let largest = padded(RECORD, DOCUMENT_LIMIT);
+        assert_eq!(largest.len(), DOCUMENT_LIMIT);
+        let (status, _) = api.create_record(&largest).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(api.records().await, json!([stored_record()]));
     }
 
     #[tokio::test]
