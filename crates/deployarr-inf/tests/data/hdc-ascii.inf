@@ -1,0 +1,10 @@
+; Written for deployarr's tests. It installs nothing.
+
+[version]
+Signature   = "$Windows NT$"
+class       = "hdc"
+classguid   = {4d36e96a-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+
+[Strings]
+Provider    = "Test"

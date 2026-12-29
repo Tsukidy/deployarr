@@ -24,6 +24,9 @@ use crate::process::Exit;
 use crate::testing::{TestDir, command, id, powershell, restart, sequence, set_variable};
 use crate::var::{ChannelError, Stage};
 
+mod activation;
+mod environment;
+
 /// The code of a step whose `ContentRef` names no file in the content folder.
 const NOT_FOUND: i32 = ERROR_FILE_NOT_FOUND.to_hresult().0;
 
@@ -48,6 +51,16 @@ fn run_with(
     children: Vec<Json>,
     executor: &mut impl Executor,
 ) -> (Stop, RunState, Vec<Event>) {
+    run_with_vars(dir, Vars::new(), children, executor)
+}
+
+/// Runs the steps with `executor`, in a run that starts with `vars`.
+fn run_with_vars(
+    dir: &TestDir,
+    vars: Vars,
+    children: Vec<Json>,
+    executor: &mut impl Executor,
+) -> (Stop, RunState, Vec<Event>) {
     let sequence = AuthoredSequence::from_json(&sequence(children)).expect("the sequence parses");
     let program = plan(
         &sequence,
@@ -56,7 +69,7 @@ fn run_with(
         &ReadinessDefaults::default(),
     )
     .expect("the sequence plans");
-    let mut state = RunState::new(DeploymentId(Uuid::nil()), program, Vars::new());
+    let mut state = RunState::new(DeploymentId(Uuid::nil()), program, vars);
     let content = ContentFolder::new(dir.file(ContentFolder::NAME));
     let mut secrets = NoSecrets;
     let mut events = Vec::new();

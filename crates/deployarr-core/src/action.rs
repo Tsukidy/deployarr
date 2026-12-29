@@ -1621,6 +1621,12 @@ non_empty_id!(UnattendTemplateId);
 non_empty_id!(ContentRef);
 non_empty_id!(AppId);
 
+impl UnattendTemplateId {
+    /// The ID of the built-in template, which [`crate::unattend::render`]
+    /// renders for both end states.
+    pub const BUILT_IN: &str = "standard";
+}
+
 /// Names a secret file field of the add-on that expanded the step, such as
 /// `{"source": "step_config", "field": "package"}`. The server holds the
 /// secret, and the reference never holds its value. Only an action that the
