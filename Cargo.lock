@@ -750,6 +750,8 @@ name = "deployarr-pxe"
 version = "0.0.0"
 dependencies = [
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

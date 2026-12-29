@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Mutex, mpsc as blocking};
 
-use tokio::time::timeout;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::time::{advance, timeout};
 
 use super::*;
 
@@ -40,12 +42,40 @@ fn content(len: usize) -> Vec<u8> {
 }
 
 async fn start<S: FileSource>(source: S) -> SocketAddr {
-    let server = Server::bind_port(&[Ipv4Addr::LOCALHOST], 0, source)
+    start_recorded(source, Retransmit::default()).await.0
+}
+
+async fn start_recorded<S: FileSource>(
+    source: S,
+    retransmit: Retransmit,
+) -> (SocketAddr, Records, JoinHandle<io::Result<()>>) {
+    let (sender, records) = unbounded_channel();
+    let sink = move |record| {
+        // A test that reads no record drops the receiver.
+        let _ = sender.send(record);
+    };
+    let server = Server::bind_port(&[Ipv4Addr::LOCALHOST], 0, source, retransmit, sink)
         .await
         .expect("the server binds a free port");
     let address = server.listeners[0].local_addr().unwrap();
-    tokio::spawn(server.run());
-    address
+    let running = tokio::spawn(server.run());
+    (address, Records(records), running)
+}
+
+/// The records that a server's sink took.
+struct Records(UnboundedReceiver<Record>);
+
+impl Records {
+    async fn next(&mut self) -> Record {
+        timeout(PACKET_WAIT, self.0.recv())
+            .await
+            .expect("a transfer ends")
+            .expect("the server runs")
+    }
+
+    fn expect_none(&mut self) {
+        assert!(self.0.try_recv().is_err(), "a transfer ended");
+    }
 }
 
 async fn serve(path: &'static str, bytes: Vec<u8>) -> SocketAddr {
@@ -72,7 +102,16 @@ impl Client {
         path: &str,
         options: &[(&str, &str)],
     ) -> Self {
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let client = Self {
+            socket: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap(),
+            peer: server,
+        };
+        client.ask(server, opcode, path, options).await;
+        client
+    }
+
+    /// Sends a request from the client's port.
+    async fn ask(&self, server: SocketAddr, opcode: u16, path: &str, options: &[(&str, &str)]) {
         let mut request = opcode.to_be_bytes().to_vec();
         for field in [path, "octet"]
             .into_iter()
@@ -81,11 +120,7 @@ impl Client {
             request.extend(field.as_bytes());
             request.push(0);
         }
-        socket.send_to(&request, server).await.unwrap();
-        Self {
-            socket,
-            peer: server,
-        }
+        self.socket.send_to(&request, server).await.unwrap();
     }
 
     async fn read(server: SocketAddr, path: &str, options: &[(&str, &str)]) -> Self {
@@ -124,6 +159,11 @@ impl Client {
 
     async fn ack(&self, block: u16) {
         let packet = [4_u16.to_be_bytes(), block.to_be_bytes()].concat();
+        self.socket.send_to(&packet, self.peer).await.unwrap();
+    }
+
+    async fn error(&self, code: u8) {
+        let packet = [&[0, 5, 0, code], b"stop\0".as_slice()].concat();
         self.socket.send_to(&packet, self.peer).await.unwrap();
     }
 
@@ -479,7 +519,9 @@ async fn the_server_listens_on_each_address() {
     let source = Memory(HashMap::from([("boot.wim", file.clone())]));
     // Linux and Windows both answer on all of 127.0.0.0/8.
     let addresses = [Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 0, 0, 2)];
-    let server = Server::bind_port(&addresses, 0, source).await.unwrap();
+    let server = Server::bind_port(&addresses, 0, source, Retransmit::default(), drop)
+        .await
+        .unwrap();
     let listening: Vec<_> = server
         .listeners
         .iter()
@@ -561,5 +603,444 @@ async fn a_file_that_cannot_be_read_gets_error_0() {
         let server = start(Broken { opens }).await;
         let mut client = Client::read(server, "boot.wim", &[]).await;
         assert_eq!(client.receive().await, Packet::Error(0));
+    }
+}
+
+const TIMER: Duration = Duration::from_secs(5);
+const MOMENT: Duration = Duration::from_millis(10);
+
+/// The test's clock stands still while this lives, and only
+/// [`tokio::time::advance`] moves it.
+///
+/// A paused clock on its own jumps to the next timer whenever every task
+/// waits, so it could pass a packet that is still on its way. The clock never
+/// does that while a blocking task runs. After a minute of real time the task
+/// ends, so a packet that never comes fails the test and does not hang it.
+struct StoppedClock(#[expect(dead_code, reason = "its drop ends the task")] blocking::Sender<()>);
+
+fn stop_clock() -> StoppedClock {
+    tokio::time::pause();
+    let (sender, receiver) = blocking::channel();
+    spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(60)));
+    StoppedClock(sender)
+}
+
+/// Shows that no packet waits for `client`. The wait is in real time, so it
+/// works while the clock stands still.
+async fn expect_no_packet(client: &Client) {
+    spawn_blocking(|| std::thread::sleep(Duration::from_millis(50)))
+        .await
+        .unwrap();
+    let mut buffer = vec![0; RECEIVE_BUFFER];
+    let received = client.socket.try_recv_from(&mut buffer);
+    assert!(received.is_err(), "the server sent another packet");
+}
+
+/// Goes to the moment before the timer runs out, then past it.
+async fn pass_timer(client: &Client, timer: Duration) {
+    advance(timer - MOMENT).await;
+    expect_no_packet(client).await;
+    advance(2 * MOMENT).await;
+}
+
+fn memory(files: &[(&'static str, usize)]) -> Memory {
+    Memory(
+        files
+            .iter()
+            .map(|(path, len)| (*path, content(*len)))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn the_server_sends_the_window_again_on_each_retry_and_then_ends_the_transfer() {
+    let _clock = stop_clock();
+    let shorter = Retransmit {
+        timeout: Duration::from_secs(2),
+        retries: 3,
+    };
+    for (retransmit, timer, retries) in [
+        (Retransmit::default(), TIMER, 5),
+        (shorter, shorter.timeout, 3),
+    ] {
+        let (server, mut records, _) =
+            start_recorded(memory(&[("boot.wim", 20 * 512)]), retransmit).await;
+        let mut client = Client::read(server, "boot.wim", &[("windowsize", "4")]).await;
+        client.receive().await;
+        advance(Duration::from_secs(1)).await;
+        client.ack(0).await;
+        client.expect_blocks(1..=4, 512).await;
+        for _ in 0..retries {
+            pass_timer(&client, timer).await;
+            client.expect_blocks(1..=4, 512).await;
+        }
+        records.expect_none();
+        pass_timer(&client, timer).await;
+        assert_eq!(
+            records.next().await,
+            Record {
+                client: client.socket.local_addr().unwrap(),
+                file: NormalizedPath::new("boot.wim").unwrap(),
+                size: 20 * 512,
+                blksize: 512,
+                windowsize: 4,
+                bytes_acked: 0,
+                retransmits: u64::from(retransmit.retries) * 4,
+                time_to_last_ack: Some(Duration::from_secs(1)),
+                outcome: Outcome::Failed(Failure::Timeout),
+            }
+        );
+        expect_no_packet(&client).await;
+    }
+}
+
+#[tokio::test]
+async fn the_server_sends_the_oack_again_on_each_retry() {
+    let _clock = stop_clock();
+    // An empty file is no complete transfer before the client answers.
+    for len in [0, 512] {
+        let (server, mut records, _) =
+            start_recorded(memory(&[("boot.wim", len)]), Retransmit::default()).await;
+        let mut client = Client::read(server, "boot.wim", &[("tsize", "0")]).await;
+        let first = client.receive().await;
+        for _ in 0..5 {
+            pass_timer(&client, TIMER).await;
+            assert_eq!(client.receive().await, first);
+        }
+        pass_timer(&client, TIMER).await;
+        let record = records.next().await;
+        assert_eq!(record.outcome, Outcome::Failed(Failure::Timeout));
+        assert_eq!((record.retransmits, record.bytes_acked), (5, 0));
+        assert_eq!(record.time_to_last_ack, None);
+    }
+}
+
+#[tokio::test]
+async fn a_new_ack_gives_back_every_retry_and_a_stray_packet_moves_no_timer() {
+    let _clock = stop_clock();
+    let (server, mut records, _) =
+        start_recorded(memory(&[("boot.wim", 2 * 512 + 9)]), Retransmit::default()).await;
+    let mut client = Client::read(server, "boot.wim", &[("blksize", "512")]).await;
+    client.receive().await;
+    let lengths = [512, 512, 9];
+    for (block, len) in (1..).zip(lengths) {
+        client.ack(block - 1).await;
+        client.expect_blocks(block..=block, len).await;
+        for _ in 0..5 {
+            advance(TIMER / 2).await;
+            // A repeated ACK is a stray packet with a window of 1.
+            client.ack(block - 1).await;
+            pass_timer(&client, TIMER / 2).await;
+            client.expect_blocks(block..=block, len).await;
+        }
+    }
+    client.ack(3).await;
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Complete);
+    assert_eq!((record.retransmits, record.bytes_acked), (15, 2 * 512 + 9));
+}
+
+#[tokio::test]
+async fn a_request_sent_again_starts_no_second_transfer() {
+    let source = memory(&[("boot.wim", 1000), ("boot.sdi", 10)]);
+    let (server, mut records, _) = start_recorded(source, Retransmit::default()).await;
+    let mut client = Client::read(server, r"\boot.wim", &[]).await;
+    client.expect_blocks(1..=1, 512).await;
+    let transfer = client.peer;
+    // The same file has more than one spelling.
+    for path in [r"\boot.wim", "/BOOT.WIM"] {
+        client.ask(server, RRQ, path, &[]).await;
+        client.expect_silence().await;
+    }
+    client.ack(1).await;
+    client.expect_blocks(2..=2, 488).await;
+    assert_eq!(client.peer, transfer);
+
+    // Another file, and another port, are transfers of their own.
+    client.ask(server, RRQ, "boot.sdi", &[]).await;
+    client.expect_blocks(1..=1, 10).await;
+    client.ack(1).await;
+    assert_eq!(records.next().await.file.as_str(), "boot.sdi");
+    let mut other = Client::read(server, "boot.wim", &[]).await;
+    other.expect_blocks(1..=1, 512).await;
+    records.expect_none();
+
+    client.peer = transfer;
+    client.ack(2).await;
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Complete);
+    assert_eq!((record.retransmits, record.bytes_acked), (0, 1000));
+
+    // The session is over, so the same request starts a new transfer.
+    client.ask(server, RRQ, "boot.wim", &[]).await;
+    client.expect_blocks(1..=1, 512).await;
+    assert_ne!(client.peer, transfer);
+}
+
+#[tokio::test]
+async fn a_client_error_after_the_tsize_oack_ends_a_size_probe() {
+    let (server, mut records, _) =
+        start_recorded(memory(&[("boot.wim", 5000)]), Retransmit::default()).await;
+    // The boot managers send ERROR 0, and OVMF sends ERROR 8.
+    for (code, options) in [
+        (0, &[("tsize", "0")][..]),
+        (
+            8,
+            &[("tsize", "0"), ("blksize", "1468"), ("windowsize", "4")],
+        ),
+    ] {
+        let mut client = Client::read(server, "boot.wim", options).await;
+        client.receive().await;
+        client.error(code).await;
+        let record = records.next().await;
+        assert_eq!(record.outcome, Outcome::SizeProbe, "ERROR {code}");
+        assert_eq!((record.size, record.bytes_acked), (5000, 0));
+        assert_eq!(record.time_to_last_ack, None);
+    }
+}
+
+#[tokio::test]
+async fn any_other_client_error_fails_the_transfer() {
+    let (server, mut records, _) =
+        start_recorded(memory(&[("boot.wim", 5000)]), Retransmit::default()).await;
+    // Without `tsize`, the OACK tells no size.
+    let mut client = Client::read(server, "boot.wim", &[("blksize", "1456")]).await;
+    client.receive().await;
+    client.error(0).await;
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Failed(Failure::ClientError));
+
+    // The client answered the OACK with an ACK.
+    let mut client = Client::read(server, "boot.wim", &[("tsize", "0")]).await;
+    client.receive().await;
+    client.ack(0).await;
+    client.receive().await;
+    client.error(0).await;
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Failed(Failure::ClientError));
+}
+
+#[tokio::test]
+async fn an_empty_last_block_with_an_ack_ends_the_transfer_at_once() {
+    let (server, mut records, _) =
+        start_recorded(memory(&[("boot.sdi", 4 * 512)]), Retransmit::default()).await;
+    let mut client = Client::read(server, "boot.sdi", &[("tsize", "0")]).await;
+    client.receive().await;
+    client.ack(0).await;
+    assert_eq!(client.download(512, 1).await, (content(4 * 512), 0));
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Complete);
+    assert_eq!((record.retransmits, record.bytes_acked), (0, 4 * 512));
+}
+
+#[tokio::test]
+async fn an_empty_last_block_without_an_ack_fails_only_a_client_that_did_not_ask_for_tsize() {
+    let _clock = stop_clock();
+    let complete = Outcome::Complete;
+    let timeout = Outcome::Failed(Failure::Timeout);
+    for (option, blocks, outcome) in [
+        ("tsize", 4, complete),
+        ("tsize", 0, complete),
+        ("blksize", 4, timeout),
+    ] {
+        let size = blocks * 512;
+        let (server, mut records, _) =
+            start_recorded(memory(&[("boot.sdi", size)]), Retransmit::default()).await;
+        let mut client = Client::read(server, "boot.sdi", &[(option, "512")]).await;
+        client.receive().await;
+        client.ack(0).await;
+        for block in 1..=blocks as u16 {
+            client.expect_blocks(block..=block, 512).await;
+            client.ack(block).await;
+        }
+        let empty = blocks as u16 + 1;
+        client.expect_blocks(empty..=empty, 0).await;
+        for _ in 0..5 {
+            pass_timer(&client, TIMER).await;
+            client.expect_blocks(empty..=empty, 0).await;
+        }
+        records.expect_none();
+        pass_timer(&client, TIMER).await;
+        let record = records.next().await;
+        assert_eq!(record.outcome, outcome, "{option}, {blocks} blocks");
+        assert_eq!((record.retransmits, record.bytes_acked), (5, size as u64));
+        // The time leaves out the resends.
+        assert_eq!(record.time_to_last_ack, Some(Duration::ZERO));
+    }
+}
+
+/// On Windows, a packet to the closed port comes back as an error on the
+/// socket that sent it. Linux reports one too.
+#[tokio::test]
+async fn a_client_that_goes_away_ends_only_its_own_transfer() {
+    let _clock = stop_clock();
+    let (server, mut records, _) =
+        start_recorded(memory(&[("boot.wim", 20 * 512)]), Retransmit::default()).await;
+    let mut gone = Client::read(server, "boot.wim", &[("tsize", "0"), ("windowsize", "4")]).await;
+    gone.receive().await;
+    gone.ack(0).await;
+    gone.expect_blocks(1..=4, 512).await;
+    let mut stays = Client::read(server, "boot.wim", &[]).await;
+    let address = gone.socket.local_addr().unwrap();
+    gone.ack(4).await;
+    gone.expect_blocks(5..=8, 512).await;
+    drop(gone);
+
+    // Each step is shorter than the timer, so only the lost client's timer
+    // runs out: 6 times, each at every second step.
+    for block in 1..=12 {
+        records.expect_none();
+        stays.expect_blocks(block..=block, 512).await;
+        advance(Duration::from_secs(3)).await;
+        stays.ack(block).await;
+    }
+    let record = records.next().await;
+    assert_eq!(record.client, address);
+    assert_eq!(record.outcome, Outcome::Failed(Failure::Timeout));
+    assert_eq!((record.retransmits, record.bytes_acked), (5 * 4, 4 * 512));
+
+    let mut new = Client::read(server, "boot.wim", &[]).await;
+    assert_eq!(new.download(512, 1).await, (content(20 * 512), 0));
+    assert_eq!(records.next().await.outcome, Outcome::Complete);
+    for block in 13..=20 {
+        stays.expect_blocks(block..=block, 512).await;
+        stays.ack(block).await;
+    }
+    stays.expect_blocks(21..=21, 0).await;
+    stays.ack(21).await;
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Complete);
+    assert_eq!(record.retransmits, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fifty_clients_download_at_once_and_each_gets_its_whole_file() {
+    let file = content(200 * 1456 + 5);
+    let source = Memory(HashMap::from([("boot.wim", file.clone())]));
+    let (server, mut records, _) = start_recorded(source, Retransmit::default()).await;
+    let started = Arc::new(tokio::sync::Barrier::new(50));
+    let mut downloads = JoinSet::new();
+    for _ in 0..50 {
+        let started = Arc::clone(&started);
+        downloads.spawn(async move {
+            let options = [("tsize", "0"), ("blksize", "1456"), ("windowsize", "8")];
+            let mut client = Client::read(server, "boot.wim", &options).await;
+            client.receive().await;
+            // Every transfer runs before the first one goes on.
+            started.wait().await;
+            client.ack(0).await;
+            client.download(1456, 8).await
+        });
+    }
+    while let Some(downloaded) = downloads.join_next().await {
+        let (received, last) = downloaded.unwrap();
+        assert!(received == file, "the file arrives whole");
+        assert_eq!(last, 5);
+    }
+    for _ in 0..50 {
+        let record = records.next().await;
+        assert_eq!(record.outcome, Outcome::Complete);
+        assert_eq!(record.bytes_acked, file.len() as u64);
+    }
+}
+
+#[tokio::test]
+async fn a_read_failure_and_a_stop_leave_a_record_and_a_refusal_leaves_none() {
+    let (server, mut records, _) =
+        start_recorded(Broken { opens: true }, Retransmit::default()).await;
+    Client::read(server, "boot.wim", &[]).await.receive().await;
+    assert_eq!(
+        records.next().await.outcome,
+        Outcome::Failed(Failure::Read(io::ErrorKind::UnexpectedEof))
+    );
+
+    let (server, mut records, running) =
+        start_recorded(memory(&[("boot.wim", 1000)]), Retransmit::default()).await;
+    let mut missing = Client::read(server, "none.wim", &[]).await;
+    assert_eq!(missing.receive().await, Packet::Error(1));
+    let mut client = Client::read(server, "boot.wim", &[]).await;
+    client.receive().await;
+    running.abort();
+    let record = records.next().await;
+    assert_eq!(record.file.as_str(), "boot.wim");
+    assert_eq!(record.outcome, Outcome::Failed(Failure::Stopped));
+}
+
+/// A log writer that keeps the text.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn each_transfer_writes_its_record_to_the_log() {
+    let _clock = stop_clock();
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // The test runs on one thread, so the subscriber sees the server's tasks.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (server, mut records, _) =
+        start_recorded(memory(&[(r"boot\boot.sdi", 600)]), Retransmit::default()).await;
+    let options = [("tsize", "0"), ("windowsize", "2")];
+    let mut client = Client::read(server, "/boot/boot.sdi", &options).await;
+    client.receive().await;
+    client.ack(0).await;
+    client.expect_blocks(1..=1, 512).await;
+    client.expect_blocks(2..=2, 88).await;
+    advance(Duration::from_millis(1500)).await;
+    client.ack(2).await;
+    records.next().await;
+    let mut probe = Client::read(server, "/boot/boot.sdi", &options).await;
+    probe.receive().await;
+    probe.error(0).await;
+    records.next().await;
+
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    let fields = |client: &Client, rest: &str| {
+        let address = client.socket.local_addr().unwrap();
+        format!(
+            r#"client={address} file="boot\\boot.sdi" size=600 blksize=512 windowsize=2 {rest}"#
+        )
+    };
+    let complete = "bytes_acked=600 retransmits=0 seconds=1.5 outcome=complete";
+    assert!(lines[0].ends_with(&fields(&client, complete)), "{text}");
+    let probed = "bytes_acked=0 retransmits=0 outcome=size-probe";
+    assert!(lines[1].ends_with(&fields(&probe, probed)), "{text}");
+}
+
+#[test]
+fn each_outcome_has_the_name_that_the_docs_give() {
+    let eof = io::ErrorKind::UnexpectedEof;
+    for (outcome, name) in [
+        (Outcome::Complete, "complete"),
+        (Outcome::SizeProbe, "size-probe"),
+        (Outcome::Failed(Failure::Timeout), "timeout"),
+        (Outcome::Failed(Failure::ClientError), "client-error"),
+        (
+            Outcome::Failed(Failure::Read(eof)),
+            "read-error (unexpected end of file)",
+        ),
+        (
+            Outcome::Failed(Failure::Network(eof)),
+            "network-error (unexpected end of file)",
+        ),
+        (Outcome::Failed(Failure::Stopped), "stopped"),
+    ] {
+        assert_eq!(outcome.to_string(), name);
     }
 }
