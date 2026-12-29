@@ -1,4 +1,4 @@
-//! The MAC addresses of the PC's network adapters, which the agent sends to
+//! The PC's network adapters and their MAC addresses, which the agent sends to
 //! the server when it registers.
 //!
 //! `docs/architecture/agent.md#agent` holds the rules. The agent reads them
@@ -14,6 +14,8 @@ use windows::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
+
+use crate::gather::{NetworkAdapter, unique_macs};
 
 #[cfg(test)]
 mod tests;
@@ -35,7 +37,18 @@ const FIRST_BUFFER: usize = 15 * 1024;
 /// Any error from `GetAdaptersAddresses` other than `ERROR_NO_DATA`, which
 /// means the PC has no adapter.
 pub fn mac_addresses() -> io::Result<Vec<String>> {
-    let mut macs = Vec::new();
+    Ok(unique_macs(&adapters()?))
+}
+
+/// Each network adapter except the loopback adapter, in the order that
+/// `GetAdaptersAddresses` lists them. Its MAC address is as
+/// [`mac_addresses`] writes it.
+///
+/// # Errors
+///
+/// As [`mac_addresses`].
+pub fn adapters() -> io::Result<Vec<NetworkAdapter>> {
+    let mut adapters = Vec::new();
     for_each_adapter(
         GAA_FLAG_SKIP_UNICAST
             | GAA_FLAG_SKIP_ANYCAST
@@ -43,14 +56,23 @@ pub fn mac_addresses() -> io::Result<Vec<String>> {
             | GAA_FLAG_SKIP_DNS_SERVER
             | GAA_FLAG_SKIP_FRIENDLY_NAME,
         |adapter| {
-            if let Some(mac) = adapter_mac(adapter)
-                && !macs.contains(&mac)
-            {
-                macs.push(mac);
+            if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+                return;
             }
+            let description = if adapter.Description.is_null() {
+                String::new()
+            } else {
+                // SAFETY: a description that is not null points to a
+                // NUL-terminated string in the entry's buffer.
+                String::from_utf16_lossy(unsafe { adapter.Description.as_wide() })
+            };
+            adapters.push(NetworkAdapter {
+                description,
+                mac: adapter_mac(adapter),
+            });
         },
     )?;
-    Ok(macs)
+    Ok(adapters)
 }
 
 /// Calls `visit` with each entry of `GetAdaptersAddresses`, for IPv4 and

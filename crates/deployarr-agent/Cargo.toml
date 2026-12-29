@@ -9,13 +9,16 @@ publish.workspace = true
 # The model of the console screen draws a `PromptSpec`, and its tests run on
 # every platform.
 deployarr-core = { path = "../deployarr-core" }
+# The gathered facts read the SMBIOS table, and their tests run on every
+# platform.
+deployarr-smbios = { path = "../deployarr-smbios" }
 
 [dev-dependencies]
 serde_json = "1"
 
 # The rest of the agent's code runs only on x86_64-pc-windows-msvc. On other
-# targets the crate builds a stub `main` and only the model of the console
-# screen.
+# targets the crate builds a stub `main`, the model of the console screen, and
+# the part of `gather` that calls no Windows function.
 [target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dependencies]
 # The process runner returns the engine's `ExecOutcome`.
 deployarr-engine = { path = "../deployarr-engine" }
@@ -50,6 +53,7 @@ uuid = { version = "1", default-features = false }
 # call a function in `msi.dll`, which base WinPE lacks. `probe::msi` loads it
 # at run time instead.
 windows = { version = "0.101", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper",
@@ -64,6 +68,7 @@ windows = { version = "0.101", features = [
     "Win32_System_Console",
     "Win32_System_Environment",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
@@ -75,6 +80,7 @@ windows = { version = "0.101", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
     "Win32_System_Wmi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
