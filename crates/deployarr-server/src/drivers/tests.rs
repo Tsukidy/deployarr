@@ -96,6 +96,7 @@ impl Fixture {
             check_inputs: Arc::new(CheckInputs::default()),
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
+            wimlib_imagex: "wimlib-imagex".into(),
         })
     }
 }

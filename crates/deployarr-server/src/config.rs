@@ -42,6 +42,11 @@ pub struct Config {
     /// The readiness defaults of each image kind. A check that the file
     /// leaves out keeps the value that the server ships with.
     pub readiness: ReadinessDefaults,
+    /// The `wimlib-imagex` program, which reads and exports OS images. A
+    /// relative path in the file is relative to the folder of the file.
+    /// When the file leaves it out, it is the bare name `wimlib-imagex`,
+    /// which the operating system looks up.
+    pub wimlib_imagex: PathBuf,
 }
 
 /// The file as TOML gives it, before the checks.
@@ -58,6 +63,7 @@ struct File {
     server_url: Option<String>,
     #[serde(default)]
     readiness: ReadinessTables,
+    wimlib_imagex: Option<PathBuf>,
 }
 
 /// The `readiness` table: for each image kind, the checks that the file
@@ -80,8 +86,8 @@ impl Config {
             .with_context(|| format!("check the config file {}", path.display()))
     }
 
-    /// Parses config text. A relative `data_dir`, `ui_dir`, or `driver_dir`
-    /// is joined to `base`.
+    /// Parses config text. A relative `data_dir`, `ui_dir`, `driver_dir`, or
+    /// `wimlib_imagex` is joined to `base`.
     pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
         let file: File = toml::from_str(text)?;
         if file.listen.is_empty() {
@@ -112,6 +118,12 @@ impl Config {
             driver_dir: file.driver_dir.map(|dir| base.join(dir)),
             server_url,
             readiness: readiness_defaults(file.readiness),
+            wimlib_imagex: match file.wimlib_imagex {
+                // The `.` keeps a file beside the config file from reading
+                // as a bare name when `base` is empty.
+                Some(path) => Path::new(".").join(base).join(path),
+                None => PathBuf::from("wimlib-imagex"),
+            },
         })
     }
 }
@@ -350,6 +362,23 @@ mod tests {
         assert_eq!(default.ui_dir, exe.parent().unwrap().join("ui"));
         let named = Config::parse(&format!("{base}ui_dir = \"web\"\n"), Path::new("etc")).unwrap();
         assert_eq!(named.ui_dir, Path::new("etc").join("web"));
+    }
+
+    #[test]
+    fn wimlib_imagex_is_looked_up_by_name_unless_the_file_gives_its_path() {
+        let default = Config::parse(REQUIRED, Path::new("etc")).unwrap();
+        assert_eq!(default.wimlib_imagex, Path::new("wimlib-imagex"));
+        let absolute = std::env::temp_dir().join("wimlib-imagex");
+        for (base, path, expected) in [
+            ("etc", Path::new("bin/wim"), Path::new("./etc/bin/wim")),
+            // Not the bare name, which the operating system would look up.
+            ("", Path::new("wim"), Path::new("./wim")),
+            ("etc", &absolute, &absolute),
+        ] {
+            let text = format!("{REQUIRED}wimlib_imagex = {path:?}\n");
+            let config = Config::parse(&text, Path::new(base)).unwrap();
+            assert_eq!(config.wimlib_imagex, expected);
+        }
     }
 
     #[test]

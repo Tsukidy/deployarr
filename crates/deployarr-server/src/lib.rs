@@ -7,7 +7,7 @@
 //! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
 //! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
 //! - `content/blobs/`, the content store, and `content/tmp/`, its
-//!   uploads in progress
+//!   uploads and image exports in progress
 
 use std::future::Future;
 use std::io::{self, Write};
@@ -33,6 +33,7 @@ pub mod deployments;
 pub mod drivers;
 pub mod http;
 pub mod monitor;
+pub mod os_images;
 pub mod pki;
 pub mod pre_staged;
 pub mod pxe_settings;
@@ -42,6 +43,7 @@ pub mod sequences;
 pub mod service;
 #[cfg(test)]
 mod testing;
+pub mod tool;
 
 pub use config::Config;
 
@@ -102,6 +104,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         check_inputs: Arc::new(check_inputs(config)),
         live: monitor::Live::default(),
         pxe_changed: watch::Sender::default(),
+        wimlib_imagex: config.wimlib_imagex.clone(),
     };
     let live = state.live.clone();
     let tls = http::tls_config(&pki)?;
@@ -128,10 +131,10 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
     })
 }
 
-/// What the save check and planning read besides a sequence: the config's
-/// readiness defaults. The server stores no images or add-ons yet, so the
-/// images and the catalog are empty. The tickets that store them fill them
-/// in here.
+/// What the save check and planning read besides a sequence and the stored
+/// images: the config's readiness defaults. [`http::AppState::inputs`] adds
+/// the images. The server stores no add-ons yet, so the catalog is empty.
+/// The ticket that stores them fills it in.
 fn check_inputs(config: &Config) -> CheckInputs {
     CheckInputs {
         readiness: config.readiness.clone(),
