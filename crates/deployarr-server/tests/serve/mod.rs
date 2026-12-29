@@ -21,11 +21,10 @@ impl Drop for Server {
     }
 }
 
-/// Starts the server with the config file `config`, which names one
-/// listener, and waits until it listens. Returns the server, the address
-/// that its listener took, the log up to there, and a receiver of each later
-/// line of the log. The receiver disconnects when the server exits.
-pub fn start(config: &Path) -> (Server, SocketAddr, Vec<String>, mpsc::Receiver<String>) {
+/// Runs the server with the config file `config`. Returns the server, and a
+/// receiver of each line of its log. The receiver disconnects when the server
+/// exits.
+pub fn spawn(config: &Path) -> (Server, mpsc::Receiver<String>) {
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_deployarr-server"))
             .arg("--config")
@@ -39,7 +38,6 @@ pub fn start(config: &Path) -> (Server, SocketAddr, Vec<String>, mpsc::Receiver<
             .expect("start the server"),
     );
 
-    // The log names the port that the listener took.
     let stderr = server.0.stderr.take().expect("the server's stderr");
     let (lines, log) = mpsc::channel();
     thread::spawn(move || {
@@ -52,6 +50,16 @@ pub fn start(config: &Path) -> (Server, SocketAddr, Vec<String>, mpsc::Receiver<
             }
         }
     });
+    (server, log)
+}
+
+/// Starts the server with the config file `config`, which names one
+/// listener, and waits until it listens. Returns the server, the address
+/// that its listener took, the log up to there, and a receiver of each later
+/// line of the log, as [`spawn`] does.
+pub fn start(config: &Path) -> (Server, SocketAddr, Vec<String>, mpsc::Receiver<String>) {
+    let (server, log) = spawn(config);
+    // The log names the port that the listener took.
     let mut seen = Vec::new();
     loop {
         let line = log

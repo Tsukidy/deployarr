@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -77,11 +78,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Serve => {
             let config = Config::load(&cli.config)?;
             tokio::runtime::Runtime::new()?.block_on(async {
-                let stop = stop_signal()?;
-                deployarr_server::start(&config)
-                    .await?
-                    .run_until(stop)
-                    .await
+                let mut stop = pin!(stop_signal()?);
+                // The start waits for the driver scan, which can take
+                // minutes. A crash at any point of a start is safe, and so
+                // is a stop there.
+                let server = tokio::select! {
+                    server = deployarr_server::start(&config) => server?,
+                    () = &mut stop => return Ok(()),
+                };
+                server.run_until(stop).await
             })
         }
         // The service loads the config file itself, so that a file that does

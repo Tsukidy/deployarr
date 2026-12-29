@@ -49,6 +49,7 @@ use tracing::error;
 
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
+use crate::drivers::{self, DriverFolder};
 use crate::monitor;
 use crate::os_images;
 use crate::pki::{self, Pki};
@@ -56,6 +57,8 @@ use crate::pre_staged::{self, Created, Refusal};
 use crate::pxe_settings;
 use crate::reports::{self, Ended};
 use crate::sequences;
+
+mod deployment_records;
 
 /// The prefix of every admin API route. The `v1` changes only when a route
 /// changes in a way that breaks a client.
@@ -95,6 +98,8 @@ pub struct AppState {
     /// The folder of the web UI's files.
     pub ui_dir: PathBuf,
     pub content: content::Store,
+    /// The folder whose driver packages `PUT /drivers/scan` reads again.
+    pub drivers: DriverFolder,
     /// The save check's inputs that stay the same while the server runs: the
     /// catalog and the readiness defaults. Read them through
     /// [`AppState::inputs`], which adds the stored images.
@@ -136,6 +141,8 @@ pub fn router(state: AppState) -> Router {
             get(get_sequence_version),
         )
         .route("/content/{*name}", put(upload_content))
+        .route("/drivers", get(list_drivers))
+        .route("/drivers/scan", put(scan_drivers))
         .route(
             "/pre-staged-records",
             get(list_records)
@@ -158,6 +165,7 @@ pub fn router(state: AppState) -> Router {
             get(stream_deployment_events),
         )
         .route("/deployments/{id}/end", put(end_deployment))
+        .merge(deployment_records::routes())
         // A path under the admin API that names no route gets 404, not the
         // web UI's page.
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -376,6 +384,25 @@ async fn upload_content(
                 size: blob.size,
             },
         ),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `GET /drivers`: the driver packages and the rejected INF files of the
+/// latest scan, as [`drivers::Drivers`].
+async fn list_drivers(State(state): State<AppState>) -> Response {
+    match drivers::list(&state.pool).await {
+        Ok(drivers) => json(StatusCode::OK, &drivers),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /drivers/scan`: scans the driver folder, and answers as
+/// [`list_drivers`] does. It is a `PUT` for the reason that
+/// [`upload_content`] gives.
+async fn scan_drivers(State(state): State<AppState>) -> Response {
+    match state.drivers.scan(&state.pool, &state.content).await {
+        Ok(()) => list_drivers(State(state)).await,
         Err(error) => internal(&error),
     }
 }
@@ -1055,6 +1082,8 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
+    mod deployment_records;
+
     const LOOPBACK_V4: &str = "127.0.0.1:50000";
     const LOOPBACK_V6: &str = "[::1]:50000";
     const MAPPED_LOOPBACK: &str = "[::ffff:127.0.0.1]:50000";
@@ -1063,6 +1092,8 @@ mod tests {
 
     const INDEX: &str = "<!DOCTYPE html><title>deployarr</title>";
     const SCRIPT: &str = "export default function init() {}";
+
+    mod deployment_vars;
 
     struct Api {
         _dir: TestDir,
@@ -1098,6 +1129,7 @@ mod tests {
                 // The folder does not exist. These tests read the admin API.
                 ui_dir: dir.path().join("ui"),
                 content: store.clone(),
+                drivers: DriverFolder::default(),
                 check_inputs: Arc::new(check_inputs),
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
@@ -1731,6 +1763,7 @@ mod tests {
                 pool,
                 admin_allow_remote,
                 content: content::Store::open(dir.path()).unwrap(),
+                drivers: DriverFolder::default(),
                 ui_dir,
                 check_inputs: Arc::new(CheckInputs::default()),
                 live: monitor::Live::default(),
@@ -1827,13 +1860,13 @@ mod tests {
     }
 
     const RECORD: &str = r#"{"mac": "00-15-5d-01-02-03", "task_sequence": "W11",
-        "variables": [{"name": "ComputerName", "value": {"scalar": "PC-042"}}]}"#;
+        "variables": [{"name": "OSDComputerName", "value": {"scalar": "PC-042"}}]}"#;
 
     fn stored_record() -> Value {
         json!({
             "mac": "00:15:5D:01:02:03",
             "task_sequence": "W11",
-            "variables": [{ "name": "ComputerName", "value": { "scalar": "PC-042" } }],
+            "variables": [{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }],
         })
     }
 
@@ -2171,7 +2204,7 @@ mod tests {
         let api = Api::with_record(
             "http-register",
             r#"[{"name": "TimeZone", "value": "UTC"}]"#,
-            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+            json!([{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }]),
         )
         .await;
         // A second save makes version 2, which the deployment pins.
@@ -2191,7 +2224,7 @@ mod tests {
         assert_eq!(registered["program"]["sequence_id"], "W11");
         assert_eq!(registered["program"]["sequence_version"], 2);
         assert_eq!(
-            var(&registered, "ComputerName"),
+            var(&registered, "OSDComputerName"),
             (
                 &json!({ "scalar": "PC-042" }),
                 &json!({ "lookup": "pre_staged" })
@@ -2296,16 +2329,16 @@ mod tests {
     async fn a_records_variable_keeps_its_value_over_a_sequence_default() {
         let api = Api::with_record(
             "http-register-record-wins",
-            r#"[{"name": "ComputerName", "value": "DEFAULT-PC"},
-                {"name": "Label", "value": "%ComputerName%-x"}]"#,
-            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+            r#"[{"name": "OSDComputerName", "value": "DEFAULT-PC"},
+                {"name": "Label", "value": "%OSDComputerName%-x"}]"#,
+            json!([{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }]),
         )
         .await;
 
         let registered = api.registered(&[PC_MAC]).await;
 
         assert_eq!(
-            var(&registered, "ComputerName"),
+            var(&registered, "OSDComputerName"),
             (
                 &json!({ "scalar": "PC-042" }),
                 &json!({ "lookup": "pre_staged" })
@@ -2350,7 +2383,7 @@ mod tests {
         let api = Api::with_record(
             "http-register-failed",
             r#"[{"name": "Label", "value": "%Undefined%"}]"#,
-            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+            json!([{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }]),
         )
         .await;
 
@@ -2508,7 +2541,7 @@ mod tests {
             json!({
                 "mac": PC_MAC,
                 "task_sequence": sequence,
-                "variables": [{ "name": "ComputerName", "value": { "scalar": name } }],
+                "variables": [{ "name": "OSDComputerName", "value": { "scalar": name } }],
             })
             .to_string()
         };
@@ -2657,11 +2690,11 @@ mod tests {
         assert_eq!(api.deployments().await, []);
     }
 
-    /// A registration of [`PC_MAC`] from WinPE with `facts`.
+    /// A registration of [`PC_MAC`] from a running Windows with `facts`.
     fn registration_with(facts: &Value) -> Value {
         let mut value: Value = serde_json::from_str(&registration(&[PC_MAC])).unwrap();
         value["facts"] = facts.clone();
-        value["environment"] = json!("win_pe");
+        value["environment"] = json!("full_os");
         value
     }
 
@@ -2760,7 +2793,7 @@ mod tests {
         // The deployment holds every fact, the device IDs too.
         assert_eq!(
             api.stored_facts().await,
-            (Some(every_fact()), Some("win_pe".to_owned()))
+            (Some(every_fact()), Some("full_os".to_owned()))
         );
     }
 
@@ -2810,7 +2843,7 @@ mod tests {
             r#"[{"name": "Model", "value": "Default"},
                 {"name": "HypervisorVendor", "value": "Default"},
                 {"name": "TpmVersion", "value": "2.0"},
-                {"name": "ComputerName", "value": "%Make%-%IsLaptop%"}]"#,
+                {"name": "OSDComputerName", "value": "%Make%-%IsLaptop%"}]"#,
             json!([
                 { "name": "make", "value": { "scalar": "Record" } },
                 { "name": "IsVM", "value": { "list": ["Record"] } },
@@ -2852,7 +2885,7 @@ mod tests {
             (&json!({ "scalar": "2.0" }), &default)
         );
         assert_eq!(
-            var(&registered, "ComputerName"),
+            var(&registered, "OSDComputerName"),
             (&json!({ "scalar": "Contoso-true" }), &default)
         );
     }

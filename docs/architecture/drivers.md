@@ -7,7 +7,7 @@ The goal is a working driver for every device. MDT matches drivers only to devic
 - The `deployarr-inf` crate parses INF files itself, including `%strings%` substitution, so import works on a Linux server. MDT parses INF files through Windows SetupAPI and takes class names from the server's registry. deployarr ships a table of the standard device class GUIDs instead.
 - The index keeps each ID with its kind (hardware or compatible), its architecture, and its minimum OS build, all taken from the `[Manufacturer]` decoration that lists it, such as `NTamd64.10.0...19041`. MDT flattens every ID into one list and loses all three, and its substring test files an ARM64 driver as x86.
 - A package is the folder tree that holds an INF. Import removes nested duplicates. MDT copies nested vendor folders more than once.
-- An INF that fails to parse is recorded as rejected, with the reason, and the rest of the import continues. One malformed INF stops an entire MDT import.
+- An INF that fails to parse is recorded as rejected, with the reason, and the rest of the import continues. A rejected INF makes no package. So an `autorun.inf` at the root of a folder does not turn the whole folder into one package, and a folder whose only INF is rejected gives none. One malformed INF stops an entire MDT import.
 - You can import a folder, a ZIP file, or a CAB file. Vendor EXE driver packs need to be extracted first. Drivers that only install through an EXE become applications.
 - Driver profiles group packages for a PC type. A profile can match on system make and model, on baseboard manufacturer and product, or on SMBIOS SKU. The baseboard fields matter for custom-built PCs, whose make and model are often placeholders.
 
@@ -25,7 +25,23 @@ In every mode, the server skips packages that are for the wrong architecture or 
 
 A per-model profile replaces the library-wide match for PCs it covers. In MDT, the stock Inject Drivers step uses the profile "All Drivers", which makes `DriverGroup` settings do nothing unless the profile is narrowed.
 
+## Driver folder
+
+Until M6 builds the [library](#library), the server reads its packages from one fixed driver folder, which `driver_dir` in the [config file](server.md#config-file) names. `deployarr-server`'s `drivers` module scans it.
+
+- The server scans the folder at each start, before it listens, and when an admin sends `PUT /api/v1/admin/drivers/scan`. It does not watch the folder between scans. `GET /api/v1/admin/drivers` lists what the latest scan stored. See [Admin API](server.md#admin-api).
+- A package is the topmost folder that holds an INF that the class reader, `deployarr_inf::class`, accepts, with everything below it. An INF is a file whose name ends in `.inf`, in any case. An accepted INF in the driver folder itself makes the whole folder one package, whose path is `.`.
+- Each file of a package goes in the [content store](server.md#content-store), and the database holds its path inside the package, its SHA-256, and its size. A rejected INF inside a package is one of its files.
+- A package's classes are the classes of every accepted INF in it, once each. Class names have no case, so `Net` and `NET` are one class, written as the first INF by path writes it.
+- Each scan replaces the stored packages and rejected INF files in one transaction (design decision). So the list always matches one scan, and a package that left the folder leaves the list. Its blobs stay in the content store.
+- A scan reads and hashes every file, and writes only the ones that the content store does not hold.
+- A scan follows no link below the driver folder, because a link to a folder above it would never end (design decision). It skips the link and logs a warning.
+- A file that the server cannot read, or a name that is not Unicode, fails the scan, and the packages of the last scan stay (design decision). A package without one of its files could fail on the PC.
+- A stop of the server, or a client that closes the connection of its scan request, stops the scan, and the packages of the last scan stay then too.
+
 ## Injection and verification
+
+Until M6, the drivers of items 1 and 2 come from the packages of the [driver folder](#driver-folder). The config key `driver_dir` names it, and the server scans it at each start and when an admin asks.
 
 1. WinPE gets the network and storage drivers it needs to reach the disk and the server, such as Intel VMD/RST, from the boot image. The default set is every driver of class Net, SCSIAdapter, or HDC, which is MDT's default. Display and System drivers are optional. The agent loads them at start with `drvload` and reports any that fail. In base WinPE 10.0.26100, that report can rest on three sources: `drvload`'s exit code and text, the device's problem code from `pnputil`, and WinPE's own `X:\Windows\INF\setupapi.dev.log`, which records the catalog check, the signer score, and the device start. `wevtutil qe` could not open the Code Integrity or the `System` log there ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](../research/virtio-win-0.1.302.md#other-winpe-findings), [virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](../research/virtio-win-0.1.302.md#what-changes-in-deployarr)). A `0x38 (CM_PROB_NEED_CLASS_CONFIG)` pending start that `setupapi.dev.log` logs right after an install is a normal step of the install (inferred) ([virtio-win 0.1.302 under Secure Boot in WinPE and Windows Server 2025](../research/virtio-win-0.1.302.md#netkvmw11amd64)). MDT ignores WinPE driver failures.
 2. The agent downloads the selected packages and injects them one at a time with `dism /Image:W:\ /Add-Driver /Driver:<package> /Recurse`. A failing package is recorded and skipped. MDT injects all drivers in one DISM call, so one bad driver fails the deployment.

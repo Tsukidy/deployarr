@@ -6,6 +6,14 @@ The agent reads SMBIOS directly with `GetSystemFirmwareTable('RSMB')` and parses
 
 Custom-built PCs often carry placeholder values such as "To Be Filled By O.E.M.", "Default string", "System Serial Number", or the all-zero UUID. The identity matcher drops known placeholders, so two PCs that share a placeholder never match the same order. MDT only drops blank values.
 
+The agent sends each value as the firmware holds it. It leaves out a serial or a UUID that the table does not hold. `Gathered::identity` in `deployarr_agent::gather` holds these facts.
+
+- System serial, baseboard serial, and chassis serial: the text of the table. The chassis serial comes from the type 3 structure that gives the chassis type, the first one that is not a docking station or a peripheral chassis ([Chassis and VM facts](agent.md#chassis-and-vm-facts)). So a dock's serial never names the PC, and neither does the serial of a blade enclosure that comes later in the table (design decision).
+- UUID: 32 upper case hex digits in groups of 8, 4, 4, 4, and 12 with `-` between them, and no braces, such as `00112233-4455-6677-8899-AABBCCDDEEFF`. Upper case matches the way deployarr writes a MAC address (design decision).
+  - The first three groups are little-endian numbers in the table, and the last two groups are in byte order ([DSP0134 3.7.0](https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.7.0.pdf), 7.2.1). So the table's bytes `33 22 11 00 55 44 77 66 88 99 AA BB CC DD EE FF` give the text above.
+  - DHCP option 97 holds the table's 16 bytes after its type byte on the lab's BIOS VM ([iPXE option 97](../research/pxe-lab/ipxe-option-97.md#result)). So a comparison of the fact with option 97 decodes the option's bytes in the same way. That other firmware sends the same bytes is inferred.
+- MAC addresses: see [Agent](agent.md#agent).
+
 ## Lookup chain
 
 The server tries resolvers in a configured order and stops at the first one that returns a task sequence:

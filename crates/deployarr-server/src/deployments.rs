@@ -8,9 +8,10 @@
 //! [`WipeAuthority::from_pre_staged_match`]. It pins the latest version of
 //! the record's task sequence, sets a variable for each other fact that is
 //! one value, applies the record's variables and then the sequence's
-//! defaults, plans the program with no expansions, and freezes the content
-//! manifest. A default, the plan, or the manifest that fails stores the
-//! deployment as Failed. When the PC's latest deployment failed the same way
+//! defaults, checks the variables with [`check_deployment_vars`], plans the
+//! program with no expansions, and freezes the content manifest. A default,
+//! the check, the plan, or the manifest that fails stores the deployment as
+//! Failed. When the PC's latest deployment failed the same way
 //! from the same inputs before the server planned it, the server stores
 //! nothing and answers that deployment.
 //!
@@ -49,6 +50,7 @@ use deployarr_core::program::Program;
 use deployarr_core::save::CheckInputs;
 use deployarr_core::sequence::AuthoredSequence;
 use deployarr_core::store::Vars;
+use deployarr_core::unattend::check_deployment_vars;
 use serde_json::json;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
@@ -167,10 +169,10 @@ struct Planned {
 
 /// Pins the latest version of the record's sequence, sets the variables of
 /// the PC's facts, applies the record's variables and then the sequence's
-/// defaults, plans the program, and freezes its manifest. No record's
-/// variable or default replaces a fact's variable. An error that the
-/// deployment's inputs cause goes in `result`. An error that the server
-/// causes, such as a database error, fails the call.
+/// defaults, checks the variables, plans the program, and freezes its
+/// manifest. No record's variable or default replaces a fact's variable. An
+/// error that the deployment's inputs cause goes in `result`. An error that
+/// the server causes, such as a database error, fails the call.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
@@ -199,11 +201,16 @@ async fn plan_deployment(
     record
         .apply(&mut variables)
         .with_context(|| format!("the stored variables of {}", record.mac))?;
-    if let Err(error) = sequence.default_vars.apply(&mut variables) {
+    let checked = match sequence.default_vars.apply(&mut variables) {
+        Ok(_) => check_deployment_vars(&variables, registration.environment)
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    if let Err(error) = checked {
         return Ok(Planned {
             sequence_version,
             variables,
-            result: Err(error.to_string()),
+            result: Err(error),
         });
     }
     // Planning takes the save check's images and readiness defaults. Its

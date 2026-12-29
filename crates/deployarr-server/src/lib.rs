@@ -24,12 +24,13 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 pub mod config;
 pub mod content;
 pub mod db;
 pub mod deployments;
+pub mod drivers;
 pub mod http;
 pub mod monitor;
 pub mod os_images;
@@ -88,11 +89,18 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
             "the web UI folder holds no index.html. Build it with `cargo xtask ui`, or set `ui_dir`"
         );
     }
+    let drivers = drivers::DriverFolder::new(config.driver_dir.clone());
+    // A driver folder that the server cannot read does not stop the start.
+    // The packages of the last scan stay.
+    if let Err(error) = drivers.scan(&pool, &content).await {
+        error!("the driver scan failed: {error:#}");
+    }
     let state = http::AppState {
         pool: pool.clone(),
         admin_allow_remote: config.admin_allow_remote,
         ui_dir: config.ui_dir.clone(),
         content,
+        drivers,
         check_inputs: Arc::new(check_inputs(config)),
         live: monitor::Live::default(),
         pxe_changed: watch::Sender::default(),
@@ -262,6 +270,13 @@ mod tests {
     /// the warnings that the start logged. The web UI folder holds an
     /// `index.html`, so the start does not warn about it.
     async fn start_warnings(dir: &TestDir, admin_allow_remote: bool) -> (Server, String) {
+        let mut config = dir.config();
+        config.admin_allow_remote = admin_allow_remote;
+        start_warnings_of(&config).await
+    }
+
+    /// [`start_warnings`] of a server with `config`.
+    async fn start_warnings_of(config: &Config) -> (Server, String) {
         let log = Log::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -272,11 +287,9 @@ mod tests {
         // The test runs on one thread, so the subscriber sees the whole
         // start.
         let guard = tracing::subscriber::set_default(subscriber);
-        let mut config = dir.config();
-        config.admin_allow_remote = admin_allow_remote;
         std::fs::create_dir(&config.ui_dir).unwrap();
         std::fs::write(config.ui_dir.join("index.html"), "").unwrap();
-        let server = start(&config).await.unwrap();
+        let server = start(config).await.unwrap();
         drop(guard);
         (server, log.text())
     }
@@ -292,6 +305,54 @@ mod tests {
         let (server, warnings) = start_warnings(&dir, true).await;
         assert!(warnings.contains("WARN"), "{warnings}");
         assert!(warnings.contains("admin_allow_remote"), "{warnings}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_missing_and_an_empty_driver_folder_each_give_a_warning_and_no_packages() {
+        for exists in [false, true] {
+            let dir = TestDir::create("server-no-drivers");
+            let mut config = dir.config();
+            let folder = dir.path().join("drivers");
+            config.driver_dir = Some(folder.clone());
+            // An earlier start found a package.
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("a.inf"), "[Version]\nClass=Net\n").unwrap();
+            let server = start(&config).await.unwrap();
+            let stored = drivers::list(server.pool()).await.unwrap();
+            assert_eq!(stored.packages.len(), 1);
+            server.shutdown().await;
+            std::fs::remove_dir_all(&folder).unwrap();
+            if exists {
+                std::fs::create_dir(&folder).unwrap();
+            }
+
+            let (server, warnings) = start_warnings_of(&config).await;
+
+            assert_eq!(warnings.lines().count(), 1, "{warnings}");
+            assert!(warnings.contains("WARN"), "{warnings}");
+            let text = if exists {
+                "holds no driver package"
+            } else {
+                "does not exist"
+            };
+            assert!(warnings.contains(text), "{warnings}");
+            let stored = drivers::list(server.pool()).await.unwrap();
+            assert_eq!(stored.packages, []);
+            assert!(health_from(&server, &dir).await.ends_with("ok"));
+            server.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_folder_that_the_server_cannot_read_does_not_stop_the_start() {
+        let dir = TestDir::create("server-bad-drivers");
+        let mut config = dir.config();
+        let folder = dir.path().join("drivers");
+        std::fs::write(&folder, "a file, not a folder").unwrap();
+        config.driver_dir = Some(folder);
+        let server = start(&config).await.unwrap();
+        assert!(health_from(&server, &dir).await.ends_with("ok"));
         server.shutdown().await;
     }
 

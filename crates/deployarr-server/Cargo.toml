@@ -16,6 +16,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls"] }
 clap = { version = "4", features = ["derive"] }
 deployarr-core = { path = "../deployarr-core" }
+# Reads the device class of each INF file in the driver folder.
+deployarr-inf = { path = "../deployarr-inf" }
 # Builds the admin API's server-sent event streams. `axum` already builds
 # it.
 futures-util = { version = "0.3", default-features = false }

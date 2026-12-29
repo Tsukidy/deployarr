@@ -9,7 +9,7 @@ use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 
 use super::{
     ACCESS_ALLOWED_ACE_TYPE, ADMINISTRATORS, Ace, FolderError, Reason, SDDL, SYSTEM, Security,
-    create, ensure,
+    create, ensure, refuse_reparse_point,
 };
 use crate::testing::TestDir;
 
@@ -188,4 +188,31 @@ fn ensure_refuses_a_file() {
     std::fs::write(&file, "").expect("write the file");
     let error = refused(&file);
     assert!(matches!(error.reason, Reason::NotFolder), "{error:?}");
+}
+
+/// The folder has the ACL that it inherits, which [`ensure`] refuses.
+#[test]
+fn the_reparse_point_check_accepts_a_folder_and_an_absent_path_and_creates_nothing() {
+    let dir = TestDir::create("folder");
+    let folder = dir.file("state");
+    refuse_reparse_point(&folder).expect("accept an absent folder");
+    assert!(!folder.exists(), "the check made the folder");
+    std::fs::create_dir(&folder).expect("make the folder");
+    refuse_reparse_point(&folder).expect("accept the folder");
+}
+
+#[test]
+fn the_reparse_point_check_refuses_a_symbolic_link_with_and_without_its_target() {
+    let dir = TestDir::create("folder");
+    let target = dir.file("target");
+    std::fs::create_dir(&target).expect("make the target folder");
+    let link = dir.file("state");
+    std::os::windows::fs::symlink_dir(&target, &link).expect("make a folder link");
+    for _ in 0..2 {
+        let error = refuse_reparse_point(&link).expect_err("the link is refused");
+        assert_eq!(error.path, link);
+        assert!(matches!(error.reason, Reason::ReparsePoint), "{error:?}");
+        // The second pass checks a link whose target is gone.
+        let _ = std::fs::remove_dir(&target);
+    }
 }

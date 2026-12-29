@@ -19,6 +19,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::content;
+use crate::drivers::DriverFolder;
 use crate::http::{self, AppState};
 use crate::monitor;
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
@@ -237,6 +238,7 @@ impl Api {
             admin_allow_remote: false,
             ui_dir: dir.path().join("ui"),
             content: store.clone(),
+            drivers: DriverFolder::default(),
             check_inputs: Arc::new(CheckInputs::default()),
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
