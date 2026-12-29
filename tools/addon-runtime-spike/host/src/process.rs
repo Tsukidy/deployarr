@@ -6,6 +6,7 @@ pub struct Memory {
     pub resident: usize,
     /// The largest `resident` since the process started.
     pub peak: usize,
+    pub private: usize,
 }
 
 #[cfg(target_os = "linux")]
@@ -19,6 +20,7 @@ pub fn memory() -> Memory {
     Memory {
         resident: field("VmRSS:"),
         peak: field("VmHWM:"),
+        private: field("RssAnon:"),
     }
 }
 
@@ -37,6 +39,7 @@ pub fn memory() -> Memory {
     Memory {
         resident: counters.WorkingSetSize,
         peak: counters.PeakWorkingSetSize,
+        private: counters.PagefileUsage,
     }
 }
 

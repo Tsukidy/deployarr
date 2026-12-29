@@ -25,6 +25,10 @@ const BESIDE_BUDGET: usize = 8 << 20;
 type Check = fn(&mut Report, Vec<u8>);
 
 pub const ALL: &[(&str, Check)] = &[
+    ("diag-store", |_, c| diag(c, 0)),
+    ("diag-instance", |_, c| diag(c, 1)),
+    ("diag-hello", |_, c| diag(c, 2)),
+    ("diag-trap", |_, c| diag(c, 3)),
     ("hello-and-permit", hello_and_permit),
     ("budget-growing-memories", |r, _| {
         budget(r, &hostile::memories(1, 999), true)
@@ -590,4 +594,37 @@ fn wide_blocks(report: &mut Report) {
         refusal.is_some(),
         format!("the runtime refuses it: {}", refusal.unwrap_or_default()),
     );
+}
+
+fn diag(component: Vec<u8>, kind: u32) {
+    let runtime = runtime();
+    let loaded = load(&runtime, &component);
+    let mut line = String::new();
+    for _ in 0..=10 {
+        let m = memory();
+        line += &format!(
+            " {:.2}/{:.2}",
+            m.resident as f64 / 1048576.0,
+            m.private as f64 / 1048576.0
+        );
+        runtime.handle().block_on(async {
+            for _ in 0..20_000 {
+                match kind {
+                    0 => drop(runtime.store(Scope::Granted, after(5000))),
+                    1 => drop(runtime.instantiate(&loaded).await),
+                    2 => drop(
+                        runtime
+                            .call(&loaded, Call::Hello("x".into()), after(5000))
+                            .await,
+                    ),
+                    _ => drop(
+                        runtime
+                            .call(&loaded, Call::TouchAndAbort { bytes: 65536 }, after(5000))
+                            .await,
+                    ),
+                }
+            }
+        });
+    }
+    println!("resident/private MiB every 20000: {line}");
 }
