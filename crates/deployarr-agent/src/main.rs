@@ -104,7 +104,12 @@ mod windows_main {
         let exe = std::env::current_exe()
             .map_err(|error| format!("cannot find the agent's own file: {error}"))?;
         let id = deployment::create(&sequence, &paths).map_err(|error| error.to_string())?;
-        install_service(&exe, &Content::Folder(content.dir().to_owned()), &paths)?;
+        install_service(
+            &exe,
+            &Content::Folder(content.dir().to_owned()),
+            &paths,
+            deployment::undo_create,
+        )?;
         println!(
             "Created deployment {}, and started the {} service to run it.",
             id.0,
@@ -131,6 +136,9 @@ mod windows_main {
         let paths = Paths::system().map_err(|error| error.to_string())?;
         let exe = std::env::current_exe()
             .map_err(|error| format!("cannot find the agent's own file: {error}"))?;
+        // The create replaces the config file when it is the Deployarr folder's
+        // `agent.toml`, so the choice of the undo comes first.
+        let undo = deployment::undo_for(config, &paths);
         let mut server = String::new();
         let id = deployment::create_from_server(config, &paths, |config| {
             server = config.server_url.to_string();
@@ -139,7 +147,7 @@ mod windows_main {
             registration::register(&client, &macs)
         })
         .map_err(|error| error.to_string())?;
-        install_service(&exe, &Content::Server, &paths)?;
+        install_service(&exe, &Content::Server, &paths, undo)?;
         println!(
             "Registered with {server}, which sent deployment {}, and started the {} service to run it.",
             id.0,
@@ -149,12 +157,17 @@ mod windows_main {
     }
 
     /// Installs and starts the service. When that fails, it deletes only what
-    /// the install command made, with [`deployment::undo_create`], so the next
-    /// install is not refused. A technician's own files in the Deployarr
-    /// folder stay.
-    fn install_service(exe: &Path, content: &Content, paths: &Paths) -> Result<(), String> {
+    /// the install command made, with `undo`, so the next install is not
+    /// refused. A technician's own files in the Deployarr folder stay, and so
+    /// does the `agent.toml` there when it is the file given to `--config`.
+    fn install_service(
+        exe: &Path,
+        content: &Content,
+        paths: &Paths,
+        undo: fn(&Paths),
+    ) -> Result<(), String> {
         service::install(exe, content).map_err(|error| {
-            deployment::undo_create(paths);
+            undo(paths);
             format!("cannot install the {} service: {error}", service::NAME)
         })
     }
