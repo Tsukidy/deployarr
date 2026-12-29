@@ -193,7 +193,7 @@ fn parse_smbios(table: &[u8]) -> Result<Smbios, String> {
     let smbios = Smbios::parse(table).map_err(|error| error.to_string())?;
     if smbios == Smbios::default() {
         return Err(format!(
-            "the SMBIOS table of {} bytes holds no structure that the agent can read",
+            "the SMBIOS table of {} bytes gives none of them",
             table.len()
         ));
     }
