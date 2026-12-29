@@ -8,7 +8,8 @@
 //!
 //! Two admin routes stream server-sent events: changes to the deployment
 //! list, and the new events of one deployment. Each agent API write that
-//! they show wakes them through [`monitor::Live`].
+//! they show wakes them through [`monitor::Live`], and so does an admin who
+//! ends a deployment.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -30,7 +31,9 @@ use deployarr_core::agent_api::{
     Credential, DeploymentResult, EventBatch, RegisterAnswer, Registration,
 };
 use deployarr_core::deployment::DeploymentId;
+use deployarr_core::mac::MacAddress;
 use deployarr_core::monitor::{DeploymentSummary, StoredEvent};
+use deployarr_core::pxe::{PxeSettings, PxeSettingsAnswer};
 use deployarr_core::save::{self, CheckInputs, Checked, SaveAnswer};
 use deployarr_core::sequence::TaskSequenceId;
 use futures_util::stream::{self, Stream, StreamExt};
@@ -45,10 +48,11 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
 use crate::content::{self, Sha256};
-use crate::deployments::{self, Outcome};
+use crate::deployments::{self, Caller, Outcome};
 use crate::monitor;
 use crate::pki::{self, Pki};
-use crate::pre_staged::{self, Created, MacAddress, Refusal};
+use crate::pre_staged::{self, Created, Refusal};
+use crate::pxe_settings;
 use crate::reports::{self, Ended};
 use crate::sequences;
 
@@ -59,9 +63,14 @@ pub const ADMIN_API: &str = "/api/v1/admin";
 /// The prefix of every agent API route, versioned as [`ADMIN_API`] is.
 pub const AGENT_API: &str = "/api/v1/agent";
 
-/// The largest JSON document that the admin API takes in a task sequence save
-/// or a pre-staged record create, in bytes. A larger one gets 413.
+/// The largest JSON document that the admin API takes in a task sequence
+/// save, a pre-staged record create, or a PXE settings change, in bytes. A
+/// larger one gets 413.
 pub const DOCUMENT_LIMIT: usize = 2 * 1024 * 1024;
+
+/// The largest registration that the agent API takes, in bytes. A larger one
+/// gets 413.
+pub const REGISTRATION_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The largest event batch that the agent API takes, in bytes. A larger one
 /// gets 413. The agent keeps its batches at or under 1 MiB.
@@ -92,6 +101,8 @@ pub struct AppState {
     /// Wakes the admin API's streams after a write, and ends them at a
     /// stop.
     pub live: monitor::Live,
+    /// Wakes the PXE services after each saved change to the PXE settings.
+    pub pxe_changed: watch::Sender<()>,
 }
 
 /// The routes that the server answers. Serve them with
@@ -118,6 +129,12 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
         )
         .route("/pre-staged-records/{mac}", delete(delete_record))
+        .route(
+            "/pxe/settings",
+            get(get_pxe_settings)
+                .put(put_pxe_settings)
+                .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
+        )
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))
@@ -125,6 +142,7 @@ pub fn router(state: AppState) -> Router {
             "/deployments/{id}/events/stream",
             get(stream_deployment_events),
         )
+        .route("/deployments/{id}/end", put(end_deployment))
         // A path under the admin API that names no route gets 404, not the
         // web UI's page.
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -134,7 +152,10 @@ pub fn router(state: AppState) -> Router {
         ))
         .with_state(state.clone());
     let agent = Router::new()
-        .route("/registrations", post(register))
+        .route(
+            "/registrations",
+            post(register).layer(DefaultBodyLimit::max(REGISTRATION_LIMIT)),
+        )
         .route("/deployments/{id}/blobs/{sha256}", get(get_blob))
         .route(
             "/deployments/{id}/events",
@@ -338,16 +359,16 @@ async fn upload_content(
     }
 }
 
-/// `POST /registrations` on the agent API: registers the PC whose identity
-/// facts the body holds, as [`deployments::register`] says. Answers 201
+/// `POST /registrations` on the agent API: registers the PC whose facts the
+/// body holds, as [`deployments::register`] says. Answers 201
 /// with a new deployment, 200 with the PC's running deployment and a new
 /// credential while its agent has made no call, 409 with the running
 /// deployment's ID and no credential after that call, 201 with a new Failed
 /// deployment, 200 with the PC's latest Failed deployment when the plan
 /// failed the same way from the same inputs, 404 with no match, 409 when
 /// records match more than one MAC address or the PCs of more than one
-/// running deployment reported the matched one, or 422 when the body
-/// does not parse.
+/// running deployment reported the matched one, 422 when the body does not
+/// parse, or 413 when it is larger than [`REGISTRATION_LIMIT`].
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -372,7 +393,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     let outcome = deployments::register(
         &state.pool,
         &state.check_inputs,
-        &registration.identity,
+        &registration,
         OffsetDateTime::now_utc(),
     )
     .await;
@@ -437,20 +458,16 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
-/// The deployment whose ID is `id`, when the request holds its credential.
-/// Otherwise the response to send: 401, whether or not the server holds the
-/// deployment.
-async fn authorized(
-    state: &AppState,
-    headers: &HeaderMap,
-    id: &str,
-) -> Result<uuid::Uuid, Response> {
+/// The call on the deployment whose ID is `id`, when the request holds its
+/// credential. Otherwise the response to send: 401, whether or not the
+/// server holds the deployment.
+async fn authorized(state: &AppState, headers: &HeaderMap, id: &str) -> Result<Caller, Response> {
     let (Some(credential), Ok(id)) = (bearer(headers), uuid::Uuid::try_parse(id)) else {
         return Err(unauthorized());
     };
     match deployments::authorize(&state.pool, id, &credential).await {
-        Ok(true) => Ok(id),
-        Ok(false) => Err(unauthorized()),
+        Ok(Some(caller)) => Ok(caller),
+        Ok(None) => Err(unauthorized()),
         Err(error) => Err(internal(&error)),
     }
 }
@@ -465,14 +482,14 @@ async fn get_blob(
     Path((id, sha256)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     let Ok(sha256) = sha256.parse::<Sha256>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match deployments::holds_blob(&state.pool, id, &sha256).await {
+    match deployments::holds_blob(&state.pool, caller.id, &sha256).await {
         Ok(true) => {}
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => return internal(&error),
@@ -520,8 +537,8 @@ async fn post_events(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     if !is_json(request.headers()) {
@@ -545,11 +562,19 @@ async fn post_events(
             format!("an event's number is at most {}", i64::MAX),
         );
     }
-    match reports::record_events(&state.pool, id, &batch.events, OffsetDateTime::now_utc()).await {
-        Ok(()) => {
+    match reports::record_events(
+        &state.pool,
+        caller,
+        &batch.events,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    {
+        Ok(true) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(false) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -562,15 +587,16 @@ async fn post_heartbeat(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let id = match authorized(&state, &headers, &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, &headers, &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
-    match reports::heartbeat(&state.pool, id, OffsetDateTime::now_utc()).await {
-        Ok(()) => {
+    match reports::heartbeat(&state.pool, caller, OffsetDateTime::now_utc()).await {
+        Ok(true) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(false) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -587,8 +613,8 @@ async fn put_result(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     if !is_json(request.headers()) {
@@ -602,13 +628,14 @@ async fn put_result(
         Ok(result) => result,
         Err((path, message)) => return unreadable(path, message),
     };
-    match reports::end(&state.pool, id, &result).await {
+    match reports::end(&state.pool, caller, &result).await {
         Ok(Ended::Now) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ended::Already) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ended::Otherwise(stored)) => json(StatusCode::CONFLICT, &stored),
+        Ok(Ended::Unauthorized) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -625,8 +652,8 @@ async fn put_log(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     let log = match Limited::new(request.into_body(), LOG_LIMIT).collect().await {
@@ -636,8 +663,9 @@ async fn put_log(
         }
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    match reports::store_log(&state.pool, id, &log, OffsetDateTime::now_utc()).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match reports::store_log(&state.pool, caller, &log, OffsetDateTime::now_utc()).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -851,6 +879,27 @@ async fn stream_deployment_events(
     }))
 }
 
+/// `PUT /deployments/{id}/end`: ends a running deployment as Failed, as
+/// [`deployments::end_by_admin`] says. Answers 200 with how the deployment
+/// ended, as a [`DeploymentResult`]. A deployment that had already ended
+/// does not change, and the answer holds its result. 404 when the server
+/// holds no such deployment. The request needs no body.
+///
+/// It is a `PUT` for the reason that [`upload_content`] gives.
+async fn end_deployment(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Ok(id) = uuid::Uuid::try_parse(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match deployments::end_by_admin(&state.pool, id).await {
+        Ok(Some(result)) => {
+            state.live.mark_changed();
+            json(StatusCode::OK, &result)
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => internal(&error),
+    }
+}
+
 /// A refusal of a pre-staged record, written as `{"refused": {"path",
 /// "message"}}`.
 fn refused(status: StatusCode, refusal: Refusal) -> Response {
@@ -918,6 +967,46 @@ async fn delete_record(State(state): State<AppState>, Path(mac): Path<String>) -
     }
 }
 
+/// `GET /pxe/settings`: the PXE settings, as [`PxeSettings`].
+async fn get_pxe_settings(State(state): State<AppState>) -> Response {
+    match pxe_settings::read(&state.pool).await {
+        Ok(settings) => json(StatusCode::OK, &settings),
+        Err(error) => internal(&error),
+    }
+}
+
+/// `PUT /pxe/settings`: replaces every PXE setting with the ones in the
+/// body, and wakes the receivers of `pxe_changed`. Answers 200 with
+/// [`PxeSettingsAnswer::Saved`], or 422 with [`PxeSettingsAnswer::Refused`]
+/// when a value does not parse or is out of its range. A body that is not
+/// marked `application/json` gets 415, and one larger than
+/// [`DOCUMENT_LIMIT`] gets 413.
+async fn put_pxe_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !is_json(&headers) {
+        return not_json("a PXE settings change");
+    }
+    let settings = match parse_json::<PxeSettings>(&body) {
+        Ok(settings) => settings,
+        Err((path, message)) => {
+            return json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &PxeSettingsAnswer::Refused { path, message },
+            );
+        }
+    };
+    match pxe_settings::replace(&state.pool, &settings).await {
+        Ok(()) => {
+            state.pxe_changed.send_replace(());
+            json(StatusCode::OK, &PxeSettingsAnswer::Saved(settings))
+        }
+        Err(error) => internal(&error),
+    }
+}
+
 /// The TLS settings that present the server certificate.
 pub fn tls_config(pki: &Pki) -> anyhow::Result<RustlsConfig> {
     let config = ServerConfig::builder_with_provider(pki::provider())
@@ -934,6 +1023,10 @@ mod tests {
     use crate::testing::{TestDir, script_sequence_json, sequence_json};
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
+    use deployarr_core::action::{
+        BuiltinAction, CheckMode, DiskCheck, ReadinessChecks, ReadinessDefaults,
+    };
+    use deployarr_core::program::{Instr, Program};
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -952,6 +1045,7 @@ mod tests {
         pool: SqlitePool,
         store: content::Store,
         live: monitor::Live,
+        pxe_changed: watch::Sender<()>,
     }
 
     impl Api {
@@ -969,6 +1063,7 @@ mod tests {
             let pool = db::open(dir.path()).await.unwrap();
             let store = content::Store::open(dir.path()).unwrap();
             let live = monitor::Live::default();
+            let pxe_changed = watch::Sender::default();
             let router = router(AppState {
                 pool: pool.clone(),
                 admin_allow_remote,
@@ -977,6 +1072,7 @@ mod tests {
                 content: store.clone(),
                 check_inputs: Arc::new(check_inputs),
                 live: live.clone(),
+                pxe_changed: pxe_changed.clone(),
             });
             Self {
                 _dir: dir,
@@ -984,6 +1080,7 @@ mod tests {
                 pool,
                 store,
                 live,
+                pxe_changed,
             }
         }
 
@@ -1267,6 +1364,138 @@ mod tests {
         assert_eq!(api.get("/task-sequences").await.1, "[]");
     }
 
+    /// A sequence whose `check_readiness` step leaves every check unset,
+    /// and whose steps apply a Windows 10 and a Server image.
+    fn readiness_sequence_json() -> String {
+        let mut value: Value =
+            serde_json::from_str(&sequence_json("OS", "Windows 10 or Server", 1)).unwrap();
+        let children = value["root"]["children"].as_array_mut().unwrap();
+        let step = |id: u32, action: Value| {
+            json!({ "step": {
+                "meta": {
+                    "id": format!("00000000-0000-4000-8000-{id:012}"),
+                    "name": "Step",
+                    "enabled": true,
+                    "continue_on_error": false,
+                },
+                "run_in": "win_pe",
+                "action": action,
+            } })
+        };
+        children.insert(0, step(3, json!({ "check_readiness": {} })));
+        children.push(step(4, json!({ "apply_os_image": { "image": "win10" } })));
+        children.push(step(5, json!({ "apply_os_image": { "image": "ws2022" } })));
+        value.to_string()
+    }
+
+    /// The inputs of a server whose config file holds the readiness tables
+    /// `readiness`, with the images of [`readiness_sequence_json`].
+    fn inputs_with_readiness(readiness: &str) -> CheckInputs {
+        let config = crate::Config::parse(
+            &format!(
+                "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n{readiness}"
+            ),
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        let mut inputs = crate::check_inputs(&config);
+        for (image, installation_type, build) in [
+            (
+                "win10",
+                deployarr_core::image::InstallationType::Client,
+                19045,
+            ),
+            (
+                "ws2022",
+                deployarr_core::image::InstallationType::Server,
+                20348,
+            ),
+        ] {
+            inputs.images.insert(
+                image.parse().unwrap(),
+                deployarr_core::image::ImageFacts {
+                    installation_type,
+                    build,
+                },
+            );
+        }
+        inputs
+    }
+
+    #[tokio::test]
+    async fn the_config_s_readiness_defaults_change_the_findings_of_a_save() {
+        let document = readiness_sequence_json();
+        // The two kinds ship the same defaults, so the step may leave each
+        // check unset.
+        let shipped =
+            Api::with_inputs("http-readiness-shipped", false, inputs_with_readiness("")).await;
+        let (status, answer) = shipped.save(&document).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        assert_eq!(answer["saved"]["findings"], json!([]));
+
+        let changed = Api::with_inputs(
+            "http-readiness-changed",
+            false,
+            inputs_with_readiness("[readiness.server]\ndisk = { min_gb = 60, mode = \"fail\" }\n"),
+        )
+        .await;
+        let (status, answer) = changed.save(&document).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        let findings = answer["refused"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{answer}");
+        assert_eq!(findings[0]["path"], "root.children[0]");
+        assert!(
+            findings[0]["message"].as_str().unwrap().contains("`disk`"),
+            "{answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_planned_program_holds_the_config_s_readiness_defaults() {
+        let both = "disk = { min_gb = 60, mode = \"warn\" }\n";
+        let inputs = inputs_with_readiness(&format!(
+            "[readiness.windows_10]\n{both}[readiness.server]\n{both}"
+        ));
+        let api = Api::with_inputs("http-readiness-plan", false, inputs).await;
+        let (status, answer) = api.save(&readiness_sequence_json()).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let record =
+            pre_staged::parse(&format!(r#"{{"mac": "{PC_MAC}", "task_sequence": "OS"}}"#)).unwrap();
+        pre_staged::create(&api.pool, record).await.unwrap();
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let program: Program =
+            serde_json::from_value(answer["registered"]["program"].clone()).unwrap();
+        let checks = program
+            .instrs()
+            .iter()
+            .find_map(|instr| match instr {
+                Instr::Exec {
+                    action: BuiltinAction::CheckReadiness { checks },
+                    ..
+                } => Some(checks),
+                Instr::Enter { .. } | Instr::Exec { .. } => None,
+            })
+            .unwrap();
+        let shipped = ReadinessDefaults::default().server;
+        assert_eq!(
+            *checks,
+            ReadinessChecks {
+                memory: Some(shipped.memory),
+                disk: Some(DiskCheck {
+                    min_gb: 60,
+                    mode: CheckMode::Warn,
+                }),
+                processor: Some(shipped.processor),
+                uefi: Some(shipped.uefi),
+                tpm_2_0: Some(shipped.tpm_2_0),
+                secure_boot: Some(shipped.secure_boot),
+            }
+        );
+    }
+
     /// `document` with spaces after it, `bytes` long in all.
     fn padded(document: &str, bytes: usize) -> String {
         document.to_owned() + &" ".repeat(bytes - document.len())
@@ -1476,6 +1705,7 @@ mod tests {
                 ui_dir,
                 check_inputs: Arc::new(CheckInputs::default()),
                 live: monitor::Live::default(),
+                pxe_changed: watch::Sender::default(),
             });
             Self { _dir: dir, router }
         }
@@ -2395,6 +2625,248 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(api.deployments().await, []);
+    }
+
+    /// A registration of [`PC_MAC`] from WinPE with `facts`.
+    fn registration_with(facts: &Value) -> Value {
+        let mut value: Value = serde_json::from_str(&registration(&[PC_MAC])).unwrap();
+        value["facts"] = facts.clone();
+        value["environment"] = json!("win_pe");
+        value
+    }
+
+    /// Every fact, each with a value.
+    fn every_fact() -> Value {
+        json!({
+            "make": "Contoso",
+            "model": "Latitude 7440",
+            "sku": "0C0A",
+            "baseboard_manufacturer": "Contoso Boards",
+            "baseboard_product": "0X9XYZ",
+            "chassis_type": { "type": 10 },
+            "is_laptop": true,
+            "is_desktop": false,
+            "is_server": false,
+            "is_vm": false,
+            "hypervisor_vendor": "",
+            "firmware_type": "uefi",
+            "secure_boot": true,
+            "tpm_version": "2.0",
+            "memory_mib": 16384,
+            "processor_cores": 10,
+            "adapters": [{ "description": "Contoso Gigabit", "mac": PC_MAC }],
+            "disks": [{ "size_bytes": 512_110_190_592_u64, "bus_type": 17, "removable": false }],
+            "devices": [
+                { "hardware_ids": ["PCI\\VEN_8086&DEV_15F9"], "compatible_ids": ["PCI\\CC_0200"] },
+                { "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] },
+            ],
+        })
+    }
+
+    impl Api {
+        async fn registered_with(&self, facts: &Value) -> Value {
+            let body = registration_with(facts).to_string();
+            let (status, answer) = self.register_body(&body, "application/json").await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            answer["registered"].clone()
+        }
+
+        /// The stored facts and environment of the one deployment.
+        async fn stored_facts(&self) -> (Option<Value>, Option<String>) {
+            let (facts, environment): (Option<String>, Option<String>) =
+                sqlx::query_as("SELECT facts, environment FROM deployments")
+                    .fetch_one(&self.pool)
+                    .await
+                    .unwrap();
+            let facts = facts.map(|facts| serde_json::from_str(&facts).unwrap());
+            (facts, environment)
+        }
+    }
+
+    /// Each variable of the answer as `(name, value, source)`.
+    fn all_vars(registered: &Value) -> Vec<(String, Value, Value)> {
+        registered["variables"]["vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|var| {
+                (
+                    var["name"].as_str().unwrap().to_owned(),
+                    var["value"].clone(),
+                    var["source"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn each_fact_that_is_one_value_sets_a_variable() {
+        let api = Api::with_record("http-facts-all", "[]", json!([])).await;
+
+        let registered = api.registered_with(&every_fact()).await;
+
+        // The adapters, the disks, and the device IDs set none.
+        let expected: Vec<(String, Value, Value)> = [
+            ("BaseboardManufacturer", "Contoso Boards"),
+            ("ChassisType", "10"),
+            ("HypervisorVendor", ""),
+            ("IsDesktop", "false"),
+            ("IsLaptop", "true"),
+            ("IsServer", "false"),
+            ("IsUEFI", "true"),
+            ("IsVM", "false"),
+            ("Make", "Contoso"),
+            ("Memory", "16384"),
+            ("Model", "Latitude 7440"),
+            ("ProcessorCores", "10"),
+            ("Product", "0X9XYZ"),
+            ("SecureBoot", "true"),
+            ("SKU", "0C0A"),
+            ("TpmVersion", "2.0"),
+        ]
+        .map(|(name, value)| (name.to_owned(), json!({ "scalar": value }), json!("fact")))
+        .into();
+        assert_eq!(all_vars(&registered), expected);
+        // The deployment holds every fact, the device IDs too.
+        assert_eq!(
+            api.stored_facts().await,
+            (Some(every_fact()), Some("win_pe".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_fact_sets_no_variable() {
+        let api = Api::with_record("http-facts-unknown", "[]", json!([])).await;
+        // An absent chassis type is known, and an unknown fact is `null` or
+        // left out.
+        let registered = api
+            .registered_with(&json!({
+                "make": "Contoso",
+                "chassis_type": "absent",
+                "tpm_version": null,
+            }))
+            .await;
+        assert_eq!(
+            all_vars(&registered),
+            [
+                (
+                    "ChassisType".to_owned(),
+                    json!({ "scalar": "" }),
+                    json!("fact")
+                ),
+                (
+                    "Make".to_owned(),
+                    json!({ "scalar": "Contoso" }),
+                    json!("fact")
+                ),
+            ]
+        );
+        let (stored, _) = api.stored_facts().await;
+        assert_eq!(stored.unwrap()["tpm_version"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_registration_with_no_facts_sets_no_fact_variable() {
+        let api = Api::with_record("http-facts-none", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        assert_eq!(all_vars(&registered), []);
+        assert_eq!(api.stored_facts().await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_record_and_a_default_never_replace_a_facts_variable() {
+        let api = Api::with_record(
+            "http-facts-kept",
+            r#"[{"name": "Model", "value": "Default"},
+                {"name": "HypervisorVendor", "value": "Default"},
+                {"name": "TpmVersion", "value": "2.0"},
+                {"name": "ComputerName", "value": "%Make%-%IsLaptop%"}]"#,
+            json!([
+                { "name": "make", "value": { "scalar": "Record" } },
+                { "name": "IsVM", "value": { "list": ["Record"] } },
+                { "name": "SKU", "value": { "scalar": "Record" } },
+            ]),
+        )
+        .await;
+        let mut facts = every_fact();
+        facts["tpm_version"] = Value::Null;
+        facts["sku"] = Value::Null;
+
+        let registered = api.registered_with(&facts).await;
+
+        let fact = json!("fact");
+        for (name, value) in [
+            ("Make", "Contoso"),
+            ("IsVM", "false"),
+            ("Model", "Latitude 7440"),
+            // An empty fact is known, so a default does not fill it.
+            ("HypervisorVendor", ""),
+        ] {
+            assert_eq!(
+                var(&registered, name),
+                (&json!({ "scalar": value }), &fact),
+                "{name}"
+            );
+        }
+        // An unknown fact has no variable, so a record or a default sets it.
+        assert_eq!(
+            var(&registered, "SKU"),
+            (
+                &json!({ "scalar": "Record" }),
+                &json!({ "lookup": "pre_staged" })
+            )
+        );
+        let default = json!("sequence_default");
+        assert_eq!(
+            var(&registered, "TpmVersion"),
+            (&json!({ "scalar": "2.0" }), &default)
+        );
+        assert_eq!(
+            var(&registered, "ComputerName"),
+            (&json!({ "scalar": "Contoso-true" }), &default)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_fact_or_a_body_over_2_mib_creates_no_deployment() {
+        assert_eq!(REGISTRATION_LIMIT, 2 * 1024 * 1024);
+        let api = Api::with_record("http-facts-refused", "[]", json!([])).await;
+        for (pointer, value, path) in [
+            ("/facts/is_vm", json!("false"), "facts.is_vm"),
+            ("/facts/memory_mib", json!(1.5), "facts.memory_mib"),
+            ("/facts/tpm_version", json!("3.0"), "facts.tpm_version"),
+            ("/facts/adapters/0/mac", json!("x"), "facts.adapters[0].mac"),
+            (
+                "/facts/disks/0/size_bytes",
+                json!("big"),
+                "facts.disks[0].size_bytes",
+            ),
+            (
+                "/facts/devices/1/hardware_ids",
+                json!([7]),
+                "facts.devices[1].hardware_ids[0]",
+            ),
+            ("/environment", json!("dos"), "environment"),
+        ] {
+            let mut body = registration_with(&every_fact());
+            *body.pointer_mut(pointer).unwrap() = value;
+            let (status, answer) = api
+                .register_body(&body.to_string(), "application/json")
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{pointer}");
+            assert_eq!(answer["unreadable"]["path"], path, "{answer}");
+        }
+        let body = registration_with(&every_fact()).to_string();
+        let (status, _) = api
+            .register_body(&padded(&body, REGISTRATION_LIMIT + 1), "application/json")
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(api.deployments().await, []);
+
+        let (status, _) = api
+            .register_body(&padded(&body, REGISTRATION_LIMIT), "application/json")
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
     }
 
     #[tokio::test]
@@ -3441,5 +3913,389 @@ mod tests {
                 .unwrap();
             assert!(end.is_none(), "{end:?}");
         }
+    }
+
+    /// PXE settings that differ from the default in every field.
+    fn pxe_settings_json() -> Value {
+        json!({
+            "interfaces": ["00:15:5D:0A:0B:0C", "00:15:5D:0A:0B:0D"],
+            "skip_port_67": true,
+            "uefi_boot_manager": "signed_2011",
+            "bcd_block_size": 1024,
+            "bcd_window_size": 16,
+            "tftp_retransmit_secs": 3,
+            "tftp_retries": 7,
+        })
+    }
+
+    impl Api {
+        async fn put_pxe_settings(&self, settings: &Value) -> (StatusCode, Value) {
+            let (status, body) = self
+                .send(
+                    Method::PUT,
+                    "/pxe/settings",
+                    &settings.to_string(),
+                    LOOPBACK_V4,
+                )
+                .await;
+            (status, serde_json::from_str(&body).unwrap())
+        }
+
+        async fn pxe_settings(&self) -> Value {
+            let (status, body) = self.get("/pxe/settings").await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_str(&body).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_pxe_settings_are_the_defaults_until_a_change_replaces_them_all() {
+        let api = Api::new("http-pxe", false).await;
+        assert_eq!(
+            api.pxe_settings().await,
+            json!({
+                "interfaces": [],
+                "skip_port_67": false,
+                "uefi_boot_manager": "signed_2023",
+                "bcd_block_size": 1456,
+                "bcd_window_size": 8,
+                "tftp_retransmit_secs": 5,
+                "tftp_retries": 5,
+            })
+        );
+
+        let (status, answer) = api.put_pxe_settings(&pxe_settings_json()).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer, json!({ "saved": pxe_settings_json() }));
+        assert_eq!(api.pxe_settings().await, pxe_settings_json());
+        // A later change replaces every setting again, the interfaces too.
+        let mut fewer = pxe_settings_json();
+        fewer["interfaces"] = json!([]);
+        fewer["bcd_block_size"] = json!(1456);
+        assert_eq!(api.put_pxe_settings(&fewer).await.0, StatusCode::OK);
+        assert_eq!(api.pxe_settings().await, fewer);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_pxe_setting_is_refused_with_its_name_and_changes_nothing() {
+        let api = Api::new("http-pxe-refused", false).await;
+        api.put_pxe_settings(&pxe_settings_json()).await;
+        let changes = api.pxe_changed.subscribe();
+
+        for (field, value, path) in [
+            ("interfaces", json!("00:15:5D:0A:0B:0C"), "interfaces"),
+            (
+                "interfaces",
+                json!(["00:15:5D:0A:0B:0C", "eth0"]),
+                "interfaces[1]",
+            ),
+            ("interfaces", json!(["00:00:00:00:00:00"]), "interfaces[0]"),
+            ("skip_port_67", json!("yes"), "skip_port_67"),
+            (
+                "uefi_boot_manager",
+                json!("signed_2019"),
+                "uefi_boot_manager",
+            ),
+            ("bcd_block_size", json!("1456"), "bcd_block_size"),
+            ("bcd_block_size", json!(511), "bcd_block_size"),
+            ("bcd_block_size", json!(32769), "bcd_block_size"),
+            ("bcd_window_size", json!(1.5), "bcd_window_size"),
+            ("bcd_window_size", json!(0), "bcd_window_size"),
+            ("bcd_window_size", json!(33), "bcd_window_size"),
+            ("tftp_retransmit_secs", json!(null), "tftp_retransmit_secs"),
+            ("tftp_retransmit_secs", json!(0), "tftp_retransmit_secs"),
+            ("tftp_retransmit_secs", json!(61), "tftp_retransmit_secs"),
+            ("tftp_retries", json!(true), "tftp_retries"),
+            ("tftp_retries", json!(0), "tftp_retries"),
+            ("tftp_retries", json!(21), "tftp_retries"),
+            ("tftp_retries", json!(-1), "tftp_retries"),
+        ] {
+            let mut settings = pxe_settings_json();
+            settings[field] = value;
+            let (status, answer) = api.put_pxe_settings(&settings).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{settings}");
+            assert_eq!(answer["refused"]["path"], path, "{settings}: {answer}");
+        }
+        // A change gives every setting, and the message names one that it
+        // leaves out.
+        let mut without = pxe_settings_json();
+        without.as_object_mut().unwrap().remove("tftp_retries");
+        let (status, answer) = api.put_pxe_settings(&without).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let message = answer["refused"]["message"].as_str().unwrap();
+        assert!(message.contains("`tftp_retries`"), "{answer}");
+        // A change that is not marked as JSON is refused too.
+        let (status, _) = api
+            .send_as(
+                Method::PUT,
+                "/pxe/settings",
+                &without.to_string(),
+                LOOPBACK_V4,
+                "text/plain",
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let (status, _) = api
+            .send(
+                Method::PUT,
+                "/pxe/settings",
+                &padded(&pxe_settings_json().to_string(), DOCUMENT_LIMIT + 1),
+                LOOPBACK_V4,
+            )
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+        assert_eq!(api.pxe_settings().await, pxe_settings_json());
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_saved_pxe_settings_change_wakes_the_channel() {
+        let api = Api::new("http-pxe-wake", false).await;
+        let mut changes = api.pxe_changed.subscribe();
+        assert!(!changes.has_changed().unwrap());
+
+        api.put_pxe_settings(&pxe_settings_json()).await;
+
+        assert!(changes.has_changed().unwrap());
+        // The woken receiver reads the settings that the change stored.
+        changes.changed().await.unwrap();
+        let stored = pxe_settings::read(&api.pool).await.unwrap();
+        assert_eq!(serde_json::to_value(stored).unwrap(), pxe_settings_json());
+    }
+
+    #[tokio::test]
+    async fn the_pxe_settings_routes_refuse_a_remote_client_by_default() {
+        let api = Api::new("http-pxe-remote", false).await;
+        let before = api.pxe_settings().await;
+        for from in [REMOTE_V4, REMOTE_V6] {
+            for method in [Method::GET, Method::PUT] {
+                let (status, _) = api
+                    .send(
+                        method.clone(),
+                        "/pxe/settings",
+                        &pxe_settings_json().to_string(),
+                        from,
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{method} from {from}");
+            }
+        }
+        assert_eq!(api.pxe_settings().await, before);
+    }
+
+    impl Api {
+        /// Ends the deployment `id` from the admin API.
+        async fn end(&self, id: &Value) -> (StatusCode, Value) {
+            let path = format!("/deployments/{}/end", id.as_str().unwrap());
+            let (status, body) = self.send(Method::PUT, &path, "", LOOPBACK_V4).await;
+            (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+        }
+    }
+
+    /// The answer of the end route for a deployment that it ended.
+    fn ended_by_admin() -> Value {
+        json!({ "failed": { "reason": "an admin ended the deployment" } })
+    }
+
+    #[tokio::test]
+    async fn an_admin_ends_a_deployment_before_or_after_its_agents_first_call() {
+        for (label, called) in [("http-end-unused", false), ("http-end-used", true)] {
+            let api = Api::with_record(label, "[]", json!([])).await;
+            let first = api.registered(&[PC_MAC]).await;
+            if called {
+                api.heartbeat(&first).await;
+                let (status, _) = api.register(&[PC_MAC]).await;
+                assert_eq!(status, StatusCode::CONFLICT);
+            }
+
+            let answer = api.end(&first["deployment_id"]).await;
+
+            assert_eq!(answer, (StatusCode::OK, ended_by_admin()), "{label}");
+            let (state, error, _, _) = api.reported(&first).await;
+            assert_eq!(state, "failed", "{label}");
+            assert_eq!(error.as_deref(), Some("an admin ended the deployment"));
+            // The PC's next registration plans a new deployment, whose
+            // credential works.
+            let (status, answer) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::CREATED, "{label}: {answer}");
+            let next = &answer["registered"];
+            assert_ne!(next["deployment_id"], first["deployment_id"]);
+            assert_ne!(next["credential"], first["credential"]);
+            api.heartbeat(next).await;
+            // The end of the first deployment, sent again, leaves the new
+            // one running.
+            let again = api.end(&first["deployment_id"]).await;
+            assert_eq!(again, (StatusCode::OK, ended_by_admin()));
+            assert_eq!(api.reported(next).await.0, "running");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_report_on_a_deployment_that_an_admin_ended_gets_401() {
+        let api = Api::with_record("http-end-late", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let bearer = bearer_of(&registered);
+        api.send_events(&registered, &step_batch(&[(0, "start")]))
+            .await;
+        // A time that no later heartbeat could write.
+        sqlx::query("UPDATE deployments SET last_heartbeat_at = 7")
+            .execute(&api.pool)
+            .await
+            .unwrap();
+        api.end(id).await;
+        let events = api.events_of(&registered).await;
+        let batch = step_batch(&[(1, "end")]);
+        let succeeded = json!("succeeded").to_string();
+        let same = ended_by_admin().to_string();
+
+        for (method, route, body) in [
+            (Method::POST, "events", batch.as_bytes()),
+            (Method::POST, "heartbeat", b"".as_slice()),
+            (Method::PUT, "result", succeeded.as_bytes()),
+            (Method::PUT, "result", same.as_bytes()),
+            (Method::PUT, "log", b"a log".as_slice()),
+        ] {
+            let (status, _) = api
+                .report(
+                    method,
+                    id,
+                    route,
+                    body,
+                    Some("application/json"),
+                    Some(&bearer),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+        }
+
+        assert_eq!(api.events_of(&registered).await, events);
+        assert_eq!(
+            api.reported(&registered).await,
+            (
+                "failed".to_owned(),
+                Some("an admin ended the deployment".to_owned()),
+                Some(7),
+                None
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_report_whose_body_arrives_after_an_admins_end_gets_401() {
+        let api = Api::with_record("http-end-during-report", "[]", json!([])).await;
+        let batch = step_batch(&[(1, "end")]);
+        for (method, route, body) in [
+            (Method::POST, "events", batch),
+            (Method::PUT, "result", json!("succeeded").to_string()),
+            (Method::PUT, "log", "a log".to_owned()),
+        ] {
+            let registered = api.registered(&[PC_MAC]).await;
+            let id: uuid::Uuid = registered["deployment_id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let pool = api.pool.clone();
+            // The route checks the credential before it reads the body, so
+            // the admin ends the deployment between the two.
+            let body = Body::from_stream(stream::once(async move {
+                deployments::end_by_admin(&pool, id).await.unwrap();
+                Ok::<_, Infallible>(body)
+            }));
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("{AGENT_API}/deployments/{id}/{route}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, bearer_of(&registered))
+                .body(body)
+                .unwrap();
+
+            let (status, _) = api.agent(request).await;
+
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+            assert_eq!(api.events_of(&registered).await, [], "{route}");
+            assert_eq!(
+                api.reported(&registered).await,
+                (
+                    "failed".to_owned(),
+                    Some("an admin ended the deployment".to_owned()),
+                    None,
+                    None
+                ),
+                "{route}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_deployment_that_has_ended_changes_nothing() {
+        for (label, result, state, error) in [
+            ("http-end-succeeded", json!("succeeded"), "succeeded", None),
+            (
+                "http-end-failed",
+                json!({ "failed": { "reason": "step 2 failed" } }),
+                "failed",
+                Some("step 2 failed"),
+            ),
+        ] {
+            let api = Api::with_record(label, "[]", json!([])).await;
+            let registered = api.registered(&[PC_MAC]).await;
+            let id = &registered["deployment_id"];
+            api.send_result(&registered, &result).await;
+            let credentials = api.credentials().await;
+
+            assert_eq!(api.end(id).await, (StatusCode::OK, result), "{label}");
+
+            let error = error.map(str::to_owned);
+            let stored = api.reported(&registered).await;
+            assert_eq!(stored, (state.to_owned(), error, None, None));
+            assert_eq!(api.credentials().await, credentials);
+            // The agent uploads its log after it reports its result.
+            let bearer = bearer_of(&registered);
+            let (status, _) = api
+                .report(Method::PUT, id, "log", b"a log", None, Some(&bearer))
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_route_refuses_an_unknown_deployment_and_a_remote_client() {
+        let api = Api::with_record("http-end-refused", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        for unknown in ["00000000-0000-4000-8000-0000000000ff", "not-an-id"] {
+            let (status, _) = api.end(&json!(unknown)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
+        }
+        let id = registered["deployment_id"].as_str().unwrap();
+        let path = format!("/deployments/{id}/end");
+        let (status, _) = api.send(Method::PUT, &path, "", REMOTE_V4).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(api.reported(&registered).await.0, "running");
+    }
+
+    #[tokio::test]
+    async fn the_list_stream_sends_a_deployment_that_an_admin_ended() {
+        let api = Api::with_record("http-end-stream", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        api.send_events(&registered, &step_batch(&[(0, "start")]))
+            .await;
+        let mut list = api.stream("/deployments/stream", None).await;
+        assert_eq!(list.next().await.1["current_step"]["node"], STEP);
+
+        api.end(&registered["deployment_id"]).await;
+
+        let sent = list.next().await.1;
+        assert_eq!(sent["id"], registered["deployment_id"]);
+        assert_eq!(sent["state"], "failed");
+        assert_eq!(sent["error"], "an admin ended the deployment");
+        // The step never ended, but a deployment that ended runs none.
+        assert_eq!(sent["current_step"], Value::Null);
+        // Ending it again changes nothing.
+        api.end(&registered["deployment_id"]).await;
+        list.assert_quiet().await;
     }
 }

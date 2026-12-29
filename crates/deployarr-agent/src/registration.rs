@@ -52,6 +52,8 @@ pub fn register(client: &ServerClient, macs: &[String]) -> Result<Registered, Re
                 value: mac.clone(),
             })
             .collect(),
+        facts: None,
+        environment: None,
     };
     let body = serde_json::to_vec(&registration).map_err(|_| RegisterError::Encode)?;
     let mut response = client

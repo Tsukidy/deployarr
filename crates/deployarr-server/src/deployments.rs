@@ -1,16 +1,18 @@
 //! Deployments: a registration matches a PC to its pre-staged record, and
 //! the server creates and plans the deployment that the agent runs.
 //!
-//! A registration takes the PC's identity facts. The server keeps the usable
-//! ones through [`UsableIdentity`], matches their MAC addresses against the
-//! pre-staged records, and builds the wipe authority with
+//! A registration takes the PC's identity facts and optionally its other
+//! facts. The server keeps the usable identity facts through
+//! [`UsableIdentity`], matches their MAC addresses against the pre-staged
+//! records, and builds the wipe authority with
 //! [`WipeAuthority::from_pre_staged_match`]. It pins the latest version of
-//! the record's task sequence, applies the record's variables and then the
-//! sequence's defaults, plans the program with no expansions, and freezes
-//! the content manifest. A default, the plan, or the manifest that fails
-//! stores the deployment as Failed. When the PC's latest deployment failed
-//! the same way from the same inputs before the server planned it, the
-//! server stores nothing and answers that deployment.
+//! the record's task sequence, sets a variable for each other fact that is
+//! one value, applies the record's variables and then the sequence's
+//! defaults, plans the program with no expansions, and freezes the content
+//! manifest. A default, the plan, or the manifest that fails stores the
+//! deployment as Failed. When the PC's latest deployment failed the same way
+//! from the same inputs before the server planned it, the server stores
+//! nothing and answers that deployment.
 //!
 //! A PC has at most one running deployment. A registration looks for a
 //! running deployment whose PC reported the matched record's MAC address,
@@ -27,13 +29,21 @@
 //! Each deployment has a random [`Credential`]. The server stores only its
 //! SHA-256, and [`authorize`] checks a credential against it and records
 //! the agent's first call.
+//!
+//! An admin ends a running deployment whose agent is gone with
+//! [`end_by_admin`]. Its credential then stops working, and the PC's next
+//! registration plans a new deployment.
 
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
+use deployarr_core::agent_api::{
+    AgentEnvironment, Credential, DeploymentResult, Facts, FailedDeployment, ManifestEntry,
+    Registered, Registration, Sha256,
+};
 use deployarr_core::deployment::DeploymentId;
-use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
+use deployarr_core::lookup::{IdentityKind, UsableIdentity, WipeAuthority};
+use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Program;
 use deployarr_core::save::CheckInputs;
@@ -47,12 +57,16 @@ use uuid::Uuid;
 use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
 use crate::pki;
-use crate::pre_staged::{self, MacAddress, Record};
+use crate::pre_staged::{self, Record};
+use crate::reports;
 use crate::sequences;
 
 /// How many times a registration looks for a running deployment again when
 /// another registration of the same PC created or ended one first.
 const REGISTER_ATTEMPTS: usize = 8;
+
+/// The error of a deployment that an admin ended.
+pub const ENDED_BY_ADMIN: &str = "an admin ended the deployment";
 
 /// What a registration did.
 #[derive(Debug)]
@@ -82,17 +96,17 @@ pub enum Outcome {
     Ambiguous(Vec<MacAddress>),
 }
 
-/// Registers the PC whose identity facts are `facts`. Planning reads its
-/// images and readiness defaults from `inputs`, the save check's inputs.
+/// Registers the PC that sent `registration`. Planning reads its images and
+/// readiness defaults from `inputs`, the save check's inputs.
 pub async fn register(
     pool: &SqlitePool,
     inputs: &CheckInputs,
-    facts: &[IdentityFact],
+    registration: &Registration,
     now: OffsetDateTime,
 ) -> anyhow::Result<Outcome> {
     // Blank values and placeholders, such as `00:00:00:00:00:00`, never
     // match, because two PCs could share them.
-    let Some(identity) = UsableIdentity::from_gathered(facts) else {
+    let Some(identity) = UsableIdentity::from_gathered(&registration.identity) else {
         return Ok(Outcome::NoMatch);
     };
     let macs: BTreeSet<MacAddress> = identity
@@ -128,13 +142,14 @@ pub async fn register(
             },
             _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
-        let planned = plan_deployment(pool, inputs, &record).await?;
+        let planned = plan_deployment(pool, inputs, registration, &record).await?;
         if let Err(error) = &planned.result
             && let Some(failed) = failed_again(pool, &record, &planned, error).await?
         {
             return Ok(Outcome::FailedAgain(failed));
         }
-        if let Some(outcome) = insert(pool, &record, &authority, planned, now).await? {
+        if let Some(outcome) = insert(pool, registration, &record, &authority, planned, now).await?
+        {
             return Ok(outcome);
         }
         // Another registration of the same PC created a running deployment
@@ -150,14 +165,16 @@ struct Planned {
     result: Result<(Program, Vec<ManifestEntry>), String>,
 }
 
-/// Pins the latest version of the record's sequence, applies the record's
-/// variables and then the sequence's defaults, plans the program, and
-/// freezes its manifest. An error that the deployment's inputs cause goes in
-/// `result`. An error that the server causes, such as a database error,
-/// fails the call.
+/// Pins the latest version of the record's sequence, sets the variables of
+/// the PC's facts, applies the record's variables and then the sequence's
+/// defaults, plans the program, and freezes its manifest. No record's
+/// variable or default replaces a fact's variable. An error that the
+/// deployment's inputs cause goes in `result`. An error that the server
+/// causes, such as a database error, fails the call.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
+    registration: &Registration,
     record: &Record,
 ) -> anyhow::Result<Planned> {
     let (sequence_version, document) = sequences::latest(pool, &record.task_sequence)
@@ -174,8 +191,13 @@ async fn plan_deployment(
             record.task_sequence
         )
     })?;
-    let mut variables = record
-        .vars()
+    let mut variables = registration
+        .facts
+        .as_ref()
+        .map(Facts::vars)
+        .unwrap_or_default();
+    record
+        .apply(&mut variables)
         .with_context(|| format!("the stored variables of {}", record.mac))?;
     if let Err(error) = sequence.default_vars.apply(&mut variables) {
         return Ok(Planned {
@@ -268,10 +290,12 @@ async fn failed_again(
     }))
 }
 
-/// Stores a planned deployment with a new credential. Returns `None` when
-/// the PC has a running deployment, which the insert would duplicate.
+/// Stores a planned deployment with the facts that the registration holds
+/// and a new credential. Returns `None` when the PC has a running
+/// deployment, which the insert would duplicate.
 async fn insert(
     pool: &SqlitePool,
+    registration: &Registration,
     record: &Record,
     authority: &WipeAuthority,
     planned: Planned,
@@ -288,6 +312,12 @@ async fn insert(
         .transpose()
         .context("write the program")?;
     let variables = serde_json::to_string(&planned.variables).context("write the variables")?;
+    let facts = registration
+        .facts
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .context("write the facts")?;
     // One transaction, so a crash leaves the whole deployment or none. It
     // takes the write lock as it begins, so it waits for the lock only there.
     let mut write = pool
@@ -297,8 +327,8 @@ async fn insert(
         .context("begin storing a deployment")?;
     let inserted = sqlx::query(
         "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, state, \
-         error, program, variables, credential_sha256, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         error, program, variables, credential_sha256, created_at, facts, environment) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(record.mac.to_string())
@@ -311,6 +341,8 @@ async fn insert(
     .bind(&variables)
     .bind(credential_hash(&credential).to_string())
     .bind(now.unix_timestamp())
+    .bind(facts)
+    .bind(registration.environment.map(AgentEnvironment::as_str))
     .execute(&mut *write)
     .await;
     match inserted {
@@ -465,8 +497,22 @@ async fn manifest(pool: &SqlitePool, id: &str) -> anyhow::Result<Vec<ManifestEnt
         .collect()
 }
 
-/// Whether `credential` is the credential of the deployment `id`. A
-/// deployment that the server does not hold has no credential.
+/// A call that held its deployment's credential when [`authorize`] checked
+/// it.
+///
+/// An admin can end the deployment after that check, while the server still
+/// reads the call's body. So each write of a report matches both fields, and
+/// writes nothing once the credential has stopped working.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller {
+    pub id: Uuid,
+    /// The stored hash of the credential that the call holds.
+    pub credential_sha256: Sha256,
+}
+
+/// The call that holds `credential`, when it is the credential of the
+/// deployment `id`. A deployment that the server does not hold has no
+/// credential.
 ///
 /// The first call that the credential authorizes marks it used, so a later
 /// registration of the PC cannot replace it.
@@ -474,7 +520,7 @@ pub async fn authorize(
     pool: &SqlitePool,
     id: Uuid,
     credential: &Credential,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<Caller>> {
     let stored: Option<(String, bool)> =
         sqlx::query_as("SELECT credential_sha256, credential_used FROM deployments WHERE id = ?")
             .bind(id.to_string())
@@ -482,7 +528,7 @@ pub async fn authorize(
             .await
             .context("read a deployment's credential hash")?;
     let Some((stored, used)) = stored else {
-        return Ok(false);
+        return Ok(None);
     };
     let stored: Sha256 = stored
         .parse()
@@ -495,11 +541,12 @@ pub async fn authorize(
         .zip(given.as_bytes())
         .fold(0, |differ, (a, b)| differ | (a ^ b));
     if differ != 0 {
-        return Ok(false);
+        return Ok(None);
     }
     if !used {
-        // The update matches the hash too, so a registration that replaced
-        // the credential since the read leaves this call refused.
+        // The update matches the hash too, so a registration or an admin
+        // that replaced the credential since the read leaves this call
+        // refused.
         let marked = sqlx::query(
             "UPDATE deployments SET credential_used = 1 \
              WHERE id = ? AND credential_sha256 = ?",
@@ -511,10 +558,51 @@ pub async fn authorize(
         .map_err(db::write_error)
         .context("record a deployment's first call")?;
         if marked.rows_affected() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(Caller {
+        id,
+        credential_sha256: given,
+    }))
+}
+
+/// Ends the deployment `id` as Failed, when it is still running, with the
+/// error [`ENDED_BY_ADMIN`]. Returns how the deployment ended, which is its
+/// earlier result when it had already ended. `None` when the server does not
+/// hold it.
+///
+/// Its credential stops working in the same write, so no report can come
+/// between the two. A deployment that had already ended keeps its
+/// credential, because its agent can still send its log.
+pub async fn end_by_admin(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<DeploymentResult>> {
+    // The hash of a credential that nobody gets, so no call matches it.
+    let nobodys = credential_hash(&new_credential()?);
+    let updated = sqlx::query(
+        "UPDATE deployments SET state = 'failed', error = ?, credential_sha256 = ? \
+         WHERE id = ? AND state = 'running'",
+    )
+    .bind(ENDED_BY_ADMIN)
+    .bind(nobodys.to_string())
+    .bind(id.to_string())
+    .execute(pool)
+    .await
+    .map_err(db::write_error)
+    .context("end a deployment for an admin")?;
+    if updated.rows_affected() == 1 {
+        return Ok(Some(DeploymentResult::Failed {
+            reason: ENDED_BY_ADMIN.to_owned(),
+        }));
+    }
+    let stored: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT state, error FROM deployments WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(pool)
+            .await
+            .context("read a deployment's result")?;
+    stored
+        .map(|(state, error)| reports::stored_result(id, &state, error))
+        .transpose()
 }
 
 /// Whether the manifest of the deployment `id` holds a blob with `sha256`.
@@ -578,12 +666,19 @@ mod tests {
     use super::*;
     use crate::testing::{TestDir, script_sequence_json, times_out_then_succeeds};
     use axum::body::Body;
+    use deployarr_core::lookup::IdentityFact;
     use std::time::Duration;
 
-    fn mac(value: &str) -> IdentityFact {
-        IdentityFact {
-            kind: IdentityKind::Mac,
-            value: value.into(),
+    /// The registration of a PC whose one identity fact is the MAC address
+    /// `mac`.
+    fn pc(mac: &str) -> Registration {
+        Registration {
+            identity: vec![IdentityFact {
+                kind: IdentityKind::Mac,
+                value: mac.into(),
+            }],
+            facts: None,
+            environment: None,
         }
     }
 
@@ -610,7 +705,7 @@ mod tests {
                 register(
                     &pool,
                     &CheckInputs::default(),
-                    &[mac("00:15:5d:01:02:03")],
+                    &pc("00:15:5d:01:02:03"),
                     now,
                 )
                 .await
@@ -660,9 +755,9 @@ mod tests {
 
     /// Registers the PC of [`pre_staged_pool`].
     async fn register_pc(pool: &SqlitePool) -> anyhow::Result<Outcome> {
-        let facts = [mac("00:15:5D:01:02:03")];
+        let registration = pc("00:15:5D:01:02:03");
         let now = OffsetDateTime::now_utc();
-        register(pool, &CheckInputs::default(), &facts, now).await
+        register(pool, &CheckInputs::default(), &registration, now).await
     }
 
     #[tokio::test]
@@ -733,7 +828,7 @@ mod tests {
         let Outcome::Created(registered) = register(
             &pool,
             &CheckInputs::default(),
-            &[mac("00:15:5D:01:02:03")],
+            &pc("00:15:5D:01:02:03"),
             now,
         )
         .await
@@ -742,20 +837,26 @@ mod tests {
         };
 
         let id = registered.deployment_id.0;
-        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
-        let other = Credential::from_random_bytes([7; 32]);
-        assert!(!authorize(&pool, id, &other).await.unwrap());
         assert!(
-            !authorize(&pool, Uuid::nil(), &registered.credential)
+            authorize(&pool, id, &registered.credential)
                 .await
                 .unwrap()
+                .is_some()
+        );
+        let other = Credential::from_random_bytes([7; 32]);
+        assert!(authorize(&pool, id, &other).await.unwrap().is_none());
+        assert!(
+            authorize(&pool, Uuid::nil(), &registered.credential)
+                .await
+                .unwrap()
+                .is_none()
         );
         // The agent has made a call, so a repeated registration gets no new
         // credential, and the agent's credential keeps working.
         let again = register(
             &pool,
             &CheckInputs::default(),
-            &[mac("00:15:5D:01:02:03")],
+            &pc("00:15:5D:01:02:03"),
             now,
         )
         .await
@@ -764,7 +865,12 @@ mod tests {
             matches!(again, Outcome::Running(running) if running.0 == id),
             "{again:?}"
         );
-        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
+        assert!(
+            authorize(&pool, id, &registered.credential)
+                .await
+                .unwrap()
+                .is_some()
+        );
         pool.close().await;
     }
 
@@ -783,20 +889,23 @@ mod tests {
         let record =
             pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
         pre_staged::create(&pool, record).await.unwrap();
-        let facts = [mac("00:15:5D:01:02:03")];
+        let registration = pc("00:15:5D:01:02:03");
         let inputs = CheckInputs::default();
-        let Outcome::Created(ran) = register(&pool, &inputs, &facts, now).await.unwrap() else {
+        let Outcome::Created(ran) = register(&pool, &inputs, &registration, now).await.unwrap()
+        else {
             panic!("no deployment");
         };
         // The agent reports a failure whose reason is the text of the plan
         // error that comes next.
         let error = ManifestError::Unknown(name.clone()).to_string();
-        let reason = deployarr_core::agent_api::DeploymentResult::Failed {
+        let reason = DeploymentResult::Failed {
             reason: error.clone(),
         };
-        crate::reports::end(&pool, ran.deployment_id.0, &reason)
+        let caller = authorize(&pool, ran.deployment_id.0, &ran.credential)
             .await
+            .unwrap()
             .unwrap();
+        reports::end(&pool, caller, &reason).await.unwrap();
         // The server offers no content delete yet, so the test removes the
         // file from the library itself, and the next plan fails.
         sqlx::query("DELETE FROM content_library WHERE name = ?")
@@ -805,7 +914,7 @@ mod tests {
             .await
             .unwrap();
 
-        let planned = register(&pool, &inputs, &facts, now).await.unwrap();
+        let planned = register(&pool, &inputs, &registration, now).await.unwrap();
 
         let Outcome::Failed(failed) = planned else {
             panic!("{planned:?}");
@@ -814,7 +923,7 @@ mod tests {
         assert_eq!(failed.error, error);
         // A repeated plan failure still answers the deployment that failed
         // to plan.
-        let again = register(&pool, &inputs, &facts, now).await.unwrap();
+        let again = register(&pool, &inputs, &registration, now).await.unwrap();
         assert!(
             matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
             "{again:?}"
@@ -836,7 +945,7 @@ mod tests {
         })
         .await;
 
-        assert!(authorized);
+        assert!(authorized.is_some());
         pool.close().await;
     }
 }

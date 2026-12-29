@@ -6,7 +6,7 @@ use deployarr_core::action::BuiltinAction;
 use deployarr_core::condition::Condition;
 use deployarr_core::evaluate::{ConditionError, Probe, evaluate};
 use deployarr_core::program::{Author, Instr, OnError, Pc};
-use deployarr_core::sequence::NodeId;
+use deployarr_core::sequence::{NodeId, RunIn};
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
 use deployarr_core::template::Template;
 use deployarr_core::variable::VarName;
@@ -203,12 +203,13 @@ pub fn advance(
         Instr::Exec {
             node,
             condition,
+            run_in,
             action,
             on_error,
             author,
-            ..
         } => {
             let node = *node;
+            let run_in = *run_in;
             let on_error = *on_error;
             let author = *author;
             // The step's handle borrows the whole run state, so the action
@@ -260,7 +261,7 @@ pub fn advance(
                             if let Err(error) = begin(state, storage, node) {
                                 return Some(Stop::SaveFailed(error));
                             }
-                            let step = (node, author, action);
+                            let step = (node, author, run_in, action);
                             let outcome = match execute(
                                 step, exec, executor, folders, state, storage, sink,
                             ) {
@@ -488,7 +489,7 @@ fn step_dir_name() -> VarName {
 /// The first save that the step made through its handle and that failed.
 /// The step then has no result.
 fn execute(
-    (node, author, action): (NodeId, Author, &BuiltinAction),
+    (node, author, run_in, action): (NodeId, Author, RunIn, &BuiltinAction),
     exec: ExecAction<'_>,
     executor: &mut dyn Executor,
     folders: &mut StepFolders<'_>,
@@ -499,10 +500,15 @@ fn execute(
     let mut save_failed = None;
     let outcome = match folders.fill(state.deployment, node, action) {
         Ok(()) => {
-            let mut vars = StepVars::new(state, storage, (node, author), sink);
+            let mut vars = StepVars::new(state, storage, (node, author, run_in), sink);
             let outcome = executor.execute(node, exec, &mut vars);
             save_failed = vars.save_failed();
-            Ok(outcome)
+            match (outcome, vars.fail_reason()) {
+                (ExecOutcome::Failed { code }, Some(reason)) => {
+                    Err(StepFailure::Reason { code, reason })
+                }
+                (outcome, _) => Ok(outcome),
+            }
         }
         Err(error) => Err(error.log(sink, &state.vars, node)),
     };

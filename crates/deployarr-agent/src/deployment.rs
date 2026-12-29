@@ -53,6 +53,7 @@ use crate::registration::{
 use crate::report::{self, EndReports, Reporter, ServerEvents, Settings};
 use crate::server::{CaError, ConfigError, ServerClient, ServerContent, read_config};
 use crate::service::{self, ServiceControl};
+use crate::setup::{SetupWait, WindowsSetup};
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,10 @@ const LOG_COMPONENT: &str = "deployarr-agent";
 
 /// The name of the agent config file's copy in the Deployarr folder.
 pub const CONFIG_FILE: &str = "agent.toml";
+
+/// The name of the empty file in the state folder that marks a deployment
+/// that came through the handoff from WinPE.
+pub const HANDOFF_FILE: &str = "handoff";
 
 /// Where a deployment's files live.
 ///
@@ -123,6 +128,12 @@ impl Paths {
         self.state.join(ServerFile::NAME)
     }
 
+    /// The file beside the state file that the handoff from WinPE writes.
+    /// While it exists, a run waits for Windows Setup before its first step.
+    pub fn handoff_file(&self) -> PathBuf {
+        self.state.join(HANDOFF_FILE)
+    }
+
     /// The paths in `dir`, for tests.
     #[cfg(test)]
     pub(crate) fn in_folder(dir: &Path) -> Self {
@@ -138,7 +149,7 @@ impl Paths {
 
 /// The Windows folder, such as `C:\Windows`, from
 /// `GetSystemWindowsDirectoryW`.
-fn windows_directory() -> io::Result<PathBuf> {
+pub(crate) fn windows_directory() -> io::Result<PathBuf> {
     let mut buffer = vec![0_u16; 260];
     loop {
         // SAFETY: `buffer` is a valid place for the folder's units.
@@ -521,6 +532,9 @@ pub enum RunError {
     /// The `run` command could not find out whether the deployment came from
     /// the server.
     FindServerFile(PathBuf, io::Error),
+    /// The agent could not find out whether the deployment came through the
+    /// handoff from WinPE.
+    FindHandoffFile(PathBuf, io::Error),
     /// The Deployarr folder or the log folder could not be created, or the
     /// agent refuses it.
     Protect(FolderError),
@@ -572,7 +586,7 @@ impl fmt::Display for RunError {
                 "the deployment came from the server and runs in the {} service, so the run command does not run it. To delete the deployment, run deployarr-agent remove as administrator.",
                 service::NAME
             ),
-            Self::FindServerFile(path, error) => {
+            Self::FindServerFile(path, error) | Self::FindHandoffFile(path, error) => {
                 write!(f, "cannot look for {}: {error}", path.display())
             }
             Self::Protect(error) => write!(f, "{error}"),
@@ -692,6 +706,10 @@ pub fn run_from_folder(
 /// deployment, through the agent config file's copy and the credential and
 /// manifest beside the state file.
 ///
+/// While [`Paths::handoff_file`] exists, the deployment came through the
+/// handoff from WinPE, and the run waits for Windows Setup with [`SetupWait`]
+/// before it runs a step. A wait that fails fails the deployment.
+///
 /// When a step asks for a restart, the engine has already saved the state.
 /// The run then writes `reboot`'s marker, asks Windows to restart, and
 /// returns [`Ended::Restarting`]. The next run after the restart goes on from
@@ -735,6 +753,21 @@ pub(crate) fn run_with_settings(
     service: &mut dyn ServiceControl,
     settings: Settings,
 ) -> Result<Ended, RunError> {
+    let mut setup = WindowsSetup;
+    let wait = SetupWait::agent(&mut setup);
+    run_with_setup(content, paths, reboot, service, settings, wait)
+}
+
+/// [`run_with_settings`] with `wait` as the wait for Windows Setup, so a test
+/// can drive it.
+pub(crate) fn run_with_setup(
+    content: &Content,
+    paths: &Paths,
+    reboot: &mut dyn Reboot,
+    service: &mut dyn ServiceControl,
+    settings: Settings,
+    wait: SetupWait<'_>,
+) -> Result<Ended, RunError> {
     folder::ensure(&paths.log).map_err(RunError::Protect)?;
     let file = OpenOptions::new()
         .create(true)
@@ -745,7 +778,15 @@ pub(crate) fn run_with_settings(
     let thread = unsafe { GetCurrentThreadId() };
     let mut log: Log = CmTrace::new(file, LOG_COMPONENT, thread, local_now);
     let mut reporter = None;
-    let result = run_with_log(content, paths, reboot, &mut log, settings, &mut reporter);
+    let result = run_with_log(
+        content,
+        paths,
+        reboot,
+        &mut log,
+        settings,
+        wait,
+        &mut reporter,
+    );
     match &result {
         Ok(Ended::Finished(deployment)) => log.note(
             Severity::Info,
@@ -902,6 +943,7 @@ fn run_with_log(
     reboot: &mut dyn Reboot,
     log: &mut Log,
     settings: Settings,
+    mut wait: SetupWait<'_>,
     reporter: &mut Option<Reporter>,
 ) -> Result<Ended, RunError> {
     folder::ensure(&paths.root).map_err(RunError::Protect)?;
@@ -943,6 +985,15 @@ fn run_with_log(
     });
     if let Some(events) = events.as_mut() {
         note_warnings(log, events);
+    }
+    // The reports have started, so the server gets heartbeats during the wait.
+    let handoff_file = paths.handoff_file();
+    if handoff_file
+        .try_exists()
+        .map_err(|error| RunError::FindHandoffFile(handoff_file, error))?
+    {
+        wait.wait(&state.vars, &mut |line| log.note(Severity::Info, line))
+            .map_err(|error| RunError::Stopped(format!("the deployment failed: {error}")))?;
     }
     let mut executor = WindowsExecutor::new(content.clone(), &paths.scripts);
     // Each step's folder is `<scripts>\<node ID>`, beside the scripts.

@@ -22,7 +22,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
-    remove, run, run_with_settings, undo_create,
+    remove, run, run_with_settings, run_with_setup, undo_create,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder;
@@ -31,6 +31,7 @@ use crate::registration::ServerFile;
 use crate::report::{RESULT_BYTES, Settings};
 use crate::server::Retry;
 use crate::service::ServiceControl;
+use crate::setup::{SetupState, SetupValues, SetupWait};
 use crate::testing::{
     Request, TestDir, TestServer, command, id, id_text, powershell, restart, sequence,
     set_variable, step,
@@ -1775,4 +1776,203 @@ fn a_reason_that_just_fits_is_sent_unchanged_with_no_warning() {
     assert_eq!(body.len(), RESULT_BYTES);
     assert!(reason_of(&body) == reason, "the reason was changed");
     assert!(!log.contains(REASON_WARNING) && !uploaded.contains(REASON_WARNING));
+}
+
+/// A stand-in for the registry reads of [`SetupWait`]. It gives each of
+/// `values` once, and then the last one again and again. It calls `on_read`
+/// with the number of the read before each one.
+struct FakeSetup<F: FnMut(usize)> {
+    values: Vec<(&'static str, u32)>,
+    reads: usize,
+    on_read: F,
+}
+
+impl<F: FnMut(usize)> SetupState for FakeSetup<F> {
+    fn read(&mut self) -> io::Result<SetupValues> {
+        (self.on_read)(self.reads);
+        let (image_state, in_progress) = self.values[self.reads.min(self.values.len() - 1)];
+        self.reads += 1;
+        Ok(SetupValues {
+            image_state: Some(image_state.to_owned()),
+            in_progress: Some(in_progress),
+        })
+    }
+}
+
+/// Variables with this `EndState`.
+fn end_state_vars(end_state: &str) -> Vars {
+    let mut vars = Vars::new();
+    vars.apply_default("EndState".parse().expect("a valid name"), end_state)
+        .expect("set EndState");
+    vars
+}
+
+/// A deployment that came through the handoff sends heartbeats and runs no
+/// step while Windows Setup runs. The log holds both values at the start and
+/// at each change, once each.
+#[test]
+fn a_deployment_from_the_handoff_runs_no_step_before_windows_setup_has_finished() {
+    for (end_state, last) in [
+        ("ReadyToUse", "IMAGE_STATE_COMPLETE"),
+        ("CustomerOobe", "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT"),
+    ] {
+        let dir = TestDir::create("deployment-setup");
+        let server = TestServer::start();
+        let out = path(&dir, "out.txt");
+        let steps = vec![command(2, &append(&out, "two"))];
+        let (paths, deployment) =
+            server_deployment(&dir, &server, steps, end_state_vars(end_state));
+        std::fs::write(paths.handoff_file(), "").expect("mark the handoff");
+        let heartbeat = route(deployment, "heartbeat");
+        let mut setup = FakeSetup {
+            values: vec![
+                ("IMAGE_STATE_UNDEPLOYABLE", 1),
+                ("IMAGE_STATE_UNDEPLOYABLE", 1),
+                (last, 1),
+                (last, 0),
+            ],
+            reads: 0,
+            on_read: |read| {
+                assert!(
+                    !dir.file("out.txt").exists(),
+                    "a step ran before read {read}"
+                );
+                // The first heartbeat goes at the start of the run, and the
+                // others on the timer.
+                server.wait_for("heartbeat during the wait", |requests| {
+                    let count = requests
+                        .iter()
+                        .filter(|request| request.path == heartbeat)
+                        .count();
+                    count > read
+                });
+            },
+        };
+        let ended = run_with_setup(
+            &Content::Server,
+            &paths,
+            &mut FakeReboot::new(&paths),
+            &mut FakeService::default(),
+            QUICK,
+            SetupWait {
+                setup: &mut setup,
+                interval: Duration::from_millis(1),
+                limit: Duration::from_secs(120),
+            },
+        )
+        .expect("the run finishes");
+        assert_eq!(ended, Ended::Finished(deployment));
+        assert_eq!(setup.reads, 4);
+        assert!(dir.file("out.txt").exists(), "the step did not run");
+        let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+        for (values, times) in [
+            (
+                "ImageState is IMAGE_STATE_UNDEPLOYABLE, and SystemSetupInProgress is 1".to_owned(),
+                1,
+            ),
+            (
+                format!("ImageState is {last}, and SystemSetupInProgress is 1"),
+                1,
+            ),
+            (
+                format!("ImageState is {last}, and SystemSetupInProgress is 0"),
+                1,
+            ),
+            ("Windows Setup: ".to_owned(), 3),
+        ] {
+            assert_eq!(count(&log, &values), times, "{values}: {log}");
+        }
+    }
+}
+
+/// At the time limit the deployment fails, with the last values in the reason
+/// that the server gets. No step runs, and the service no longer starts at
+/// boot.
+#[test]
+fn a_wait_that_reaches_the_time_limit_fails_the_deployment_with_the_last_values() {
+    let dir = TestDir::create("deployment-setup");
+    let server = TestServer::start();
+    let out = path(&dir, "out.txt");
+    let steps = vec![command(2, &append(&out, "two"))];
+    let (paths, deployment) =
+        server_deployment(&dir, &server, steps, end_state_vars("CustomerOobe"));
+    std::fs::write(paths.handoff_file(), "").expect("mark the handoff");
+    let mut service = FakeService::default();
+    let error = run_with_setup(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut service,
+        QUICK,
+        SetupWait {
+            setup: &mut FakeSetup {
+                values: vec![("IMAGE_STATE_UNDEPLOYABLE", 1), ("IMAGE_STATE_COMPLETE", 0)],
+                reads: 0,
+                on_read: |_| {},
+            },
+            interval: Duration::from_millis(5),
+            limit: Duration::from_millis(100),
+        },
+    )
+    .expect_err("the wait ends at the time limit");
+    let RunError::Stopped(reason) = error else {
+        panic!("not a failed deployment: {error:?}");
+    };
+    assert!(
+        reason.contains("ImageState is IMAGE_STATE_COMPLETE, and SystemSetupInProgress is 0"),
+        "{reason}"
+    );
+    assert!(!dir.file("out.txt").exists(), "a step ran");
+    assert_eq!(service.calls, [ServiceCall::SetDemandStart]);
+    let requests = server.requests();
+    let result = requests
+        .iter()
+        .find(|request| request.path == route(deployment, "result"))
+        .expect("the server got the result");
+    let result: DeploymentResult = serde_json::from_slice(&result.body).expect("a result");
+    assert_eq!(result, DeploymentResult::Failed { reason });
+}
+
+/// A deployment that `install --config` started has no handoff file, so it
+/// reads no value and waits for nothing.
+#[test]
+fn a_deployment_from_install_does_not_wait_for_windows_setup() {
+    let dir = TestDir::create("deployment-setup");
+    let server = TestServer::start();
+    let steps = vec![set_variable(2, "A", "b")];
+    let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+    let ended = run_with_setup(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+        QUICK,
+        SetupWait::agent(&mut FakeSetup {
+            values: Vec::new(),
+            reads: 0,
+            on_read: |_| panic!("the agent read the state of Windows Setup"),
+        }),
+    )
+    .expect("the run finishes");
+    assert_eq!(ended, Ended::Finished(deployment));
+}
+
+/// The agent cannot tell what to wait for without an end state, so it runs no
+/// step.
+#[test]
+fn a_deployment_from_the_handoff_with_no_end_state_fails() {
+    let dir = TestDir::create("deployment-setup");
+    let server = TestServer::start();
+    let steps = vec![set_variable(2, "A", "b")];
+    let (paths, _) = server_deployment(&dir, &server, steps, Vars::new());
+    std::fs::write(paths.handoff_file(), "").expect("mark the handoff");
+    let error = run_with_settings(
+        &Content::Server,
+        &paths,
+        &mut FakeReboot::new(&paths),
+        &mut FakeService::default(),
+        QUICK,
+    )
+    .expect_err("the run fails");
+    assert!(error.to_string().contains("EndState"), "{error}");
 }

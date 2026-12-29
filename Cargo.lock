@@ -741,6 +741,9 @@ dependencies = [
 [[package]]
 name = "deployarr-inf"
 version = "0.0.0"
+dependencies = [
+ "uuid",
+]
 
 [[package]]
 name = "deployarr-pxe"
@@ -785,6 +788,9 @@ dependencies = [
 [[package]]
 name = "deployarr-smbios"
 version = "0.0.0"
+dependencies = [
+ "uuid",
+]
 
 [[package]]
 name = "deployarr-ui"
