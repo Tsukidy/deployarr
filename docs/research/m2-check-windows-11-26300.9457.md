@@ -8,7 +8,7 @@ Paths in code font that start with `runs/` are relative to `~/deployarr-lab` on 
 
 - The agent registered with the server, received the sample sequence `M1-THREE-RESTARTS`, and finished it through its three restarts. The server shows the deployment as `succeeded` (`runs/779/server/deployments.json`).
 - The agent's log shows each of the 8 enabled steps once, in order. `runs/779/tools/check_log.py` printed `RESULT PASS` (`runs/779/run2/check.txt`). The check file holds its five lines.
-- The web UI showed each step live, on pages that were open before the agent registered or from the moment its deployment appeared ([The UI during the run](#the-ui-during-the-run)).
+- The web UI showed each step in the second that the server received its start, on pages that were open before the agent registered or from the moment its deployment appeared, with no reload. Six of the eight steps showed as the current step. Set the check file and the third restart took about 10 milliseconds each and never showed as the current step ([The UI during the run](#the-ui-during-the-run)).
 - The sequence ran twice, and passed both times. Run 1 has no UI record after its third step, because the session's own watch script stopped ([The two runs](#the-two-runs)). Run 2 is the counted run.
 - No step, agent, or server failure happened, so the run filed no issue.
 
@@ -65,7 +65,7 @@ With `LAB_DISK_FIRST=1`, the sequence took 1 minute 50 seconds, against 14 minut
 
 Two pages were open. The list page stayed on Deployments from before the registration to the end. The other page clicked the new deployment within 0.2 seconds of its first show, and stayed on the deployment's page to the end. Neither page was reloaded after that. Each page's `performance.timeOrigin` stayed the same. An observer in the page noted each change of its text with the browser's clock, which is the server's clock, and the session also read each page's text at least every 1.3 seconds.
 
-`Received` is the server's `received_at` for the step's start and end events, in whole seconds. The last two columns are the first time that the deployment's page showed the start and the end (`runs/779/run2/live.txt`):
+`Received` is the server's `received_at` for the step's start and end events, in whole seconds. The last two columns are the first time that the deployment's page showed the start and the end under the step's name (`runs/779/run2/live.txt`). For less than 10 milliseconds before that, the UI showed the first two steps by their action and node ID, as [Deployments screen](../architecture/web-ui.md#deployments-screen) says it does while the sequence version loads:
 
 | Step | Start received | End received | Page shows the start | Page shows the end |
 | --- | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ Two pages were open. The list page stayed on Deployments from before the registr
 | Write 9 with PowerShell | 14:14:12 | 14:14:26 | 14:14:12.183 | 14:14:26.518 |
 
 - Each step showed in the same second as the server received its start.
-- Six steps showed as the deployment's current step, from their start event to their end event. Set the check file and the third restart took about 10 milliseconds each in the agent's log. The page showed them after they had ended, and the list page never showed them as the current step.
+- Six steps showed as the deployment's current step, from their start event to their end event. Set the check file and the third restart took about 10 milliseconds each in the agent's log. Neither page showed them as the current step. The deployment's page opened after Set the check file had ended. It showed the third restart as not ended for 1 millisecond, probably after the step had ended in the VM (inferred).
 - The first restart's end reached the server only after the restart, 29 seconds later. The UI showed that step as the current one during the restart. In run 1, the end arrived before the restart. [Agent](../architecture/agent.md#agent) says that the events of a run that restarts Windows wait in the queue file.
 - During each restart, the UI kept the deployment at `running`. No `not heard from` showed.
 

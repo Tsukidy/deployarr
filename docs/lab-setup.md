@@ -1173,7 +1173,7 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 ### Register the agent
 
-1. If an earlier run, such as the M1 check, failed on this VM, remove what it left. A finished run leaves no service and no `C:\Deployarr`. The run for #779 ran the command on a VM whose earlier run had finished, so the case of a failed run is inferred, not run:
+1. If an earlier run on this VM failed, or `C:\Deployarr` is still there, remove what it left. A finished run of the current agent leaves no service and no `C:\Deployarr`. The finished M1 check of #658 used an older agent, which left the folder with an empty `scripts` folder. The run for #779 ran the command in that state, so the case of a failed run is inferred, not run:
 
 	```bat
 	C:\deployarr-m2\deployarr-agent.exe remove
