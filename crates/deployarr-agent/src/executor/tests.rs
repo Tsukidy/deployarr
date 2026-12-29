@@ -24,6 +24,8 @@ use crate::process::Exit;
 use crate::testing::{TestDir, command, id, powershell, restart, sequence, set_variable};
 use crate::var::{ChannelError, Stage};
 
+mod environment;
+
 /// The code of a step whose `ContentRef` names no file in the content folder.
 const NOT_FOUND: i32 = ERROR_FILE_NOT_FOUND.to_hresult().0;
 
