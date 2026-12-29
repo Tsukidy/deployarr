@@ -934,6 +934,10 @@ mod tests {
     use crate::testing::{TestDir, script_sequence_json, sequence_json};
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
+    use deployarr_core::action::{
+        BuiltinAction, CheckMode, DiskCheck, ReadinessChecks, ReadinessDefaults,
+    };
+    use deployarr_core::program::{Instr, Program};
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -1265,6 +1269,138 @@ mod tests {
             deployarr_ui::editor::check_findings(&samples[0], &inputs),
         );
         assert_eq!(api.get("/task-sequences").await.1, "[]");
+    }
+
+    /// A sequence whose `check_readiness` step leaves every check unset,
+    /// and whose steps apply a Windows 10 and a Server image.
+    fn readiness_sequence_json() -> String {
+        let mut value: Value =
+            serde_json::from_str(&sequence_json("OS", "Windows 10 or Server", 1)).unwrap();
+        let children = value["root"]["children"].as_array_mut().unwrap();
+        let step = |id: u32, action: Value| {
+            json!({ "step": {
+                "meta": {
+                    "id": format!("00000000-0000-4000-8000-{id:012}"),
+                    "name": "Step",
+                    "enabled": true,
+                    "continue_on_error": false,
+                },
+                "run_in": "win_pe",
+                "action": action,
+            } })
+        };
+        children.insert(0, step(3, json!({ "check_readiness": {} })));
+        children.push(step(4, json!({ "apply_os_image": { "image": "win10" } })));
+        children.push(step(5, json!({ "apply_os_image": { "image": "ws2022" } })));
+        value.to_string()
+    }
+
+    /// The inputs of a server whose config file holds the readiness tables
+    /// `readiness`, with the images of [`readiness_sequence_json`].
+    fn inputs_with_readiness(readiness: &str) -> CheckInputs {
+        let config = crate::Config::parse(
+            &format!(
+                "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n{readiness}"
+            ),
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        let mut inputs = crate::check_inputs(&config);
+        for (image, installation_type, build) in [
+            (
+                "win10",
+                deployarr_core::image::InstallationType::Client,
+                19045,
+            ),
+            (
+                "ws2022",
+                deployarr_core::image::InstallationType::Server,
+                20348,
+            ),
+        ] {
+            inputs.images.insert(
+                image.parse().unwrap(),
+                deployarr_core::image::ImageFacts {
+                    installation_type,
+                    build,
+                },
+            );
+        }
+        inputs
+    }
+
+    #[tokio::test]
+    async fn the_config_s_readiness_defaults_change_the_findings_of_a_save() {
+        let document = readiness_sequence_json();
+        // The two kinds ship the same defaults, so the step may leave each
+        // check unset.
+        let shipped =
+            Api::with_inputs("http-readiness-shipped", false, inputs_with_readiness("")).await;
+        let (status, answer) = shipped.save(&document).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        assert_eq!(answer["saved"]["findings"], json!([]));
+
+        let changed = Api::with_inputs(
+            "http-readiness-changed",
+            false,
+            inputs_with_readiness("[readiness.server]\ndisk = { min_gb = 60, mode = \"fail\" }\n"),
+        )
+        .await;
+        let (status, answer) = changed.save(&document).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        let findings = answer["refused"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{answer}");
+        assert_eq!(findings[0]["path"], "root.children[0]");
+        assert!(
+            findings[0]["message"].as_str().unwrap().contains("`disk`"),
+            "{answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_planned_program_holds_the_config_s_readiness_defaults() {
+        let both = "disk = { min_gb = 60, mode = \"warn\" }\n";
+        let inputs = inputs_with_readiness(&format!(
+            "[readiness.windows_10]\n{both}[readiness.server]\n{both}"
+        ));
+        let api = Api::with_inputs("http-readiness-plan", false, inputs).await;
+        let (status, answer) = api.save(&readiness_sequence_json()).await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let record =
+            pre_staged::parse(&format!(r#"{{"mac": "{PC_MAC}", "task_sequence": "OS"}}"#)).unwrap();
+        pre_staged::create(&api.pool, record).await.unwrap();
+
+        let (status, answer) = api.register(&[PC_MAC]).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        let program: Program =
+            serde_json::from_value(answer["registered"]["program"].clone()).unwrap();
+        let checks = program
+            .instrs()
+            .iter()
+            .find_map(|instr| match instr {
+                Instr::Exec {
+                    action: BuiltinAction::CheckReadiness { checks },
+                    ..
+                } => Some(checks),
+                Instr::Enter { .. } | Instr::Exec { .. } => None,
+            })
+            .unwrap();
+        let shipped = ReadinessDefaults::default().server;
+        assert_eq!(
+            *checks,
+            ReadinessChecks {
+                memory: Some(shipped.memory),
+                disk: Some(DiskCheck {
+                    min_gb: 60,
+                    mode: CheckMode::Warn,
+                }),
+                processor: Some(shipped.processor),
+                uefi: Some(shipped.uefi),
+                tpm_2_0: Some(shipped.tpm_2_0),
+                secure_boot: Some(shipped.secure_boot),
+            }
+        );
     }
 
     /// `document` with spaces after it, `bytes` long in all.

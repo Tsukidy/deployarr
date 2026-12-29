@@ -89,11 +89,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         admin_allow_remote: config.admin_allow_remote,
         ui_dir: config.ui_dir.clone(),
         content,
-        // The server stores no images, add-ons, or readiness settings yet,
-        // so the save check and planning read an empty catalog, no images,
-        // and the built-in readiness defaults. The tickets that store them
-        // fill them in here.
-        check_inputs: Arc::new(CheckInputs::default()),
+        check_inputs: Arc::new(check_inputs(config)),
         live: monitor::Live::default(),
     };
     let live = state.live.clone();
@@ -119,6 +115,17 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         pool,
         live,
     })
+}
+
+/// What the save check and planning read besides a sequence: the config's
+/// readiness defaults. The server stores no images or add-ons yet, so the
+/// images and the catalog are empty. The tickets that store them fill them
+/// in here.
+fn check_inputs(config: &Config) -> CheckInputs {
+    CheckInputs {
+        readiness: config.readiness.clone(),
+        ..CheckInputs::default()
+    }
 }
 
 /// Returns the CA certificate in PEM form. Creates the CA first if the
@@ -295,6 +302,25 @@ mod tests {
         .unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\n[]"), "{response}");
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_check_inputs_route_answers_the_config_s_readiness_defaults() {
+        let dir = TestDir::create("server-readiness");
+        let mut config = dir.config();
+        config.readiness.server.memory.min_mib = 8192;
+        let server = start(&config).await.unwrap();
+        let response = get(
+            server.local_addrs()[0],
+            ca_client(&dir),
+            "/api/v1/admin/check-inputs",
+        )
+        .await
+        .unwrap();
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        let inputs: CheckInputs = serde_json::from_str(body).unwrap();
+        assert_eq!(inputs.readiness, config.readiness);
         server.shutdown().await;
     }
 
