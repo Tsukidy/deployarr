@@ -99,8 +99,6 @@ Check:
 - The crash test at every step boundary includes a `ServerCall` step and a step with files. Each resumed run ends in the same state, and the fake server sees one effective call per node.
 - After an `AddProvisioningPackage` step, its private folder is gone, and no log line and no variable holds the package's bytes. A `RunCommand` that follows finds no package in its own step folder, and a `ServerCall` after that sends nothing of the package (item 9).
 
-The PXE prototype from M4 runs in parallel with this milestone, because it is the largest unknown and depends on nothing else.
-
 ### M2. Server core
 
 Scope:
