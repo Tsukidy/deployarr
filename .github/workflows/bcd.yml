@@ -171,9 +171,8 @@ jobs:
             $committed = bcdedit /enum all /v /store $store
             if ($LASTEXITCODE -ne 0) { throw "bcdedit /enum failed for the committed $name template" }
             $fresh = Get-Content "evidence/template-$name.txt"
-            $difference = Compare-Object $fresh $committed -CaseSensitive
-            if ($difference) {
-              $difference | ForEach-Object {
+            if (($fresh -join "`n") -cne ($committed -join "`n")) {
+              Compare-Object $fresh $committed -CaseSensitive | ForEach-Object {
                 $side = if ($_.SideIndicator -eq '<=') { 'fresh    ' } else { 'committed' }
                 Write-Host "$name ${side}: $($_.InputObject)"
               }
