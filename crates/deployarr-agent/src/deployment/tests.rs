@@ -10,19 +10,19 @@ use std::time::{Duration, Instant};
 
 use deployarr_core::action::ReadinessDefaults;
 use deployarr_core::agent_api::{
-    Credential, DeploymentResult, EventBatch, ManifestEntry, NumberedEvent, Sha256,
+    Credential, DeploymentResult, EventBatch, ManifestEntry, NumberedEvent, Registered, Sha256,
 };
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
-use deployarr_core::program::Instr;
+use deployarr_core::program::{Instr, Program};
 use deployarr_core::sequence::{AuthoredSequence, NodeId};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_engine::{DeploymentId, FileStorage, RunState, StepOutcome, StepResult, load, save};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, new_deployment_id,
-    remove, run, run_with_settings, run_with_setup, undo_create,
+    CreateError, DeploymentLock, Ended, LOG_FILE, Paths, RunError, create, create_from_server,
+    log_length, new_deployment_id, remove, run, run_with_settings, run_with_setup, undo_create,
 };
 use crate::content::{Content, ContentFolder};
 use crate::folder::{self, FolderError, Reason};
@@ -1136,9 +1136,21 @@ const QUICK: Settings = Settings {
     },
 };
 
-/// A deployment that `server` sent, as `install --config` leaves it: the
-/// agent config file's copy, the credential with an empty manifest, and the
-/// first state of these steps with `vars`.
+/// The program of a task sequence with these steps.
+fn program(children: Vec<Json>) -> Program {
+    let sequence = AuthoredSequence::from_json(&sequence(children)).expect("the sequence parses");
+    plan(
+        &sequence,
+        &Expansions::new(),
+        &Images::new(),
+        &ReadinessDefaults::default(),
+    )
+    .expect("the sequence plans")
+}
+
+/// A deployment that `server` sent, as an `install --config` with no record of
+/// the log's start leaves it: the agent config file's copy, the credential
+/// with an empty manifest, and the first state of these steps with `vars`.
 fn server_deployment(
     dir: &TestDir,
     server: &TestServer,
@@ -1152,17 +1164,11 @@ fn server_deployment(
     ServerFile {
         credential: Credential::from_random_bytes([7; 32]),
         manifest: Vec::new(),
+        log_start: None,
     }
     .write(&paths.server_file())
     .expect("write the server file");
-    let sequence = AuthoredSequence::from_json(&sequence(children)).expect("the sequence parses");
-    let program = plan(
-        &sequence,
-        &Expansions::new(),
-        &Images::new(),
-        &ReadinessDefaults::default(),
-    )
-    .expect("the sequence plans");
+    let program = program(children);
     // The tests run at the same time, and the deployment's mutex is global, so
     // each deployment needs its own ID.
     let deployment = new_deployment_id().expect("make a deployment ID");
@@ -1211,6 +1217,7 @@ fn a_run_from_a_folder_refuses_a_deployment_that_the_server_sent_and_changes_not
             sha256,
             size: 987_654_321,
         }],
+        log_start: None,
     }
     .write(&paths.server_file())
     .expect("write the server file");
@@ -2151,4 +2158,180 @@ fn a_deployment_from_the_handoff_with_no_end_state_fails() {
     )
     .expect_err("the run fails");
     assert!(error.to_string().contains("EndState"), "{error}");
+}
+
+/// Lines of an earlier deployment in the CMTrace log.
+const EARLIER: &str = "<![LOG[Deployment 9655dd7a runs from instruction 0]LOG]!>\r\n<![LOG[Deployment 9655dd7a finished]LOG]!>\r\n";
+
+/// Writes [`EARLIER`] to the CMTrace log, and nothing else.
+fn earlier_log(paths: &Paths) {
+    folder::ensure(&paths.log).expect("make the log folder");
+    std::fs::write(paths.log.join(LOG_FILE), EARLIER).expect("write the earlier lines");
+}
+
+/// Creates a deployment of these steps with [`create_from_server`], beside a
+/// log that already holds [`EARLIER`].
+fn install_beside_an_earlier_log(
+    dir: &TestDir,
+    server: &TestServer,
+    children: Vec<Json>,
+) -> (Paths, DeploymentId) {
+    let paths = Paths::in_folder(dir.path());
+    earlier_log(&paths);
+    let config = dir.file("agent.toml");
+    std::fs::write(&config, server.agent_config()).expect("write the agent config file");
+    let deployment = create_from_server(&config, &paths, |_| {
+        Ok(Registered {
+            deployment_id: new_deployment_id().expect("make a deployment ID"),
+            program: program(children),
+            variables: Vars::new(),
+            manifest: Vec::new(),
+            credential: Credential::from_random_bytes([7; 32]),
+        })
+    })
+    .expect("create the deployment");
+    (paths, deployment)
+}
+
+/// Runs the server's deployment in `paths` once.
+fn run_server_deployment(paths: &Paths, reboot: &mut FakeReboot) -> Result<Ended, RunError> {
+    run_with_settings(
+        &Content::Server,
+        paths,
+        reboot,
+        &mut FakeService::default(),
+        QUICK,
+    )
+}
+
+/// The log that the server got for `deployment`, once.
+fn uploaded_log(server: &TestServer, deployment: DeploymentId) -> String {
+    let uploads: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == route(deployment, "log"))
+        .collect();
+    assert_eq!(uploads.len(), 1, "{uploads:?}");
+    String::from_utf8(uploads[0].body.clone()).expect("the uploaded log is UTF-8")
+}
+
+/// Asserts that `upload` holds each line that the log on the PC gained after
+/// [`EARLIER`], from the first one to the line that says that `deployment`
+/// finished, and that the log on the PC still holds [`EARLIER`].
+fn assert_only_this_deployments_lines(paths: &Paths, deployment: DeploymentId, upload: &str) {
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    let own = log
+        .strip_prefix(EARLIER)
+        .expect("the log on the PC starts with the earlier deployment's lines");
+    assert!(!upload.is_empty(), "the upload is empty");
+    assert!(own.starts_with(upload), "{upload}\nThe log:\n{log}");
+    let last = upload.lines().last().expect("the upload has a line");
+    assert!(
+        last.contains(&format!("Deployment {} finished", deployment.0)),
+        "{upload}"
+    );
+}
+
+#[test]
+fn the_uploaded_log_holds_no_line_of_an_earlier_deployment() {
+    let dir = TestDir::create("deployment-log-start");
+    let server = TestServer::start();
+    let steps = vec![set_variable(2, "A", "b")];
+    let (paths, deployment) = install_beside_an_earlier_log(&dir, &server, steps);
+    assert_eq!(
+        run_server_deployment(&paths, &mut FakeReboot::new(&paths)).expect("the run finishes"),
+        Ended::Finished(deployment)
+    );
+    let upload = uploaded_log(&server, deployment);
+    assert_only_this_deployments_lines(&paths, deployment, &upload);
+    assert_eq!(count(&upload, "runs from instruction 0"), 1, "{upload}");
+}
+
+#[test]
+fn the_uploaded_log_holds_the_lines_from_before_and_after_a_restart() {
+    let dir = TestDir::create("deployment-log-start");
+    let server = TestServer::start();
+    let steps = vec![restart(2, "installed_os"), set_variable(3, "A", "b")];
+    let (paths, deployment) = install_beside_an_earlier_log(&dir, &server, steps);
+    let mut reboot = FakeReboot::new(&paths);
+    assert_eq!(
+        run_server_deployment(&paths, &mut reboot).expect("the run restarts Windows"),
+        Ended::Restarting(deployment)
+    );
+    reboot.restart_windows();
+    assert_eq!(
+        run_server_deployment(&paths, &mut reboot).expect("the run finishes"),
+        Ended::Finished(deployment)
+    );
+    let upload = uploaded_log(&server, deployment);
+    assert_only_this_deployments_lines(&paths, deployment, &upload);
+    assert_eq!(count(&upload, "runs from instruction"), 2, "{upload}");
+    let restarts = format!(
+        "Deployment {} restarts Windows, and goes on after the restart",
+        deployment.0
+    );
+    assert_eq!(count(&upload, &restarts), 1, "{upload}");
+}
+
+/// The place in the file decides which deployment a line belongs to, because
+/// the line need not name it.
+#[test]
+fn the_uploaded_log_holds_an_error_that_names_no_deployment() {
+    let dir = TestDir::create("deployment-log-start");
+    let server = TestServer::start();
+    let steps = vec![set_variable(2, "A", "b")];
+    let (paths, deployment) = install_beside_an_earlier_log(&dir, &server, steps);
+    let state_file = paths.state.join(FileStorage::STATE);
+    let state = std::fs::read(&state_file).expect("read the state file");
+    std::fs::write(&state_file, "{").expect("break the state file");
+    let error = run_server_deployment(&paths, &mut FakeReboot::new(&paths))
+        .expect_err("the state file does not load");
+    assert!(matches!(error, RunError::Load(_)), "{error:?}");
+    let error = error.to_string();
+    assert!(!error.contains(&deployment.0.to_string()), "{error}");
+    std::fs::write(&state_file, state).expect("write the state file again");
+
+    assert_eq!(
+        run_server_deployment(&paths, &mut FakeReboot::new(&paths)).expect("the run finishes"),
+        Ended::Finished(deployment)
+    );
+    let upload = uploaded_log(&server, deployment);
+    assert_only_this_deployments_lines(&paths, deployment, &upload);
+    assert_eq!(count(&upload, "cannot load the state file"), 1, "{upload}");
+}
+
+/// An earlier agent version left no record, and a log that is shorter than the
+/// record is not the file that the install saw.
+#[test]
+fn the_whole_log_is_uploaded_without_a_record_that_fits_it() {
+    for log_start in [None, Some(1 << 30)] {
+        let dir = TestDir::create("deployment-log-start");
+        let server = TestServer::start();
+        let steps = vec![set_variable(2, "A", "b")];
+        let (paths, deployment) = server_deployment(&dir, &server, steps, Vars::new());
+        earlier_log(&paths);
+        ServerFile {
+            log_start,
+            ..ServerFile::read(&paths.server_file()).expect("read the server file")
+        }
+        .write(&paths.server_file())
+        .expect("write the server file");
+        assert_eq!(
+            run_server_deployment(&paths, &mut FakeReboot::new(&paths)).expect("the run finishes"),
+            Ended::Finished(deployment)
+        );
+        let upload = uploaded_log(&server, deployment);
+        let own = upload.strip_prefix(EARLIER).expect("the whole log");
+        assert_only_this_deployments_lines(&paths, deployment, own);
+    }
+}
+
+#[test]
+fn a_log_length_is_0_with_no_file_and_nothing_when_it_cannot_be_read() {
+    let dir = TestDir::create("deployment-log-start");
+    let file = dir.file(LOG_FILE);
+    assert_eq!(log_length(&file), Some(0));
+    std::fs::write(&file, EARLIER).expect("write the log");
+    assert_eq!(log_length(&file), Some(EARLIER.len() as u64));
+    assert_eq!(log_length(&dir.file("no\0path")), None);
 }
