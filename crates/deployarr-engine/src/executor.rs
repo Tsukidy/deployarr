@@ -8,7 +8,7 @@ use deployarr_core::action::{
     UnattendTemplateId, UpdateExclusion, UpdateSource, UpdateTimeouts,
 };
 use deployarr_core::program::Author;
-use deployarr_core::sequence::NodeId;
+use deployarr_core::sequence::{NodeId, RunIn};
 use deployarr_core::store::{HostSecretError, ReadOnlyError, Sensitivity, SetSource, Value, Var};
 use deployarr_core::variable::VarName;
 
@@ -165,17 +165,19 @@ pub struct StepVars<'a> {
     storage: &'a mut dyn Storage,
     node: NodeId,
     author: Author,
+    run_in: RunIn,
     sink: &'a mut dyn EventSink,
     save_failed: Option<SaveError>,
 }
 
 impl<'a> StepVars<'a> {
-    /// A handle for step `node`, which `author` wrote, and whose
-    /// `in_flight` the engine has set and saved in `state`.
+    /// A handle for step `node`, which `author` wrote and which has
+    /// `run_in`, and whose `in_flight` the engine has set and saved in
+    /// `state`.
     pub(crate) fn new(
         state: &'a mut RunState,
         storage: &'a mut dyn Storage,
-        (node, author): (NodeId, Author),
+        (node, author, run_in): (NodeId, Author, RunIn),
         sink: &'a mut dyn EventSink,
     ) -> Self {
         Self {
@@ -183,6 +185,7 @@ impl<'a> StepVars<'a> {
             storage,
             node,
             author,
+            run_in,
             sink,
             save_failed: None,
         }
@@ -192,6 +195,12 @@ impl<'a> StepVars<'a> {
     /// run then stops with [`crate::Stop::SaveFailed`] after the step returns.
     pub(crate) fn save_failed(&self) -> Option<SaveError> {
         self.save_failed
+    }
+
+    /// The step's `run_in`. The engine does not know which environment it runs
+    /// in, so the executor refuses a step that belongs in the other one.
+    pub fn run_in(&self) -> RunIn {
+        self.run_in
     }
 
     /// The variable `name`, whatever it holds, for the executor's own code.
