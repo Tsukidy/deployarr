@@ -56,6 +56,8 @@ use crate::pxe_settings;
 use crate::reports::{self, Ended};
 use crate::sequences;
 
+mod deployment_records;
+
 /// The prefix of every admin API route. The `v1` changes only when a route
 /// changes in a way that breaks a client.
 pub const ADMIN_API: &str = "/api/v1/admin";
@@ -143,6 +145,7 @@ pub fn router(state: AppState) -> Router {
             get(stream_deployment_events),
         )
         .route("/deployments/{id}/end", put(end_deployment))
+        .merge(deployment_records::routes())
         // A path under the admin API that names no route gets 404, not the
         // web UI's page.
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -1029,6 +1032,8 @@ mod tests {
     use deployarr_core::program::{Instr, Program};
     use serde_json::{Value, json};
     use tower::ServiceExt;
+
+    mod deployment_records;
 
     const LOOPBACK_V4: &str = "127.0.0.1:50000";
     const LOOPBACK_V6: &str = "[::1]:50000";
