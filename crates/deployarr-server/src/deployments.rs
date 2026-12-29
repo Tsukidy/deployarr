@@ -27,11 +27,17 @@
 //! Each deployment has a random [`Credential`]. The server stores only its
 //! SHA-256, and [`authorize`] checks a credential against it and records
 //! the agent's first call.
+//!
+//! An admin ends a running deployment whose agent is gone with
+//! [`end_by_admin`]. Its credential then stops working, and the PC's next
+//! registration plans a new deployment.
 
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
+use deployarr_core::agent_api::{
+    Credential, DeploymentResult, FailedDeployment, ManifestEntry, Registered, Sha256,
+};
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::plan::{Expansions, plan};
@@ -48,11 +54,15 @@ use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
 use crate::pki;
 use crate::pre_staged::{self, MacAddress, Record};
+use crate::reports;
 use crate::sequences;
 
 /// How many times a registration looks for a running deployment again when
 /// another registration of the same PC created or ended one first.
 const REGISTER_ATTEMPTS: usize = 8;
+
+/// The error of a deployment that an admin ended.
+pub const ENDED_BY_ADMIN: &str = "an admin ended the deployment";
 
 /// What a registration did.
 #[derive(Debug)]
@@ -465,8 +475,22 @@ async fn manifest(pool: &SqlitePool, id: &str) -> anyhow::Result<Vec<ManifestEnt
         .collect()
 }
 
-/// Whether `credential` is the credential of the deployment `id`. A
-/// deployment that the server does not hold has no credential.
+/// A call that held its deployment's credential when [`authorize`] checked
+/// it.
+///
+/// An admin can end the deployment after that check, while the server still
+/// reads the call's body. So each write of a report matches both fields, and
+/// writes nothing once the credential has stopped working.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller {
+    pub id: Uuid,
+    /// The stored hash of the credential that the call holds.
+    pub credential_sha256: Sha256,
+}
+
+/// The call that holds `credential`, when it is the credential of the
+/// deployment `id`. A deployment that the server does not hold has no
+/// credential.
 ///
 /// The first call that the credential authorizes marks it used, so a later
 /// registration of the PC cannot replace it.
@@ -474,7 +498,7 @@ pub async fn authorize(
     pool: &SqlitePool,
     id: Uuid,
     credential: &Credential,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<Caller>> {
     let stored: Option<(String, bool)> =
         sqlx::query_as("SELECT credential_sha256, credential_used FROM deployments WHERE id = ?")
             .bind(id.to_string())
@@ -482,7 +506,7 @@ pub async fn authorize(
             .await
             .context("read a deployment's credential hash")?;
     let Some((stored, used)) = stored else {
-        return Ok(false);
+        return Ok(None);
     };
     let stored: Sha256 = stored
         .parse()
@@ -495,11 +519,12 @@ pub async fn authorize(
         .zip(given.as_bytes())
         .fold(0, |differ, (a, b)| differ | (a ^ b));
     if differ != 0 {
-        return Ok(false);
+        return Ok(None);
     }
     if !used {
-        // The update matches the hash too, so a registration that replaced
-        // the credential since the read leaves this call refused.
+        // The update matches the hash too, so a registration or an admin
+        // that replaced the credential since the read leaves this call
+        // refused.
         let marked = sqlx::query(
             "UPDATE deployments SET credential_used = 1 \
              WHERE id = ? AND credential_sha256 = ?",
@@ -511,10 +536,51 @@ pub async fn authorize(
         .map_err(db::write_error)
         .context("record a deployment's first call")?;
         if marked.rows_affected() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(Caller {
+        id,
+        credential_sha256: given,
+    }))
+}
+
+/// Ends the deployment `id` as Failed, when it is still running, with the
+/// error [`ENDED_BY_ADMIN`]. Returns how the deployment ended, which is its
+/// earlier result when it had already ended. `None` when the server does not
+/// hold it.
+///
+/// Its credential stops working in the same write, so no report can come
+/// between the two. A deployment that had already ended keeps its
+/// credential, because its agent can still send its log.
+pub async fn end_by_admin(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<DeploymentResult>> {
+    // The hash of a credential that nobody gets, so no call matches it.
+    let nobodys = credential_hash(&new_credential()?);
+    let updated = sqlx::query(
+        "UPDATE deployments SET state = 'failed', error = ?, credential_sha256 = ? \
+         WHERE id = ? AND state = 'running'",
+    )
+    .bind(ENDED_BY_ADMIN)
+    .bind(nobodys.to_string())
+    .bind(id.to_string())
+    .execute(pool)
+    .await
+    .map_err(db::write_error)
+    .context("end a deployment for an admin")?;
+    if updated.rows_affected() == 1 {
+        return Ok(Some(DeploymentResult::Failed {
+            reason: ENDED_BY_ADMIN.to_owned(),
+        }));
+    }
+    let stored: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT state, error FROM deployments WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(pool)
+            .await
+            .context("read a deployment's result")?;
+    stored
+        .map(|(state, error)| reports::stored_result(id, &state, error))
+        .transpose()
 }
 
 /// Whether the manifest of the deployment `id` holds a blob with `sha256`.
@@ -742,13 +808,19 @@ mod tests {
         };
 
         let id = registered.deployment_id.0;
-        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
-        let other = Credential::from_random_bytes([7; 32]);
-        assert!(!authorize(&pool, id, &other).await.unwrap());
         assert!(
-            !authorize(&pool, Uuid::nil(), &registered.credential)
+            authorize(&pool, id, &registered.credential)
                 .await
                 .unwrap()
+                .is_some()
+        );
+        let other = Credential::from_random_bytes([7; 32]);
+        assert!(authorize(&pool, id, &other).await.unwrap().is_none());
+        assert!(
+            authorize(&pool, Uuid::nil(), &registered.credential)
+                .await
+                .unwrap()
+                .is_none()
         );
         // The agent has made a call, so a repeated registration gets no new
         // credential, and the agent's credential keeps working.
@@ -764,7 +836,12 @@ mod tests {
             matches!(again, Outcome::Running(running) if running.0 == id),
             "{again:?}"
         );
-        assert!(authorize(&pool, id, &registered.credential).await.unwrap());
+        assert!(
+            authorize(&pool, id, &registered.credential)
+                .await
+                .unwrap()
+                .is_some()
+        );
         pool.close().await;
     }
 
@@ -791,12 +868,14 @@ mod tests {
         // The agent reports a failure whose reason is the text of the plan
         // error that comes next.
         let error = ManifestError::Unknown(name.clone()).to_string();
-        let reason = deployarr_core::agent_api::DeploymentResult::Failed {
+        let reason = DeploymentResult::Failed {
             reason: error.clone(),
         };
-        crate::reports::end(&pool, ran.deployment_id.0, &reason)
+        let caller = authorize(&pool, ran.deployment_id.0, &ran.credential)
             .await
+            .unwrap()
             .unwrap();
+        reports::end(&pool, caller, &reason).await.unwrap();
         // The server offers no content delete yet, so the test removes the
         // file from the library itself, and the next plan fails.
         sqlx::query("DELETE FROM content_library WHERE name = ?")
@@ -836,7 +915,7 @@ mod tests {
         })
         .await;
 
-        assert!(authorized);
+        assert!(authorized.is_some());
         pool.close().await;
     }
 }

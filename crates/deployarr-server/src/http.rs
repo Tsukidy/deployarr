@@ -8,7 +8,8 @@
 //!
 //! Two admin routes stream server-sent events: changes to the deployment
 //! list, and the new events of one deployment. Each agent API write that
-//! they show wakes them through [`monitor::Live`].
+//! they show wakes them through [`monitor::Live`], and so does an admin who
+//! ends a deployment.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -45,7 +46,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
 use crate::content::{self, Sha256};
-use crate::deployments::{self, Outcome};
+use crate::deployments::{self, Caller, Outcome};
 use crate::monitor;
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, MacAddress, Refusal};
@@ -125,6 +126,7 @@ pub fn router(state: AppState) -> Router {
             "/deployments/{id}/events/stream",
             get(stream_deployment_events),
         )
+        .route("/deployments/{id}/end", put(end_deployment))
         // A path under the admin API that names no route gets 404, not the
         // web UI's page.
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -437,20 +439,16 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
-/// The deployment whose ID is `id`, when the request holds its credential.
-/// Otherwise the response to send: 401, whether or not the server holds the
-/// deployment.
-async fn authorized(
-    state: &AppState,
-    headers: &HeaderMap,
-    id: &str,
-) -> Result<uuid::Uuid, Response> {
+/// The call on the deployment whose ID is `id`, when the request holds its
+/// credential. Otherwise the response to send: 401, whether or not the
+/// server holds the deployment.
+async fn authorized(state: &AppState, headers: &HeaderMap, id: &str) -> Result<Caller, Response> {
     let (Some(credential), Ok(id)) = (bearer(headers), uuid::Uuid::try_parse(id)) else {
         return Err(unauthorized());
     };
     match deployments::authorize(&state.pool, id, &credential).await {
-        Ok(true) => Ok(id),
-        Ok(false) => Err(unauthorized()),
+        Ok(Some(caller)) => Ok(caller),
+        Ok(None) => Err(unauthorized()),
         Err(error) => Err(internal(&error)),
     }
 }
@@ -465,14 +463,14 @@ async fn get_blob(
     Path((id, sha256)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     let Ok(sha256) = sha256.parse::<Sha256>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match deployments::holds_blob(&state.pool, id, &sha256).await {
+    match deployments::holds_blob(&state.pool, caller.id, &sha256).await {
         Ok(true) => {}
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => return internal(&error),
@@ -520,8 +518,8 @@ async fn post_events(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     if !is_json(request.headers()) {
@@ -545,11 +543,19 @@ async fn post_events(
             format!("an event's number is at most {}", i64::MAX),
         );
     }
-    match reports::record_events(&state.pool, id, &batch.events, OffsetDateTime::now_utc()).await {
-        Ok(()) => {
+    match reports::record_events(
+        &state.pool,
+        caller,
+        &batch.events,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    {
+        Ok(true) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(false) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -562,15 +568,16 @@ async fn post_heartbeat(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let id = match authorized(&state, &headers, &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, &headers, &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
-    match reports::heartbeat(&state.pool, id, OffsetDateTime::now_utc()).await {
-        Ok(()) => {
+    match reports::heartbeat(&state.pool, caller, OffsetDateTime::now_utc()).await {
+        Ok(true) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(false) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -587,8 +594,8 @@ async fn put_result(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     if !is_json(request.headers()) {
@@ -602,13 +609,14 @@ async fn put_result(
         Ok(result) => result,
         Err((path, message)) => return unreadable(path, message),
     };
-    match reports::end(&state.pool, id, &result).await {
+    match reports::end(&state.pool, caller, &result).await {
         Ok(Ended::Now) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ended::Already) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ended::Otherwise(stored)) => json(StatusCode::CONFLICT, &stored),
+        Ok(Ended::Unauthorized) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -625,8 +633,8 @@ async fn put_log(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let id = match authorized(&state, request.headers(), &id).await {
-        Ok(id) => id,
+    let caller = match authorized(&state, request.headers(), &id).await {
+        Ok(caller) => caller,
         Err(response) => return response,
     };
     let log = match Limited::new(request.into_body(), LOG_LIMIT).collect().await {
@@ -636,8 +644,9 @@ async fn put_log(
         }
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    match reports::store_log(&state.pool, id, &log, OffsetDateTime::now_utc()).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match reports::store_log(&state.pool, caller, &log, OffsetDateTime::now_utc()).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -849,6 +858,27 @@ async fn stream_deployment_events(
             }
         }
     }))
+}
+
+/// `PUT /deployments/{id}/end`: ends a running deployment as Failed, as
+/// [`deployments::end_by_admin`] says. Answers 200 with how the deployment
+/// ended, as a [`DeploymentResult`]. A deployment that had already ended
+/// does not change, and the answer holds its result. 404 when the server
+/// holds no such deployment. The request needs no body.
+///
+/// It is a `PUT` for the reason that [`upload_content`] gives.
+async fn end_deployment(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Ok(id) = uuid::Uuid::try_parse(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match deployments::end_by_admin(&state.pool, id).await {
+        Ok(Some(result)) => {
+            state.live.mark_changed();
+            json(StatusCode::OK, &result)
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => internal(&error),
+    }
 }
 
 /// A refusal of a pre-staged record, written as `{"refused": {"path",
@@ -3441,5 +3471,219 @@ mod tests {
                 .unwrap();
             assert!(end.is_none(), "{end:?}");
         }
+    }
+
+    impl Api {
+        /// Ends the deployment `id` from the admin API.
+        async fn end(&self, id: &Value) -> (StatusCode, Value) {
+            let path = format!("/deployments/{}/end", id.as_str().unwrap());
+            let (status, body) = self.send(Method::PUT, &path, "", LOOPBACK_V4).await;
+            (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+        }
+    }
+
+    /// The answer of the end route for a deployment that it ended.
+    fn ended_by_admin() -> Value {
+        json!({ "failed": { "reason": "an admin ended the deployment" } })
+    }
+
+    #[tokio::test]
+    async fn an_admin_ends_a_deployment_before_or_after_its_agents_first_call() {
+        for (label, called) in [("http-end-unused", false), ("http-end-used", true)] {
+            let api = Api::with_record(label, "[]", json!([])).await;
+            let first = api.registered(&[PC_MAC]).await;
+            if called {
+                api.heartbeat(&first).await;
+                let (status, _) = api.register(&[PC_MAC]).await;
+                assert_eq!(status, StatusCode::CONFLICT);
+            }
+
+            let answer = api.end(&first["deployment_id"]).await;
+
+            assert_eq!(answer, (StatusCode::OK, ended_by_admin()), "{label}");
+            let (state, error, _, _) = api.reported(&first).await;
+            assert_eq!(state, "failed", "{label}");
+            assert_eq!(error.as_deref(), Some("an admin ended the deployment"));
+            // The PC's next registration plans a new deployment, whose
+            // credential works.
+            let (status, answer) = api.register(&[PC_MAC]).await;
+            assert_eq!(status, StatusCode::CREATED, "{label}: {answer}");
+            let next = &answer["registered"];
+            assert_ne!(next["deployment_id"], first["deployment_id"]);
+            assert_ne!(next["credential"], first["credential"]);
+            api.heartbeat(next).await;
+            // The end of the first deployment, sent again, leaves the new
+            // one running.
+            let again = api.end(&first["deployment_id"]).await;
+            assert_eq!(again, (StatusCode::OK, ended_by_admin()));
+            assert_eq!(api.reported(next).await.0, "running");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_report_on_a_deployment_that_an_admin_ended_gets_401() {
+        let api = Api::with_record("http-end-late", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        let id = &registered["deployment_id"];
+        let bearer = bearer_of(&registered);
+        api.send_events(&registered, &step_batch(&[(0, "start")]))
+            .await;
+        // A time that no later heartbeat could write.
+        sqlx::query("UPDATE deployments SET last_heartbeat_at = 7")
+            .execute(&api.pool)
+            .await
+            .unwrap();
+        api.end(id).await;
+        let events = api.events_of(&registered).await;
+        let batch = step_batch(&[(1, "end")]);
+        let succeeded = json!("succeeded").to_string();
+        let same = ended_by_admin().to_string();
+
+        for (method, route, body) in [
+            (Method::POST, "events", batch.as_bytes()),
+            (Method::POST, "heartbeat", b"".as_slice()),
+            (Method::PUT, "result", succeeded.as_bytes()),
+            (Method::PUT, "result", same.as_bytes()),
+            (Method::PUT, "log", b"a log".as_slice()),
+        ] {
+            let (status, _) = api
+                .report(
+                    method,
+                    id,
+                    route,
+                    body,
+                    Some("application/json"),
+                    Some(&bearer),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+        }
+
+        assert_eq!(api.events_of(&registered).await, events);
+        assert_eq!(
+            api.reported(&registered).await,
+            (
+                "failed".to_owned(),
+                Some("an admin ended the deployment".to_owned()),
+                Some(7),
+                None
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_report_whose_body_arrives_after_an_admins_end_gets_401() {
+        let api = Api::with_record("http-end-during-report", "[]", json!([])).await;
+        let batch = step_batch(&[(1, "end")]);
+        for (method, route, body) in [
+            (Method::POST, "events", batch),
+            (Method::PUT, "result", json!("succeeded").to_string()),
+            (Method::PUT, "log", "a log".to_owned()),
+        ] {
+            let registered = api.registered(&[PC_MAC]).await;
+            let id: uuid::Uuid = registered["deployment_id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let pool = api.pool.clone();
+            // The route checks the credential before it reads the body, so
+            // the admin ends the deployment between the two.
+            let body = Body::from_stream(stream::once(async move {
+                deployments::end_by_admin(&pool, id).await.unwrap();
+                Ok::<_, Infallible>(body)
+            }));
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("{AGENT_API}/deployments/{id}/{route}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, bearer_of(&registered))
+                .body(body)
+                .unwrap();
+
+            let (status, _) = api.agent(request).await;
+
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+            assert_eq!(api.events_of(&registered).await, [], "{route}");
+            assert_eq!(
+                api.reported(&registered).await,
+                (
+                    "failed".to_owned(),
+                    Some("an admin ended the deployment".to_owned()),
+                    None,
+                    None
+                ),
+                "{route}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_deployment_that_has_ended_changes_nothing() {
+        for (label, result, state, error) in [
+            ("http-end-succeeded", json!("succeeded"), "succeeded", None),
+            (
+                "http-end-failed",
+                json!({ "failed": { "reason": "step 2 failed" } }),
+                "failed",
+                Some("step 2 failed"),
+            ),
+        ] {
+            let api = Api::with_record(label, "[]", json!([])).await;
+            let registered = api.registered(&[PC_MAC]).await;
+            let id = &registered["deployment_id"];
+            api.send_result(&registered, &result).await;
+            let credentials = api.credentials().await;
+
+            assert_eq!(api.end(id).await, (StatusCode::OK, result), "{label}");
+
+            let error = error.map(str::to_owned);
+            let stored = api.reported(&registered).await;
+            assert_eq!(stored, (state.to_owned(), error, None, None));
+            assert_eq!(api.credentials().await, credentials);
+            // The agent uploads its log after it reports its result.
+            let bearer = bearer_of(&registered);
+            let (status, _) = api
+                .report(Method::PUT, id, "log", b"a log", None, Some(&bearer))
+                .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_route_refuses_an_unknown_deployment_and_a_remote_client() {
+        let api = Api::with_record("http-end-refused", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        for unknown in ["00000000-0000-4000-8000-0000000000ff", "not-an-id"] {
+            let (status, _) = api.end(&json!(unknown)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
+        }
+        let id = registered["deployment_id"].as_str().unwrap();
+        let path = format!("/deployments/{id}/end");
+        let (status, _) = api.send(Method::PUT, &path, "", REMOTE_V4).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(api.reported(&registered).await.0, "running");
+    }
+
+    #[tokio::test]
+    async fn the_list_stream_sends_a_deployment_that_an_admin_ended() {
+        let api = Api::with_record("http-end-stream", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        api.send_events(&registered, &step_batch(&[(0, "start")]))
+            .await;
+        let mut list = api.stream("/deployments/stream", None).await;
+        assert_eq!(list.next().await.1["current_step"]["node"], STEP);
+
+        api.end(&registered["deployment_id"]).await;
+
+        let sent = list.next().await.1;
+        assert_eq!(sent["id"], registered["deployment_id"]);
+        assert_eq!(sent["state"], "failed");
+        assert_eq!(sent["error"], "an admin ended the deployment");
+        // The step never ended, but a deployment that ended runs none.
+        assert_eq!(sent["current_step"], Value::Null);
+        // Ending it again changes nothing.
+        api.end(&registered["deployment_id"]).await;
+        list.assert_quiet().await;
     }
 }
