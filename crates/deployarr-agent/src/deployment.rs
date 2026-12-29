@@ -123,8 +123,8 @@ impl Paths {
         self.root.join(CONFIG_FILE)
     }
 
-    /// The file beside the state file that keeps the credential and the
-    /// content manifest of a deployment that the server sent.
+    /// The file beside the state file that keeps the credential, the content
+    /// manifest, and the log's start of a deployment that the server sent.
     pub fn server_file(&self) -> PathBuf {
         self.state.join(ServerFile::NAME)
     }
@@ -303,7 +303,8 @@ fn refuse_a_deployment(paths: &Paths) -> Result<(), CreateError> {
 /// agent has made no call yet replaces the deployment's credential.
 ///
 /// It then writes the agent config file's copy, [`Paths::config_file`], with
-/// the bytes it read. It writes the credential and the content manifest to
+/// the bytes it read. It writes the credential, the content manifest, and the
+/// length of the CMTrace log, where this deployment's lines start, to
 /// [`Paths::server_file`], beside the state file, and last the run's first
 /// state, with the deployment ID, the program, and the variables that the
 /// server sent. So the state file goes last, and a crash before it leaves no
@@ -343,7 +344,7 @@ pub fn create_from_server(
     result
 }
 
-/// Writes the agent config file's copy, the credential and the manifest, and
+/// Writes the agent config file's copy, the file beside the state file, and
 /// then the run's first state.
 fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<DeploymentId, CreateError> {
     write_replacing(&paths.config_file(), config.as_bytes()).map_err(CreateError::CopyConfig)?;
@@ -351,6 +352,7 @@ fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<Deploymen
     ServerFile {
         credential: registered.credential,
         manifest: registered.manifest,
+        log_start: log_length(&paths.log.join(LOG_FILE)),
     }
     .write(&paths.server_file())
     .map_err(CreateError::ServerFile)?;
@@ -361,6 +363,17 @@ fn keep(config: &str, registered: Registered, paths: &Paths) -> Result<Deploymen
     )
     .map_err(CreateError::Save)?;
     Ok(deployment)
+}
+
+/// The length of the CMTrace log `path` in bytes, which is 0 when there is no
+/// log yet. `None` when it cannot be read. The install then goes on, and the
+/// whole log goes to the server.
+fn log_length(path: &Path) -> Option<u64> {
+    match fs::metadata(path) {
+        Ok(meta) => Some(meta.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
 }
 
 /// What undoes a [`create_from_server`] with the agent config file
@@ -783,10 +796,10 @@ pub fn run_from_folder(
 /// server through [`ServerEvents`], and a [`Reporter`] sends a heartbeat on a
 /// timer. No step waits for the server. When the deployment finishes or
 /// fails, the run sends the events that are still queued, the result, and
-/// the CMTrace log, before it changes `service` or the folder. It shortens a
-/// failure's reason that is too large to send, with a note at its end, and the
-/// log holds the whole reason. A report that still fails after its retries
-/// leaves a warning in the log, and the run goes on.
+/// this deployment's part of the CMTrace log, before it changes `service` or
+/// the folder. It shortens a failure's reason that is too large to send, with
+/// a note at its end, and the log holds the whole reason. A report that still
+/// fails after its retries leaves a warning in the log, and the run goes on.
 ///
 /// When the deployment finishes, the run deletes `service`, and then the
 /// Deployarr folder `paths.root` with [`remove`]. The log stays. When the
@@ -903,17 +916,23 @@ pub(crate) fn run_with_setup(
 }
 
 /// Sends the reports at the end of a run with `reporter`: the events that are
-/// still queued, `result`, and the CMTrace log as it is now. A result that is
-/// too large is shortened first, with a warning that the uploaded log holds
-/// too. Each report that fails, and each event that the server refused,
-/// leaves a warning in the log, which stays on the PC.
+/// still queued, `result`, and the CMTrace log as it is now, from where this
+/// deployment's lines start. A result that is too large is shortened first,
+/// with a warning that the uploaded log holds too. Each report that fails, and
+/// each event that the server refused, leaves a warning in the log, which
+/// stays on the PC.
 fn report_end(reporter: Reporter, result: DeploymentResult, paths: &Paths, log: &mut Log) {
     let (result, warning) = report::fit_result(result, report::RESULT_BYTES);
     if let Some(warning) = warning {
         log.note(Severity::Warning, &warning);
     }
     let log_file = paths.log.join(LOG_FILE);
-    let bytes = match report::read_log(&log_file) {
+    // The run has read the file before. If it cannot be read now, the whole
+    // log goes, so no line of this deployment is lost.
+    let start = ServerFile::read(&paths.server_file())
+        .ok()
+        .and_then(|file| file.log_start);
+    let bytes = match report::read_log(&log_file, start) {
         Ok(bytes) => Some(bytes),
         Err(error) => {
             log.note(

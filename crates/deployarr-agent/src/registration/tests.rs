@@ -167,12 +167,30 @@ fn the_server_file_reads_back_what_was_written_and_hides_its_text() {
     let file = ServerFile {
         credential: sent.credential,
         manifest: sent.manifest,
+        log_start: Some(6_820),
     };
     file.write(&path).expect("write the file");
     assert_eq!(ServerFile::read(&path).expect("read the file"), file);
     assert!(
         !dir.file("server.json.new").exists(),
         "the temporary file stays"
+    );
+
+    // An agent from before the log's start wrote the file without the field.
+    let mut json = serde_json::to_value(&file).expect("the file is JSON");
+    let fields = json.as_object_mut().expect("the file is an object");
+    assert_eq!(fields.remove("log_start"), Some(6_820.into()));
+    std::fs::write(&path, json.to_string()).expect("write the older file");
+    let older = ServerFile {
+        log_start: None,
+        ..file
+    };
+    assert_eq!(ServerFile::read(&path).expect("read the older file"), older);
+    older.write(&path).expect("write the file with no start");
+    assert_eq!(
+        serde_json::from_slice::<Json>(&std::fs::read(&path).expect("read the file"))
+            .expect("the file is JSON"),
+        json
     );
 
     let secret = credential().expose();
@@ -228,6 +246,7 @@ fn install_from_the_server_keeps_the_config_the_credential_and_the_first_state()
         ServerFile {
             credential: sent.credential.clone(),
             manifest: sent.manifest.clone(),
+            log_start: Some(0),
         }
     );
     assert_eq!(paths.server_file().parent(), Some(paths.state.as_path()));
