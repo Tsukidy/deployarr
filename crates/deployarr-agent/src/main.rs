@@ -136,13 +136,14 @@ mod windows_main {
         let paths = Paths::system().map_err(|error| error.to_string())?;
         let exe = std::env::current_exe()
             .map_err(|error| format!("cannot find the agent's own file: {error}"))?;
-        // The create replaces the config file when it is the Deployarr folder's
-        // `agent.toml`, so the choice of the undo comes first.
-        let undo = deployment::undo_for(config, &paths);
+        let mut undo: fn(&Paths) = deployment::undo_create;
         let mut server = String::new();
-        let id = deployment::create_from_server(config, &paths, |config| {
-            server = config.server_url.to_string();
-            let client = ServerClient::new(config).map_err(RegisterError::Ca)?;
+        let id = deployment::create_from_server(config, &paths, |parsed| {
+            // The agent has checked the Deployarr folder, so it may open the
+            // `agent.toml` there, and has not yet replaced that file.
+            undo = deployment::undo_for(config, &paths);
+            server = parsed.server_url.to_string();
+            let client = ServerClient::new(parsed).map_err(RegisterError::Ca)?;
             let macs = mac::mac_addresses().map_err(RegisterError::Adapters)?;
             registration::register(&client, &macs)
         })

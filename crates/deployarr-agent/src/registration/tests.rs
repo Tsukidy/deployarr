@@ -433,7 +433,7 @@ fn a_failed_write_keeps_the_given_config_in_the_deployarr_folder() {
     }
 }
 
-/// The install command picks the undo before the create, and calls it when it
+/// The install command picks the undo while it registers, and calls it when it
 /// cannot install the service.
 #[test]
 fn a_failed_service_install_keeps_the_given_config_in_the_deployarr_folder() {
@@ -442,9 +442,12 @@ fn a_failed_service_install_keeps_the_given_config_in_the_deployarr_folder() {
     let text = config_in_the_deployarr_folder(&paths, &dir);
     // The second install is not refused because of what the first one left.
     for _ in 0..2 {
-        let undo = undo_for(&paths.config_file(), &paths);
-        create_from_server(&paths.config_file(), &paths, |_| Ok(registered(vec![])))
-            .expect("create the deployment");
+        let mut undo: fn(&Paths) = undo_create;
+        create_from_server(&paths.config_file(), &paths, |_| {
+            undo = undo_for(&paths.config_file(), &paths);
+            Ok(registered(vec![]))
+        })
+        .expect("create the deployment");
         assert!(paths.server_file().exists(), "no credential to delete");
         undo(&paths);
         assert_only_the_config(&paths, &text);
