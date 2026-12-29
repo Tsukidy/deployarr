@@ -5,8 +5,8 @@
 use deployarr_core::action::{ActionKind, ReadinessDefaults};
 use deployarr_core::agent_api::{
     AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, DeploymentResult,
-    Event, EventBatch, FailedDeployment, ManifestEntry, NumberedEvent, RegisterAnswer, Registered,
-    Registration, ServerUrl, ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
+    Event, EventBatch, Facts, FailedDeployment, ManifestEntry, NumberedEvent, RegisterAnswer,
+    Registered, Registration, ServerUrl, ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
 };
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::image::Images;
@@ -55,6 +55,38 @@ fn a_credential_is_64_lowercase_hex_digits_and_debug_hides_it() {
     for bad in [text.to_uppercase(), text[2..].to_owned(), String::new()] {
         assert_eq!(bad.parse::<Credential>(), Err(CredentialError), "{bad}");
     }
+}
+
+#[test]
+fn an_unknown_fact_differs_from_a_false_or_an_empty_one() {
+    let facts = |json: &str| serde_json::from_str::<Facts>(json).unwrap();
+    let unknown = facts("{}");
+    assert_eq!(unknown, Facts::default());
+    for (known, null) in [
+        (r#"{"is_vm": false}"#, r#"{"is_vm": null}"#),
+        (r#"{"make": ""}"#, r#"{"make": null}"#),
+        (r#"{"chassis_type": "absent"}"#, r#"{"chassis_type": null}"#),
+        (r#"{"secure_boot": false}"#, r#"{"secure_boot": null}"#),
+        (r#"{"disks": []}"#, r#"{"disks": null}"#),
+        (r#"{"devices": []}"#, r#"{"devices": null}"#),
+    ] {
+        assert_eq!(facts(null), unknown, "{null}");
+        let known = facts(known);
+        assert_ne!(known, unknown);
+        // The agent writes what the server reads.
+        assert_eq!(facts(&serde_json::to_string(&known).unwrap()), known);
+    }
+}
+
+#[test]
+fn a_registration_with_no_facts_is_written_as_the_m2_agent_writes_it() {
+    let text = r#"{"identity":[{"kind":"mac","value":"00:15:5D:01:02:03"}]}"#;
+    let registration: Registration = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        (&registration.facts, registration.environment),
+        (&None, None)
+    );
+    assert_eq!(serde_json::to_string(&registration).unwrap(), text);
 }
 
 #[test]

@@ -67,6 +67,10 @@ pub const AGENT_API: &str = "/api/v1/agent";
 /// larger one gets 413.
 pub const DOCUMENT_LIMIT: usize = 2 * 1024 * 1024;
 
+/// The largest registration that the agent API takes, in bytes. A larger one
+/// gets 413.
+pub const REGISTRATION_LIMIT: usize = 2 * 1024 * 1024;
+
 /// The largest event batch that the agent API takes, in bytes. A larger one
 /// gets 413. The agent keeps its batches at or under 1 MiB.
 pub const EVENTS_LIMIT: usize = 2 * 1024 * 1024;
@@ -146,7 +150,10 @@ pub fn router(state: AppState) -> Router {
         ))
         .with_state(state.clone());
     let agent = Router::new()
-        .route("/registrations", post(register))
+        .route(
+            "/registrations",
+            post(register).layer(DefaultBodyLimit::max(REGISTRATION_LIMIT)),
+        )
         .route("/deployments/{id}/blobs/{sha256}", get(get_blob))
         .route(
             "/deployments/{id}/events",
@@ -350,16 +357,16 @@ async fn upload_content(
     }
 }
 
-/// `POST /registrations` on the agent API: registers the PC whose identity
-/// facts the body holds, as [`deployments::register`] says. Answers 201
+/// `POST /registrations` on the agent API: registers the PC whose facts the
+/// body holds, as [`deployments::register`] says. Answers 201
 /// with a new deployment, 200 with the PC's running deployment and a new
 /// credential while its agent has made no call, 409 with the running
 /// deployment's ID and no credential after that call, 201 with a new Failed
 /// deployment, 200 with the PC's latest Failed deployment when the plan
 /// failed the same way from the same inputs, 404 with no match, 409 when
 /// records match more than one MAC address or the PCs of more than one
-/// running deployment reported the matched one, or 422 when the body
-/// does not parse.
+/// running deployment reported the matched one, 422 when the body does not
+/// parse, or 413 when it is larger than [`REGISTRATION_LIMIT`].
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -384,7 +391,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     let outcome = deployments::register(
         &state.pool,
         &state.check_inputs,
-        &registration.identity,
+        &registration,
         OffsetDateTime::now_utc(),
     )
     .await;
@@ -2588,6 +2595,248 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(api.deployments().await, []);
+    }
+
+    /// A registration of [`PC_MAC`] from WinPE with `facts`.
+    fn registration_with(facts: &Value) -> Value {
+        let mut value: Value = serde_json::from_str(&registration(&[PC_MAC])).unwrap();
+        value["facts"] = facts.clone();
+        value["environment"] = json!("win_pe");
+        value
+    }
+
+    /// Every fact, each with a value.
+    fn every_fact() -> Value {
+        json!({
+            "make": "Contoso",
+            "model": "Latitude 7440",
+            "sku": "0C0A",
+            "baseboard_manufacturer": "Contoso Boards",
+            "baseboard_product": "0X9XYZ",
+            "chassis_type": { "type": 10 },
+            "is_laptop": true,
+            "is_desktop": false,
+            "is_server": false,
+            "is_vm": false,
+            "hypervisor_vendor": "",
+            "firmware_type": "uefi",
+            "secure_boot": true,
+            "tpm_version": "2.0",
+            "memory_mib": 16384,
+            "processor_cores": 10,
+            "adapters": [{ "description": "Contoso Gigabit", "mac": PC_MAC }],
+            "disks": [{ "size_bytes": 512_110_190_592_u64, "bus_type": 17, "removable": false }],
+            "devices": [
+                { "hardware_ids": ["PCI\\VEN_8086&DEV_15F9"], "compatible_ids": ["PCI\\CC_0200"] },
+                { "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] },
+            ],
+        })
+    }
+
+    impl Api {
+        async fn registered_with(&self, facts: &Value) -> Value {
+            let body = registration_with(facts).to_string();
+            let (status, answer) = self.register_body(&body, "application/json").await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+            answer["registered"].clone()
+        }
+
+        /// The stored facts and environment of the one deployment.
+        async fn stored_facts(&self) -> (Option<Value>, Option<String>) {
+            let (facts, environment): (Option<String>, Option<String>) =
+                sqlx::query_as("SELECT facts, environment FROM deployments")
+                    .fetch_one(&self.pool)
+                    .await
+                    .unwrap();
+            let facts = facts.map(|facts| serde_json::from_str(&facts).unwrap());
+            (facts, environment)
+        }
+    }
+
+    /// Each variable of the answer as `(name, value, source)`.
+    fn all_vars(registered: &Value) -> Vec<(String, Value, Value)> {
+        registered["variables"]["vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|var| {
+                (
+                    var["name"].as_str().unwrap().to_owned(),
+                    var["value"].clone(),
+                    var["source"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn each_fact_that_is_one_value_sets_a_variable() {
+        let api = Api::with_record("http-facts-all", "[]", json!([])).await;
+
+        let registered = api.registered_with(&every_fact()).await;
+
+        // The adapters, the disks, and the device IDs set none.
+        let expected: Vec<(String, Value, Value)> = [
+            ("BaseboardManufacturer", "Contoso Boards"),
+            ("ChassisType", "10"),
+            ("HypervisorVendor", ""),
+            ("IsDesktop", "false"),
+            ("IsLaptop", "true"),
+            ("IsServer", "false"),
+            ("IsUEFI", "true"),
+            ("IsVM", "false"),
+            ("Make", "Contoso"),
+            ("Memory", "16384"),
+            ("Model", "Latitude 7440"),
+            ("ProcessorCores", "10"),
+            ("Product", "0X9XYZ"),
+            ("SecureBoot", "true"),
+            ("SKU", "0C0A"),
+            ("TpmVersion", "2.0"),
+        ]
+        .map(|(name, value)| (name.to_owned(), json!({ "scalar": value }), json!("fact")))
+        .into();
+        assert_eq!(all_vars(&registered), expected);
+        // The deployment holds every fact, the device IDs too.
+        assert_eq!(
+            api.stored_facts().await,
+            (Some(every_fact()), Some("win_pe".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_fact_sets_no_variable() {
+        let api = Api::with_record("http-facts-unknown", "[]", json!([])).await;
+        // An absent chassis type is known, and an unknown fact is `null` or
+        // left out.
+        let registered = api
+            .registered_with(&json!({
+                "make": "Contoso",
+                "chassis_type": "absent",
+                "tpm_version": null,
+            }))
+            .await;
+        assert_eq!(
+            all_vars(&registered),
+            [
+                (
+                    "ChassisType".to_owned(),
+                    json!({ "scalar": "" }),
+                    json!("fact")
+                ),
+                (
+                    "Make".to_owned(),
+                    json!({ "scalar": "Contoso" }),
+                    json!("fact")
+                ),
+            ]
+        );
+        let (stored, _) = api.stored_facts().await;
+        assert_eq!(stored.unwrap()["tpm_version"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_registration_with_no_facts_sets_no_fact_variable() {
+        let api = Api::with_record("http-facts-none", "[]", json!([])).await;
+        let registered = api.registered(&[PC_MAC]).await;
+        assert_eq!(all_vars(&registered), []);
+        assert_eq!(api.stored_facts().await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_record_and_a_default_never_replace_a_facts_variable() {
+        let api = Api::with_record(
+            "http-facts-kept",
+            r#"[{"name": "Model", "value": "Default"},
+                {"name": "HypervisorVendor", "value": "Default"},
+                {"name": "TpmVersion", "value": "2.0"},
+                {"name": "ComputerName", "value": "%Make%-%IsLaptop%"}]"#,
+            json!([
+                { "name": "make", "value": { "scalar": "Record" } },
+                { "name": "IsVM", "value": { "list": ["Record"] } },
+                { "name": "SKU", "value": { "scalar": "Record" } },
+            ]),
+        )
+        .await;
+        let mut facts = every_fact();
+        facts["tpm_version"] = Value::Null;
+        facts["sku"] = Value::Null;
+
+        let registered = api.registered_with(&facts).await;
+
+        let fact = json!("fact");
+        for (name, value) in [
+            ("Make", "Contoso"),
+            ("IsVM", "false"),
+            ("Model", "Latitude 7440"),
+            // An empty fact is known, so a default does not fill it.
+            ("HypervisorVendor", ""),
+        ] {
+            assert_eq!(
+                var(&registered, name),
+                (&json!({ "scalar": value }), &fact),
+                "{name}"
+            );
+        }
+        // An unknown fact has no variable, so a record or a default sets it.
+        assert_eq!(
+            var(&registered, "SKU"),
+            (
+                &json!({ "scalar": "Record" }),
+                &json!({ "lookup": "pre_staged" })
+            )
+        );
+        let default = json!("sequence_default");
+        assert_eq!(
+            var(&registered, "TpmVersion"),
+            (&json!({ "scalar": "2.0" }), &default)
+        );
+        assert_eq!(
+            var(&registered, "ComputerName"),
+            (&json!({ "scalar": "Contoso-true" }), &default)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_fact_or_a_body_over_2_mib_creates_no_deployment() {
+        assert_eq!(REGISTRATION_LIMIT, 2 * 1024 * 1024);
+        let api = Api::with_record("http-facts-refused", "[]", json!([])).await;
+        for (pointer, value, path) in [
+            ("/facts/is_vm", json!("false"), "facts.is_vm"),
+            ("/facts/memory_mib", json!(1.5), "facts.memory_mib"),
+            ("/facts/tpm_version", json!("3.0"), "facts.tpm_version"),
+            ("/facts/adapters/0/mac", json!("x"), "facts.adapters[0].mac"),
+            (
+                "/facts/disks/0/size_bytes",
+                json!("big"),
+                "facts.disks[0].size_bytes",
+            ),
+            (
+                "/facts/devices/1/hardware_ids",
+                json!([7]),
+                "facts.devices[1].hardware_ids[0]",
+            ),
+            ("/environment", json!("dos"), "environment"),
+        ] {
+            let mut body = registration_with(&every_fact());
+            *body.pointer_mut(pointer).unwrap() = value;
+            let (status, answer) = api
+                .register_body(&body.to_string(), "application/json")
+                .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{pointer}");
+            assert_eq!(answer["unreadable"]["path"], path, "{answer}");
+        }
+        let body = registration_with(&every_fact()).to_string();
+        let (status, _) = api
+            .register_body(&padded(&body, REGISTRATION_LIMIT + 1), "application/json")
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(api.deployments().await, []);
+
+        let (status, _) = api
+            .register_body(&padded(&body, REGISTRATION_LIMIT), "application/json")
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
     }
 
     #[tokio::test]

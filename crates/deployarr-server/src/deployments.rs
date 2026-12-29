@@ -1,16 +1,18 @@
 //! Deployments: a registration matches a PC to its pre-staged record, and
 //! the server creates and plans the deployment that the agent runs.
 //!
-//! A registration takes the PC's identity facts. The server keeps the usable
-//! ones through [`UsableIdentity`], matches their MAC addresses against the
-//! pre-staged records, and builds the wipe authority with
+//! A registration takes the PC's identity facts and optionally its other
+//! facts. The server keeps the usable identity facts through
+//! [`UsableIdentity`], matches their MAC addresses against the pre-staged
+//! records, and builds the wipe authority with
 //! [`WipeAuthority::from_pre_staged_match`]. It pins the latest version of
-//! the record's task sequence, applies the record's variables and then the
-//! sequence's defaults, plans the program with no expansions, and freezes
-//! the content manifest. A default, the plan, or the manifest that fails
-//! stores the deployment as Failed. When the PC's latest deployment failed
-//! the same way from the same inputs before the server planned it, the
-//! server stores nothing and answers that deployment.
+//! the record's task sequence, sets a variable for each other fact that is
+//! one value, applies the record's variables and then the sequence's
+//! defaults, plans the program with no expansions, and freezes the content
+//! manifest. A default, the plan, or the manifest that fails stores the
+//! deployment as Failed. When the PC's latest deployment failed the same way
+//! from the same inputs before the server planned it, the server stores
+//! nothing and answers that deployment.
 //!
 //! A PC has at most one running deployment. A registration looks for a
 //! running deployment whose PC reported the matched record's MAC address,
@@ -31,9 +33,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
-use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
+use deployarr_core::agent_api::{
+    AgentEnvironment, Credential, Facts, FailedDeployment, ManifestEntry, Registered, Registration,
+    Sha256,
+};
 use deployarr_core::deployment::DeploymentId;
-use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
+use deployarr_core::lookup::{IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Program;
@@ -83,17 +88,17 @@ pub enum Outcome {
     Ambiguous(Vec<MacAddress>),
 }
 
-/// Registers the PC whose identity facts are `facts`. Planning reads its
-/// images and readiness defaults from `inputs`, the save check's inputs.
+/// Registers the PC that sent `registration`. Planning reads its images and
+/// readiness defaults from `inputs`, the save check's inputs.
 pub async fn register(
     pool: &SqlitePool,
     inputs: &CheckInputs,
-    facts: &[IdentityFact],
+    registration: &Registration,
     now: OffsetDateTime,
 ) -> anyhow::Result<Outcome> {
     // Blank values and placeholders, such as `00:00:00:00:00:00`, never
     // match, because two PCs could share them.
-    let Some(identity) = UsableIdentity::from_gathered(facts) else {
+    let Some(identity) = UsableIdentity::from_gathered(&registration.identity) else {
         return Ok(Outcome::NoMatch);
     };
     let macs: BTreeSet<MacAddress> = identity
@@ -129,13 +134,14 @@ pub async fn register(
             },
             _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
-        let planned = plan_deployment(pool, inputs, &record).await?;
+        let planned = plan_deployment(pool, inputs, registration, &record).await?;
         if let Err(error) = &planned.result
             && let Some(failed) = failed_again(pool, &record, &planned, error).await?
         {
             return Ok(Outcome::FailedAgain(failed));
         }
-        if let Some(outcome) = insert(pool, &record, &authority, planned, now).await? {
+        if let Some(outcome) = insert(pool, registration, &record, &authority, planned, now).await?
+        {
             return Ok(outcome);
         }
         // Another registration of the same PC created a running deployment
@@ -151,14 +157,16 @@ struct Planned {
     result: Result<(Program, Vec<ManifestEntry>), String>,
 }
 
-/// Pins the latest version of the record's sequence, applies the record's
-/// variables and then the sequence's defaults, plans the program, and
-/// freezes its manifest. An error that the deployment's inputs cause goes in
+/// Pins the latest version of the record's sequence, sets the variables of
+/// the PC's facts, applies the record's variables and then the sequence's
+/// defaults, plans the program, and freezes its manifest. No record's
+/// variable or default replaces a fact's variable. An error that the deployment's inputs cause goes in
 /// `result`. An error that the server causes, such as a database error,
 /// fails the call.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
+    registration: &Registration,
     record: &Record,
 ) -> anyhow::Result<Planned> {
     let (sequence_version, document) = sequences::latest(pool, &record.task_sequence)
@@ -175,8 +183,13 @@ async fn plan_deployment(
             record.task_sequence
         )
     })?;
-    let mut variables = record
-        .vars()
+    let mut variables = registration
+        .facts
+        .as_ref()
+        .map(Facts::vars)
+        .unwrap_or_default();
+    record
+        .apply(&mut variables)
         .with_context(|| format!("the stored variables of {}", record.mac))?;
     if let Err(error) = sequence.default_vars.apply(&mut variables) {
         return Ok(Planned {
@@ -269,10 +282,12 @@ async fn failed_again(
     }))
 }
 
-/// Stores a planned deployment with a new credential. Returns `None` when
+/// Stores a planned deployment with the facts that the registration holds
+/// and a new credential. Returns `None` when
 /// the PC has a running deployment, which the insert would duplicate.
 async fn insert(
     pool: &SqlitePool,
+    registration: &Registration,
     record: &Record,
     authority: &WipeAuthority,
     planned: Planned,
@@ -289,6 +304,12 @@ async fn insert(
         .transpose()
         .context("write the program")?;
     let variables = serde_json::to_string(&planned.variables).context("write the variables")?;
+    let facts = registration
+        .facts
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .context("write the facts")?;
     // One transaction, so a crash leaves the whole deployment or none. It
     // takes the write lock as it begins, so it waits for the lock only there.
     let mut write = pool
@@ -298,8 +319,8 @@ async fn insert(
         .context("begin storing a deployment")?;
     let inserted = sqlx::query(
         "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, state, \
-         error, program, variables, credential_sha256, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         error, program, variables, credential_sha256, created_at, facts, environment) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id.to_string())
     .bind(record.mac.to_string())
@@ -312,6 +333,8 @@ async fn insert(
     .bind(&variables)
     .bind(credential_hash(&credential).to_string())
     .bind(now.unix_timestamp())
+    .bind(facts)
+    .bind(registration.environment.map(AgentEnvironment::as_str))
     .execute(&mut *write)
     .await;
     match inserted {
@@ -579,12 +602,19 @@ mod tests {
     use super::*;
     use crate::testing::{TestDir, script_sequence_json, times_out_then_succeeds};
     use axum::body::Body;
+    use deployarr_core::lookup::IdentityFact;
     use std::time::Duration;
 
-    fn mac(value: &str) -> IdentityFact {
-        IdentityFact {
-            kind: IdentityKind::Mac,
-            value: value.into(),
+    /// The registration of a PC whose one identity fact is the MAC address
+    /// `mac`.
+    fn pc(mac: &str) -> Registration {
+        Registration {
+            identity: vec![IdentityFact {
+                kind: IdentityKind::Mac,
+                value: mac.into(),
+            }],
+            facts: None,
+            environment: None,
         }
     }
 
@@ -611,7 +641,7 @@ mod tests {
                 register(
                     &pool,
                     &CheckInputs::default(),
-                    &[mac("00:15:5d:01:02:03")],
+                    &pc("00:15:5d:01:02:03"),
                     now,
                 )
                 .await
@@ -661,9 +691,9 @@ mod tests {
 
     /// Registers the PC of [`pre_staged_pool`].
     async fn register_pc(pool: &SqlitePool) -> anyhow::Result<Outcome> {
-        let facts = [mac("00:15:5D:01:02:03")];
+        let registration = pc("00:15:5D:01:02:03");
         let now = OffsetDateTime::now_utc();
-        register(pool, &CheckInputs::default(), &facts, now).await
+        register(pool, &CheckInputs::default(), &registration, now).await
     }
 
     #[tokio::test]
@@ -734,7 +764,7 @@ mod tests {
         let Outcome::Created(registered) = register(
             &pool,
             &CheckInputs::default(),
-            &[mac("00:15:5D:01:02:03")],
+            &pc("00:15:5D:01:02:03"),
             now,
         )
         .await
@@ -756,7 +786,7 @@ mod tests {
         let again = register(
             &pool,
             &CheckInputs::default(),
-            &[mac("00:15:5D:01:02:03")],
+            &pc("00:15:5D:01:02:03"),
             now,
         )
         .await
@@ -784,9 +814,10 @@ mod tests {
         let record =
             pre_staged::parse(r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11"}"#).unwrap();
         pre_staged::create(&pool, record).await.unwrap();
-        let facts = [mac("00:15:5D:01:02:03")];
+        let registration = pc("00:15:5D:01:02:03");
         let inputs = CheckInputs::default();
-        let Outcome::Created(ran) = register(&pool, &inputs, &facts, now).await.unwrap() else {
+        let Outcome::Created(ran) = register(&pool, &inputs, &registration, now).await.unwrap()
+        else {
             panic!("no deployment");
         };
         // The agent reports a failure whose reason is the text of the plan
@@ -806,7 +837,7 @@ mod tests {
             .await
             .unwrap();
 
-        let planned = register(&pool, &inputs, &facts, now).await.unwrap();
+        let planned = register(&pool, &inputs, &registration, now).await.unwrap();
 
         let Outcome::Failed(failed) = planned else {
             panic!("{planned:?}");
@@ -815,7 +846,7 @@ mod tests {
         assert_eq!(failed.error, error);
         // A repeated plan failure still answers the deployment that failed
         // to plan.
-        let again = register(&pool, &inputs, &facts, now).await.unwrap();
+        let again = register(&pool, &inputs, &registration, now).await.unwrap();
         assert!(
             matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
             "{again:?}"

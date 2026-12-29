@@ -134,7 +134,7 @@ impl DefaultVars {
     /// template against `vars` as they stand at that point, so a template
     /// reads a variable that an earlier entry filled. Then it calls
     /// [`Vars::apply_default`], which fills the variable only when it is unset
-    /// or empty, and records [`Source::SequenceDefault`](crate::store::Source::SequenceDefault)
+    /// or empty and not a gathered fact, and records [`Source::SequenceDefault`](crate::store::Source::SequenceDefault)
     /// as its source.
     ///
     /// No name falls back to a process environment, because the server's

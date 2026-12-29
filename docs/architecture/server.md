@@ -171,7 +171,7 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/v1/agent/registrations` | Registers the PC whose identity facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}]}`, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 200 with the same shape and no new deployment when the plan failed as the PC's latest deployment did, as [Registration](#registration) says. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
+| `POST /api/v1/agent/registrations` | Registers the PC whose facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}], "facts": {...}, "environment": "win_pe"}`, which the request marks `Content-Type: application/json`. `facts` and `environment` are optional, as [Registration](#registration) says. 415 when the body is not marked JSON. 413 when it is larger than 2 MiB. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 200 with the same shape and no new deployment when the plan failed as the PC's latest deployment did, as [Registration](#registration) says. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
 | `GET /api/v1/agent/deployments/{id}/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 401 without the credential of deployment `{id}`, whether or not the server holds that deployment. 404 when the deployment's manifest holds no blob with that SHA-256, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
 | `POST /api/v1/agent/deployments/{id}/events` | Stores the batch of events in the body, as `{"events": [{"number", "event"}]}`, which the request marks `Content-Type: application/json`. 204. 401 without the credential of deployment `{id}`, as on the blob route. 413 when the body is larger than 2 MiB. 415 when the body is not marked JSON. 422 with `{"unreadable": {"path", "message"}}` when it does not parse or a number is above 2^63 - 1, and the server stores none of the batch. |
 | `POST /api/v1/agent/deployments/{id}/heartbeat` | Records the time of the deployment's last heartbeat. The body is empty. 204, or 401 without the credential. |
@@ -180,10 +180,46 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 ### Registration
 
+A registration holds the PC's identity facts, and optionally its other facts and the environment that the agent runs in:
+
+```json
+{
+  "identity": [{ "kind": "mac", "value": "00:15:5D:01:02:03" }],
+  "environment": "win_pe",
+  "facts": {
+    "make": "Contoso",
+    "model": "Latitude 7440",
+    "sku": "0C0A",
+    "baseboard_manufacturer": "Contoso",
+    "baseboard_product": "0X9XYZ",
+    "chassis_type": { "type": 10 },
+    "is_laptop": true,
+    "is_desktop": false,
+    "is_server": false,
+    "is_vm": false,
+    "hypervisor_vendor": "",
+    "firmware_type": "uefi",
+    "secure_boot": true,
+    "tpm_version": "2.0",
+    "memory_mib": 16384,
+    "processor_cores": 10,
+    "adapters": [{ "description": "Contoso Gigabit", "mac": "00:15:5D:01:02:03" }],
+    "disks": [{ "size_bytes": 512110190592, "bus_type": 17, "removable": false }],
+    "devices": [{ "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] }]
+  }
+}
+```
+
+- `environment` is `"win_pe"` or `"full_os"`, a running Windows. The agent of M2 sends neither `environment` nor `facts`, and its registration gets the same answer as before.
+- Each fact can be unknown. An unknown fact is `null` or left out. It differs from `false`, from empty text, and from an empty list. Each value of an adapter and of a disk can be unknown too.
+- `chassis_type` is `{"type": <number>}`, or `"absent"` when the SMBIOS table holds no type 3 structure for the PC itself. `firmware_type` is `"bios"` or `"uefi"`, `tpm_version` is `"1.2"` or `"2.0"`, and `secure_boot` is `true` when Secure Boot is on. `bus_type` is the number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB.
+- The body is at most 2 MiB, the limit of an event batch too (design decision). A larger one gets 413. A value of the wrong type or an unknown key gets 422 with the path of the value, such as `facts.disks[0].size_bytes`. Neither creates a deployment.
+- The server sets a variable for each fact that is one value, as [Fact variables](task-sequence-engine.md#fact-variables) says.
+- The deployment stores the facts and the environment as the registration that created it sent them, in the same transaction as the deployment. A registration that answers a running deployment, or an earlier Failed one, changes neither.
 - The server keeps the usable facts with `UsableIdentity::from_gathered`, so a blank MAC address or a placeholder, such as `00:00:00:00:00:00`, never matches. It reads each usable `mac` fact as a MAC address and finds the record for it. A fact of another kind matches nothing in M2.
 - No record answers `"no_match"`. Records for more than one of the PC's MAC addresses answer `{"ambiguous": {"macs"}}`, so a PC never gets a sequence that one of two records picked ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). The admin deletes a record to fix it.
 - One record gives the wipe authority through `WipeAuthority::from_pre_staged_match`, with the usable identity and the kind `mac`, as [Wipe safety](order-lookup.md#wipe-safety) says. The deployment stores it.
-- The server creates the deployment with its own ID, a random version 4 UUID, and pins the latest version of the record's task sequence. It applies the record's variables, then the sequence's `default_vars` with `DefaultVars::apply`, as [Variables](task-sequence-engine.md#variables) says. So a record's variable keeps its value over a default for the same name. It plans the program with `plan::plan` with no expansions, and with the images and readiness defaults of the save check's inputs, as [Task sequence versions](#task-sequence-versions) says. Then it freezes the [content manifest](#content-store).
+- The server creates the deployment with its own ID, a random version 4 UUID, and pins the latest version of the record's task sequence. It sets the variables of the facts, applies the record's variables, then the sequence's `default_vars` with `DefaultVars::apply`, as [Variables](task-sequence-engine.md#variables) says. So a fact's variable keeps its value over a record's variable and a default, and a record's variable keeps its value over a default for the same name. It plans the program with `plan::plan` with no expansions, and with the images and readiness defaults of the save check's inputs, as [Task sequence versions](#task-sequence-versions) says. Then it freezes the [content manifest](#content-store).
 - A default that fails stores the deployment as Failed, with the error that names the `default_vars` entry, and the answer holds the error. A plan that fails, or a `ContentRef` that the content library does not hold, does the same ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). The PC's disk has not changed at that point.
 - From M4 on, a program that needs a WinPE optional component that the PC's boot image lacks also stores the deployment as Failed. [Boot image](boot-image.md#boot-image) gives the rule.
 - The server stores the deployment and its manifest in one transaction, so a crash leaves the whole deployment or none.
@@ -192,7 +228,7 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 - A unique index on the record's MAC address for running deployments keeps two registrations at the same time that match the same record from creating two deployments.
 - A registration repeated after a crash, before the agent has made a call with its credential, answers the PC's running deployment: its ID, the program, the variables, and the manifest that the server stored, with status 200 and a new credential. The server keeps only the credential's hash and cannot send the old one again, so the new credential replaces it, and the old one stops working. The agent keeps the credential beside its state file before its first call ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)), so a crash before that call is the only case that needs a new one.
 - The first call that a credential authorizes marks it used. After that, a repeated registration answers 409 with `{"running": {"deployment_id"}}` and no credential, and the agent's credential keeps working. So a host that sends a pre-staged MAC address cannot take a credential from a deployment whose agent has started ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). MAC addresses are not secret, because ARP and DHCP broadcasts show them. The pinned version and the frozen manifest stay, so a later save or upload does not change them.
-- A Failed deployment is not running, so the next registration of that PC plans again, with the latest sequence version, the record's variables, and the content library as they are then. When that plan fails, the server reads the latest deployment of the record's MAC address. When it is Failed, failed before the server planned it, and has the same task sequence, the same pinned version, the same variables, and the same error, the server stores nothing and answers that deployment's ID and error with status 200 (design decision). Otherwise it stores a new Failed deployment and answers 201. So a host that sends a pre-staged MAC address again and again adds no rows while the record's inputs stay broken. A new sequence version, another sequence on the record, a changed variable, or another error records a new failure. The content library is an input that a deployment does not store, so the server plans every time, and an upload of the missing content takes effect at the next registration. A latest deployment that is not Failed never answers in place of a new one, and neither does one that failed while it ran, even when the agent's reason is the same text. The server tells the two kinds of failure apart by the stored program, which a deployment that failed before the server planned it lacks. Deployments store `created_at` in whole seconds, so the row ID, which grows with each insert, decides which of two is the latest.
+- A Failed deployment is not running, so the next registration of that PC plans again, with the latest sequence version, the new registration's facts, the record's variables, and the content library as they are then. When that plan fails, the server reads the latest deployment of the record's MAC address. When it is Failed, failed before the server planned it, and has the same task sequence, the same pinned version, the same variables, and the same error, the server stores nothing and answers that deployment's ID and error with status 200 (design decision). Otherwise it stores a new Failed deployment and answers 201. So a host that sends a pre-staged MAC address again and again adds no rows while the record's inputs stay broken. A new sequence version, another sequence on the record, a changed variable, or another error records a new failure. The content library is an input that a deployment does not store, so the server plans every time, and an upload of the missing content takes effect at the next registration. A latest deployment that is not Failed never answers in place of a new one, and neither does one that failed while it ran, even when the agent's reason is the same text. The server tells the two kinds of failure apart by the stored program, which a deployment that failed before the server planned it lacks. Deployments store `created_at` in whole seconds, so the row ID, which grows with each insert, decides which of two is the latest.
 
 ### Reports
 
