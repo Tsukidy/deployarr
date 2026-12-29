@@ -27,7 +27,10 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::System::WindowsProgramming::GetFirmwareEnvironmentVariableW;
 use windows::core::{HSTRING, PCWSTR};
 
-use super::{DiskReads, Firmware, Gathered, Leaf, ReadDisk, Readings, StorageDevice, hypervisor};
+use super::{
+    DiskReads, Firmware, Gathered, Leaf, ReadDisk, Readings, StorageDevice, devices, hypervisor,
+    tbs,
+};
 use crate::probe::registry;
 use crate::{mac, privilege};
 
@@ -46,6 +49,8 @@ fn read() -> Readings<WindowsFirmware> {
         memory_kib: memory_kib(),
         processor_cores: processor_cores(),
         disks: disks(),
+        devices: devices::scan(),
+        tbs: tbs::tpm_version(),
     }
 }
 
@@ -251,7 +256,7 @@ fn config_result(function: &str, result: CONFIGRET) -> io::Result<()> {
 
 /// The strings of a list in which each string ends with a NUL and the last
 /// one is followed by an empty one.
-fn multi_sz(units: &[u16]) -> Vec<String> {
+pub(super) fn multi_sz(units: &[u16]) -> Vec<String> {
     units
         .split(|&unit| unit == 0)
         .take_while(|text| !text.is_empty())
@@ -376,6 +381,7 @@ mod tests {
             processor_cores,
             adapters,
             disks,
+            devices,
             ..
         } = gathered.facts;
         assert!(firmware_type.is_some(), "{lines:?}");
@@ -400,6 +406,18 @@ mod tests {
                     && disk.removable.is_some()
             }),
             "{disks:?} {lines:?}"
+        );
+        let devices = devices.expect("the devices");
+        assert!(
+            devices.iter().any(|device| !device.hardware_ids.is_empty()),
+            "{lines:?}"
+        );
+        // The runner need not have a TPM, but the log always names the source.
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("The TPM version is")),
+            "{lines:?}"
         );
     }
 
