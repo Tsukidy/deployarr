@@ -5,6 +5,8 @@
 //! `cargo build --workspace` works on Linux.
 
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod administrator;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod content;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod deployment;
