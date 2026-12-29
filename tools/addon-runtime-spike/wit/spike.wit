@@ -1,0 +1,52 @@
+// The spike's contract. It is throwaway, and it is not one of the packages under `wit/`.
+package deployarr:spike@1.0.0;
+
+/// The one host import. It stands in for `deployarr:sql`: `permit` decides whether the call's
+/// scope may use it, and a driver that blocks its thread does the work.
+interface sql {
+    enum error { denied, timeout }
+
+    /// Blocks a driver thread for `block-ms` and returns `block-ms`.
+    query: func(block-ms: u32) -> result<u32, error>;
+}
+
+interface clocks {
+    record reading {
+        wall-seconds: u64,
+        wall-nanoseconds: u32,
+        monotonic: u64,
+        random: list<u8>,
+    }
+}
+
+/// The exports that the host calls in the `Pure` scope.
+interface pure-calls {
+    use clocks.{reading};
+    use sql.{error};
+
+    read: func() -> reading;
+    query: func() -> result<u32, error>;
+}
+
+/// The exports that the host calls in the `Granted` scope.
+interface granted-calls {
+    use clocks.{reading};
+    use sql.{error};
+
+    hello: func(name: string) -> string;
+    read: func() -> reading;
+    query: func(block-ms: u32) -> result<u32, error>;
+    /// Loops forever without a host call.
+    spin: func();
+    /// Writes to `bytes` bytes of memory and then aborts, which traps.
+    touch-and-abort: func(bytes: u32);
+    /// Tries to open `file`, list `folder`, connect to `address`, resolve a name, and read the
+    /// environment. Each result starts with `refused` or `allowed`.
+    reach: func(file: string, folder: string, address: string) -> list<string>;
+}
+
+world spike {
+    import sql;
+    export pure-calls;
+    export granted-calls;
+}
