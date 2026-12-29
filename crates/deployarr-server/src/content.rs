@@ -24,7 +24,7 @@ use http_body_util::BodyExt;
 use sha2::Digest;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::db;
 use crate::pki::sync_dir;
@@ -90,12 +90,7 @@ impl Store {
         body: Body,
         checkpoint: impl FnMut() -> io::Result<()>,
     ) -> anyhow::Result<Blob> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let temp = self.tmp.join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let temp = self.temp_path();
         let result = match write_temp(&temp, body).await {
             Ok(blob) => self.commit(&temp, blob, checkpoint).await,
             Err(error) => Err(error),
@@ -105,6 +100,36 @@ impl Store {
             let _ = tokio::fs::remove_file(&temp).await;
         }
         result
+    }
+
+    /// A path in the temporary folder that no other upload uses.
+    fn temp_path(&self) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        self.tmp.join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    /// The path of a temporary file for a tool to write.
+    /// [`Store::put_file`] moves the file into the store.
+    pub(crate) fn temp_file(&self) -> TempFile {
+        TempFile(self.temp_path())
+    }
+
+    /// Hashes the file that a tool wrote at `file`, flushes it to disk, and
+    /// renames it to its hash. A test uses `checkpoint` to stop between the
+    /// flush and the rename.
+    pub(crate) async fn put_file(
+        &self,
+        file: TempFile,
+        checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> anyhow::Result<Blob> {
+        let blob = flush_and_hash(file.path())
+            .await
+            .with_context(|| format!("read {}", file.path().display()))?;
+        self.commit(file.path(), blob, checkpoint).await
     }
 
     /// Renames the whole temporary file `temp` to its hash.
@@ -136,6 +161,50 @@ impl Store {
             .context("delete the temporary file of a blob that the store holds")?;
         Ok(blob)
     }
+}
+
+/// A path in the store's temporary folder. Dropping it deletes the file
+/// there, if there is one.
+#[derive(Debug)]
+pub(crate) struct TempFile(PathBuf);
+
+impl TempFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        // The next open deletes the file if this fails.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Flushes the file at `path` to disk, and returns its hash and size.
+async fn flush_and_hash(path: &Path) -> io::Result<Blob> {
+    // Windows flushes only a file that is open for writing.
+    let mut file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .await?;
+    file.sync_all().await?;
+    let mut hasher = sha2::Sha256::new();
+    let mut size: u64 = 0;
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    Ok(Blob {
+        sha256: Sha256::from_bytes(hasher.finalize().into()),
+        size,
+    })
 }
 
 /// Writes `body` to the new file `temp`, flushes it to disk, and returns

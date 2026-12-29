@@ -1,0 +1,817 @@
+//! Tests of the import, which send requests to the router.
+//!
+//! Each test in [`with_each_tool`]'s list runs with the fake
+//! `wimlib-imagex`, on each OS. On Linux it also runs with the real one, on
+//! small WIM files that it captures.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::{ConnectInfo, Request};
+use axum::http::{Method, StatusCode, header};
+use deployarr_core::save::CheckInputs;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tower::ServiceExt;
+
+use super::*;
+use crate::content;
+use crate::http::{self, AppState};
+use crate::monitor;
+use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
+
+const LOOPBACK: &str = "127.0.0.1:50000";
+const REMOTE: &str = "192.0.2.7:50000";
+const ADMIN: &str = "/api/v1/admin";
+
+/// The values of one edition in a test's image file. An element whose value
+/// is `None` is left out.
+#[derive(Debug, Clone, Copy)]
+struct Edition {
+    name: &'static str,
+    edition_id: Option<&'static str>,
+    installation_type: Option<&'static str>,
+    arch: Option<&'static str>,
+    version: Option<[&'static str; 3]>,
+}
+
+const PRO: Edition = Edition {
+    name: "Windows 11 Pro",
+    edition_id: Some("Professional"),
+    installation_type: Some("Client"),
+    arch: Some("9"),
+    version: Some(["10", "0", "26100"]),
+};
+const SERVER_CORE: Edition = Edition {
+    name: "Windows Server 2025 Standard",
+    edition_id: Some("ServerStandard"),
+    installation_type: Some("Server Core"),
+    ..PRO
+};
+const NO_EDITION_ID: Edition = Edition {
+    name: "Custom",
+    edition_id: None,
+    version: Some(["10", "0", "19041"]),
+    ..PRO
+};
+const WINPE: Edition = Edition {
+    name: "Windows PE",
+    edition_id: Some("WindowsPE"),
+    installation_type: Some("WindowsPE"),
+    ..PRO
+};
+const WINDOWS_8_1: Edition = Edition {
+    name: "Windows 8.1 Pro",
+    version: Some(["6", "3", "9600"]),
+    ..PRO
+};
+const ARM64: Edition = Edition {
+    name: "Windows 11 Pro ARM",
+    arch: Some("12"),
+    ..PRO
+};
+const NO_VALUES: Edition = Edition {
+    name: "Data",
+    edition_id: None,
+    installation_type: None,
+    arch: None,
+    version: None,
+};
+
+impl Edition {
+    /// Each value with its path under the `IMAGE` element.
+    fn properties(&self) -> Vec<(&'static str, &'static str)> {
+        let [major, minor, build] = self.version.map_or([None; 3], |version| version.map(Some));
+        [
+            ("WINDOWS/ARCH", self.arch),
+            ("WINDOWS/EDITIONID", self.edition_id),
+            ("WINDOWS/INSTALLATIONTYPE", self.installation_type),
+            ("WINDOWS/VERSION/MAJOR", major),
+            ("WINDOWS/VERSION/MINOR", minor),
+            ("WINDOWS/VERSION/BUILD", build),
+        ]
+        .into_iter()
+        .filter_map(|(path, value)| Some((path, value?)))
+        .collect()
+    }
+}
+
+/// The `wimlib-imagex` that a test runs.
+#[derive(Debug, Clone, Copy)]
+enum Tool {
+    Fake,
+    #[cfg(target_os = "linux")]
+    Wimlib,
+}
+
+impl Tool {
+    fn program(self) -> PathBuf {
+        match self {
+            Self::Fake => fake_wimlib_imagex(),
+            #[cfg(target_os = "linux")]
+            Self::Wimlib => "wimlib-imagex".into(),
+        }
+    }
+
+    /// Writes an image file with `editions` at `file`. A `.esd` file from
+    /// the real tool is solid and LZMS.
+    fn write_image(self, file: &Path, editions: &[Edition]) {
+        match self {
+            Self::Fake => write_xml(file, editions, ""),
+            #[cfg(target_os = "linux")]
+            Self::Wimlib => {
+                let dir = file.with_extension("files");
+                std::fs::create_dir(&dir).unwrap();
+                let captured = file.with_extension("captured");
+                for (at, edition) in editions.iter().enumerate() {
+                    // Each edition holds one file with its own name in it.
+                    std::fs::write(dir.join("edition.txt"), edition.name).unwrap();
+                    let command = if at == 0 { "capture" } else { "append" };
+                    let mut args: Vec<String> = [
+                        command,
+                        dir.to_str().unwrap(),
+                        captured.to_str().unwrap(),
+                        edition.name,
+                    ]
+                    .map(Into::into)
+                    .into();
+                    for (path, value) in edition.properties() {
+                        args.push(format!("--image-property={path}={value}"));
+                    }
+                    wimlib(&args);
+                }
+                if file.extension().is_some_and(|extension| extension == "esd") {
+                    let (captured, file) = (captured.to_str().unwrap(), file.to_str().unwrap());
+                    wimlib(&["export", captured, "all", file, "--solid"]);
+                } else {
+                    std::fs::rename(captured, file).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Writes the fake tool's image file. `extra` goes in each image's XML.
+fn write_xml(file: &Path, editions: &[Edition], extra: &str) {
+    let mut xml = "\u{feff}<WIM><TOTALBYTES>1</TOTALBYTES>".to_owned();
+    for (at, edition) in editions.iter().enumerate() {
+        let index = at + 1;
+        let name = edition.name;
+        xml += &format!("<IMAGE INDEX=\"{index}\"><NAME>{name}</NAME>{extra}<WINDOWS>");
+        let mut version = String::new();
+        for (path, value) in edition.properties() {
+            let element = path.rsplit('/').next().unwrap();
+            let into = if path.starts_with("WINDOWS/VERSION/") {
+                &mut version
+            } else {
+                &mut xml
+            };
+            *into += &format!("<{element}>{value}</{element}>");
+        }
+        xml += &format!("<VERSION>{version}</VERSION></WINDOWS></IMAGE>");
+    }
+    xml += "</WIM>";
+    let bytes: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// Runs the real `wimlib-imagex`, and returns what it wrote.
+#[cfg(target_os = "linux")]
+fn wimlib(args: &[impl AsRef<OsStr>]) -> String {
+    let output = std::process::Command::new("wimlib-imagex")
+        .args(args)
+        .output()
+        .expect("run wimlib-imagex, which the package `wimtools` installs");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Runs each named test with each tool that the OS has.
+macro_rules! with_each_tool {
+    ($($name:ident)*) => {
+        mod fake {
+            $(#[tokio::test]
+            async fn $name() {
+                super::$name(super::Tool::Fake).await;
+            })*
+        }
+        #[cfg(target_os = "linux")]
+        mod wimlib {
+            $(#[tokio::test]
+            async fn $name() {
+                super::$name(super::Tool::Wimlib).await;
+            })*
+        }
+    };
+}
+
+with_each_tool! {
+    the_editions_route_lists_each_edition_with_its_values
+    each_chosen_edition_becomes_its_own_stored_image
+    an_edition_outside_the_installed_set_is_refused_and_the_others_import
+    an_edition_of_an_esd_becomes_a_wim
+    a_sequence_that_names_a_stored_image_saves_and_plans
+    a_crash_at_each_point_leaves_no_row_without_its_blob
+    an_import_under_a_stored_name_replaces_the_image
+    a_file_that_is_no_image_is_refused_with_the_tool_s_output
+}
+
+struct Api {
+    dir: TestDir,
+    pool: SqlitePool,
+    store: Store,
+    program: PathBuf,
+    router: Router,
+}
+
+impl Api {
+    async fn new(program: PathBuf) -> Self {
+        let dir = TestDir::create("os-images");
+        let pool = db::open(dir.path()).await.unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let router = http::router(AppState {
+            pool: pool.clone(),
+            admin_allow_remote: false,
+            ui_dir: dir.path().join("ui"),
+            content: store.clone(),
+            check_inputs: Arc::new(CheckInputs::default()),
+            live: monitor::Live::default(),
+            pxe_changed: watch::Sender::default(),
+            wimlib_imagex: program.clone(),
+        });
+        Self {
+            dir,
+            pool,
+            store,
+            program,
+            router,
+        }
+    }
+
+    fn importer(&self) -> Importer<'_> {
+        Importer {
+            pool: &self.pool,
+            store: &self.store,
+            wimlib_imagex: &self.program,
+        }
+    }
+
+    /// Writes an image file with `editions`, and returns its path.
+    fn image(&self, tool: Tool, name: &str, editions: &[Edition]) -> PathBuf {
+        let file = self.dir.path().join(name);
+        tool.write_image(&file, editions);
+        file
+    }
+
+    async fn send(&self, method: Method, uri: &str, body: &Value) -> (StatusCode, Value) {
+        let (status, body) = self
+            .send_as(method, uri, body, LOOPBACK, "application/json")
+            .await;
+        (status, serde_json::from_str(&body).expect("a JSON answer"))
+    }
+
+    async fn send_as(
+        &self,
+        method: Method,
+        uri: &str,
+        body: &Value,
+        from: &str,
+        content_type: &str,
+    ) -> (StatusCode, String) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let client: SocketAddr = from.parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(client));
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    async fn editions(&self, file: &Path) -> (StatusCode, Value) {
+        let body = json!({ "path": file });
+        self.send(Method::POST, &format!("{ADMIN}/os-images/editions"), &body)
+            .await
+    }
+
+    async fn import(&self, file: &Path, choices: &[(u32, &str)]) -> (StatusCode, Value) {
+        let editions: Vec<Value> = choices
+            .iter()
+            .map(|(index, name)| json!({ "index": index, "name": name }))
+            .collect();
+        let body = json!({ "path": file, "editions": editions });
+        self.send(Method::POST, &format!("{ADMIN}/os-images/import"), &body)
+            .await
+    }
+
+    async fn list(&self) -> Vec<Value> {
+        let (status, list) = self
+            .send(Method::GET, &format!("{ADMIN}/os-images"), &Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        list.as_array().unwrap().clone()
+    }
+
+    /// The names of the editions in the blob that `image`, an entry of the
+    /// list, names. Checks that the blob has the hash and size that the
+    /// entry gives.
+    async fn blob_editions(&self, image: &Value) -> Vec<String> {
+        let sha256: Sha256 = image["sha256"].as_str().unwrap().parse().unwrap();
+        let path = self.store.path(&sha256);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(content::sha256_of(&bytes), sha256);
+        assert_eq!(image["size"], bytes.len());
+        let editions = self.importer().editions(&path).await.unwrap();
+        editions
+            .into_iter()
+            .map(|edition| edition.name.unwrap())
+            .collect()
+    }
+
+    /// The names of the files in the store's temporary folder.
+    fn temporary_files(&self) -> usize {
+        std::fs::read_dir(self.dir.path().join("content/tmp"))
+            .unwrap()
+            .count()
+    }
+}
+
+async fn the_editions_route_lists_each_edition_with_its_values(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.image(tool, "install.wim", &[PRO, SERVER_CORE, WINPE, NO_VALUES]);
+
+    let (status, answer) = api.editions(&file).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({ "editions": [
+            {
+                "index": 1, "name": "Windows 11 Pro", "edition_id": "Professional",
+                "installation_type": "Client", "build": "26100", "arch": "9", "refusal": null,
+            },
+            {
+                "index": 2, "name": "Windows Server 2025 Standard", "edition_id": "ServerStandard",
+                "installation_type": "Server Core", "build": "26100", "arch": "9", "refusal": null,
+            },
+            {
+                "index": 3, "name": "Windows PE", "edition_id": "WindowsPE",
+                "installation_type": "WindowsPE", "build": "26100", "arch": "9",
+                "refusal": "the image has architecture `9`, version `10.0.26100`, and installation type `WindowsPE`, and it is a WinPE image, not a Windows edition to install",
+            },
+            {
+                "index": 4, "name": "Data", "edition_id": null,
+                "installation_type": null, "build": null, "arch": null,
+                "refusal": "the image has architecture `(missing)`, version `(missing).(missing).(missing)`, and installation type `(missing)`, and its `INSTALLATIONTYPE` value is missing",
+            },
+        ] })
+    );
+    assert_eq!(api.temporary_files(), 0);
+    assert_eq!(api.list().await, [] as [Value; 0]);
+}
+
+async fn each_chosen_edition_becomes_its_own_stored_image(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    // A file name that a shell would split and expand.
+    let file = api.image(
+        tool,
+        "my $(images) & more.wim",
+        &[PRO, SERVER_CORE, NO_EDITION_ID],
+    );
+
+    let (status, answer) = api
+        .import(&file, &[(3, "custom"), (2, "ws2025-std-core")])
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let list = api.list().await;
+    assert_eq!(
+        answer,
+        json!({ "editions": [
+            { "index": 3, "name": "custom", "result": { "imported": list[0] } },
+            { "index": 2, "name": "ws2025-std-core", "result": { "imported": list[1] } },
+        ] })
+    );
+    let known: Vec<Value> = list
+        .iter()
+        .map(|image| {
+            assert!(image["imported_at"].as_i64().unwrap() > 0);
+            json!([
+                image["name"],
+                image["edition_id"],
+                image["installation_type"],
+                image["build"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        known,
+        [
+            json!(["custom", null, "client", 19041]),
+            json!(["ws2025-std-core", "ServerStandard", "server_core", 26100]),
+        ]
+    );
+    assert_eq!(api.blob_editions(&list[0]).await, [NO_EDITION_ID.name]);
+    assert_eq!(api.blob_editions(&list[1]).await, [SERVER_CORE.name]);
+    assert_eq!(api.temporary_files(), 0);
+
+    let (status, inputs) = api
+        .send(Method::GET, &format!("{ADMIN}/check-inputs"), &Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        inputs["images"],
+        json!({
+            "custom": { "installation_type": "client", "build": 19041 },
+            "ws2025-std-core": { "installation_type": "server_core", "build": 26100 },
+        })
+    );
+}
+
+async fn an_edition_outside_the_installed_set_is_refused_and_the_others_import(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.image(tool, "install.wim", &[WINDOWS_8_1, PRO, ARM64, WINPE]);
+
+    let (status, answer) = api
+        .import(&file, &[(1, "w81"), (2, "w11"), (3, "arm"), (4, "pe")])
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let results = &answer["editions"];
+    for (at, found) in [
+        (0, "version `6.3.9600`"),
+        (2, "architecture `12`"),
+        (3, "installation type `WindowsPE`"),
+    ] {
+        let message = results[at]["result"]["refused"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        assert!(message.contains(found), "{message}");
+    }
+    let list = api.list().await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(results[1]["result"]["imported"], list[0]);
+    assert_eq!(list[0]["name"], "w11");
+    assert_eq!(api.blob_editions(&list[0]).await, [PRO.name]);
+}
+
+async fn an_edition_of_an_esd_becomes_a_wim(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.image(tool, "install.esd", &[PRO, SERVER_CORE]);
+
+    let (status, answer) = api.import(&file, &[(2, "server")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let list = api.list().await;
+    assert_eq!(api.blob_editions(&list[0]).await, [SERVER_CORE.name]);
+    #[cfg(target_os = "linux")]
+    if matches!(tool, Tool::Wimlib) {
+        let blob = api
+            .store
+            .path(&list[0]["sha256"].as_str().unwrap().parse().unwrap());
+        let blob = blob.to_str().unwrap();
+        let line = |file: &str, field: &str| {
+            let info = wimlib(&["info", file]);
+            let line = info.lines().find_map(|line| line.strip_prefix(field));
+            line.unwrap_or_else(|| panic!("no {field} in {info}"))
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(line(file.to_str().unwrap(), "Compression:"), "LZMS");
+        // Version 3584 is a file with solid resources.
+        assert_eq!(line(file.to_str().unwrap(), "Version:"), "3584");
+        assert_eq!(line(blob, "Compression:"), "LZX");
+        assert_eq!(line(blob, "Chunk Size:"), "32768 bytes");
+        assert_eq!(line(blob, "Version:"), "68864");
+        assert_eq!(line(blob, "Image Count:"), "1");
+        wimlib(&["verify", blob]);
+        assert_eq!(
+            wimlib(&["extract", blob, "1", "/edition.txt", "--to-stdout"]),
+            SERVER_CORE.name
+        );
+    }
+}
+
+/// A sequence that partitions the disk and applies the image `image`.
+fn sequence(image: &str) -> Value {
+    let mut sequence: Value =
+        serde_json::from_str(&crate::testing::sequence_json("W11", "Windows 11", 1)).unwrap();
+    sequence["root"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "step": {
+            "meta": {
+                "id": "00000000-0000-4000-8000-000000000003",
+                "name": "Image",
+                "enabled": true,
+                "continue_on_error": false,
+            },
+            "run_in": "win_pe",
+            "action": { "apply_os_image": { "image": image } },
+        } }));
+    sequence
+}
+
+async fn a_sequence_that_names_a_stored_image_saves_and_plans(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let save = format!("{ADMIN}/task-sequences");
+
+    let (status, answer) = api.send(Method::POST, &save, &sequence("w11")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+
+    let file = api.image(tool, "install.wim", &[PRO]);
+    api.import(&file, &[(1, "w11")]).await;
+    let (status, answer) = api.send(Method::POST, &save, &sequence("w11")).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (status, answer) = api.send(Method::POST, &save, &sequence("w12")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let findings = answer["refused"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["path"], "root.children[1]");
+    assert!(
+        findings[0]["message"].as_str().unwrap().contains("`w12`"),
+        "{answer}"
+    );
+
+    let mac = "00:15:5D:01:02:03";
+    let record = json!({
+        "mac": mac,
+        "task_sequence": "W11",
+        "variables": [{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }],
+    });
+    let (status, answer) = api
+        .send(
+            Method::POST,
+            &format!("{ADMIN}/pre-staged-records"),
+            &record,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let register = "/api/v1/agent/registrations";
+    let pc = json!({ "identity": [{ "kind": "mac", "value": mac }] });
+    let (status, answer) = api.send(Method::POST, register, &pc).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert!(answer.get("registered").is_some(), "{answer}");
+
+    // Planning reads the images that the server holds at that moment.
+    sqlx::query("UPDATE deployments SET state = 'succeeded'")
+        .execute(&api.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM os_images")
+        .execute(&api.pool)
+        .await
+        .unwrap();
+    let (status, answer) = api.send(Method::POST, register, &pc).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let error = answer["failed"].to_string();
+    assert!(error.contains("`w11`"), "{answer}");
+}
+
+/// A panic at a checkpoint stops the import there, as a crash would.
+async fn a_crash_at_each_point_leaves_no_row_without_its_blob(tool: Tool) {
+    let source = TestDir::create("os-images-source");
+    let file = source.path().join("install.wim");
+    tool.write_image(&file, &[PRO, SERVER_CORE]);
+    let choices = [(1, "w11"), (2, "server")].map(|(index, name)| Choice {
+        index,
+        name: name.parse().unwrap(),
+    });
+
+    let mut rows = Vec::new();
+    for stop in 0.. {
+        let api = Arc::new(Api::new(tool.program()).await);
+        let (running, file_of, choices_of) = (api.clone(), file.clone(), choices.clone());
+        let import = tokio::spawn(async move {
+            let mut passed = 0;
+            let mut checkpoint = || {
+                assert_ne!(passed, stop, "the test stops the import here");
+                passed += 1;
+            };
+            running
+                .importer()
+                .import_with(
+                    &file_of,
+                    &choices_of,
+                    OffsetDateTime::now_utc(),
+                    &mut checkpoint,
+                )
+                .await
+        });
+        match import.await {
+            Ok(done) => {
+                assert_eq!(done.unwrap().len(), 2);
+                break;
+            }
+            Err(crash) => assert!(crash.is_panic(), "{crash}"),
+        }
+
+        let list = api.list().await;
+        for image in &list {
+            assert_eq!(api.blob_editions(image).await.len(), 1, "stop {stop}");
+        }
+        rows.push(list.len());
+
+        // A crash that ends the process also leaves the temporary file. The
+        // next start opens the store again, and the same import then stores
+        // both images.
+        let tmp = api.dir.path().join("content/tmp");
+        std::fs::write(tmp.join("1-0"), b"part of a WIM").unwrap();
+        Store::open(api.dir.path()).unwrap();
+        assert_eq!(api.temporary_files(), 0);
+        let (status, answer) = api.import(&file, &[(1, "w11"), (2, "server")]).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let list = api.list().await;
+        assert_eq!(list.len(), 2, "stop {stop}: {answer}");
+        assert_eq!(api.blob_editions(&list[0]).await, [SERVER_CORE.name]);
+        assert_eq!(api.blob_editions(&list[1]).await, [PRO.name]);
+    }
+    // For each of the two editions: before the export, after it, before the
+    // rename, after it, and after the row.
+    assert_eq!(rows, [0, 0, 0, 0, 1, 1, 1, 1, 1, 2]);
+}
+
+async fn an_import_under_a_stored_name_replaces_the_image(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.image(tool, "install.wim", &[PRO, SERVER_CORE]);
+    api.import(&file, &[(1, "current")]).await;
+    let first = api.list().await;
+
+    let (status, answer) = api.import(&file, &[(2, "current")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let second = api.list().await;
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0]["installation_type"], "server_core");
+    assert_eq!(api.blob_editions(&second[0]).await, [SERVER_CORE.name]);
+    // The old blob stays in the store.
+    assert_eq!(api.blob_editions(&first[0]).await, [PRO.name]);
+}
+
+async fn a_file_that_is_no_image_is_refused_with_the_tool_s_output(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.dir.path().join("notes.txt");
+    std::fs::write(
+        &file,
+        "not an image, and longer than the header of a WIM\n".repeat(9),
+    )
+    .unwrap();
+
+    for (status, answer) in [
+        api.editions(&file).await,
+        api.import(&file, &[(1, "w11")]).await,
+    ] {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["refused"]["path"], "path");
+        let message = answer["refused"]["message"].as_str().unwrap();
+        assert!(message.contains("Invalid magic characters"), "{message}");
+    }
+    assert_eq!(api.temporary_files(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_export_gives_the_tool_s_output_and_the_others_import() {
+    let api = Api::new(fake_wimlib_imagex()).await;
+    let broken = api.dir.path().join("broken.wim");
+    write_xml(&broken, &[PRO, SERVER_CORE], "<FAIL/>");
+    // Only the first edition's export fails.
+    let text = std::fs::read(&broken).unwrap();
+    let marker: Vec<u8> = "<FAIL/>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let last = text
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .unwrap();
+    let text = [&text[..last], &text[last + marker.len()..]].concat();
+    std::fs::write(&broken, text).unwrap();
+
+    let (status, answer) = api.import(&broken, &[(1, "w11"), (2, "server")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let message = answer["editions"][0]["result"]["failed"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(message.starts_with("export edition 1: "), "{message}");
+    assert!(
+        message.contains("the export of a broken image failed"),
+        "{message}"
+    );
+    let list = api.list().await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "server");
+    assert_eq!(api.temporary_files(), 0);
+}
+
+#[tokio::test]
+async fn a_missing_tool_answers_500_and_names_the_config_key() {
+    let api = Api::new("deployarr-no-such-tool".into()).await;
+    let file = api.image(Tool::Fake, "install.wim", &[PRO]);
+    for (status, answer) in [
+        api.editions(&file).await,
+        api.import(&file, &[(1, "w11")]).await,
+    ] {
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let message = answer["failed"]["message"].as_str().unwrap();
+        assert!(message.contains("`wimlib_imagex`"), "{message}");
+        assert!(message.contains("`deployarr-no-such-tool`"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_request_is_refused_with_its_field() {
+    let api = Api::new(fake_wimlib_imagex()).await;
+    let file = api.image(Tool::Fake, "install.wim", &[PRO, SERVER_CORE]);
+    let no_file = api.dir.path().join("none.wim");
+    for (file, choices, path) in [
+        (Path::new("install.wim"), vec![(1, "a")], "path"),
+        (Path::new("--help"), vec![(1, "a")], "path"),
+        (&no_file, vec![(1, "a")], "path"),
+        (api.dir.path(), vec![(1, "a")], "path"),
+        (&file, vec![], "editions"),
+        (&file, vec![(1, "a"), (2, "a")], "editions[1].name"),
+        (&file, vec![(1, "a"), (3, "b")], "editions[1].index"),
+    ] {
+        let (status, answer) = api.import(file, &choices).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["refused"]["path"], path, "{answer}");
+    }
+    let (status, answer) = api.import(&file, &[(1, "")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert_eq!(answer["unreadable"]["path"], "editions[0].name");
+    assert_eq!(api.list().await, [] as [Value; 0]);
+}
+
+#[tokio::test]
+async fn the_routes_answer_only_loopback_and_only_json() {
+    let api = Api::new(fake_wimlib_imagex()).await;
+    let file = api.image(Tool::Fake, "install.wim", &[PRO]);
+    let body = json!({ "path": file });
+    for (method, path) in [
+        (Method::GET, "os-images"),
+        (Method::POST, "os-images/editions"),
+        (Method::POST, "os-images/import"),
+    ] {
+        let uri = format!("{ADMIN}/{path}");
+        let (status, _) = api
+            .send_as(method.clone(), &uri, &body, REMOTE, "application/json")
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        if method == Method::POST {
+            let (status, _) = api
+                .send_as(method, &uri, &body, LOOPBACK, "text/plain")
+                .await;
+            assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{path}");
+        }
+    }
+}
+
+#[test]
+fn xml_that_does_not_read_is_an_error() {
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    assert_eq!(parse_xml(&utf16("<WIM/>")).unwrap().len(), 0);
+    for bytes in [
+        utf16("<WIM><IMAGE/></WIM>"),
+        utf16("<WIM><IMAGE INDEX=\"one\"/></WIM>"),
+        utf16("<WIM>"),
+        utf16("<!DOCTYPE WIM [<!ENTITY a \"b\">]><WIM>&a;</WIM>"),
+        b"<WIM/>x".to_vec(),
+        vec![0x00, 0xd8],
+        Vec::new(),
+    ] {
+        assert!(parse_xml(&bytes).is_err(), "{bytes:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_import_that_times_out_on_the_write_lock_gives_a_clear_error() {
+    let dir = TestDir::create("os-images-lock-timeout");
+    let pool = db::open(dir.path()).await.unwrap();
+    let image = times_out_then_succeeds(&pool, "store an OS image", async |pool| {
+        let edition = image::Edition {
+            facts: ImageFacts {
+                installation_type: InstallationType::Client,
+                build: 26100,
+            },
+            edition_id: None,
+        };
+        let blob = Blob {
+            sha256: content::sha256_of(b"abc"),
+            size: 3,
+        };
+        let name = "w11".parse().unwrap();
+        insert(pool, &name, edition, blob, OffsetDateTime::UNIX_EPOCH).await
+    })
+    .await;
+    assert_eq!(list(&pool).await.unwrap(), [image]);
+    pool.close().await;
+}

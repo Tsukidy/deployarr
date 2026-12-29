@@ -14,7 +14,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `server_url`, and `readiness` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `server_url`, `readiness`, and `wimlib_imagex` are optional:
 
 ```toml
 data_dir = "data"
@@ -23,6 +23,7 @@ certificate_names = ["deploy.example.lan", "192.0.2.10"]
 admin_allow_remote = false
 ui_dir = "ui"
 server_url = "https://deploy.example.lan:8443"
+wimlib_imagex = "/usr/bin/wimlib-imagex"
 
 [readiness.windows_11]
 memory = { min_mib = 8192, mode = "fail" }
@@ -42,6 +43,7 @@ tpm_2_0 = "warn"
   - `uefi`, `tpm_2_0`, and `secure_boot` are each a mode. A mode is `"fail"`, `"warn"`, or `"off"`.
   - A check that the file leaves out keeps the value that the server ships with.
   - The server reads the file at its start, so a change takes effect at the next start.
+- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import that cannot start it answers with an error that names this key.
 - An unknown key at any level, a readiness check without its minimum or its mode, a value of the wrong type, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
@@ -69,6 +71,9 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/check-inputs` | The save check's inputs as `{"catalog", "images", "readiness"}`, the JSON form of `deployarr_core::save::CheckInputs`. `catalog` is keyed by add-on ID, `images` maps each image name to `{"installation_type", "build"}`, and `readiness` holds the defaults of `windows_11`, `windows_10`, and `server`. See [Task sequence versions](#task-sequence-versions). |
 | `GET /api/v1/admin/task-sequences/{id}/versions/{version}` | The JSON of that version, as the server stored it. 404 when it is not stored. |
 | `PUT /api/v1/admin/content/{name}` | Stores the body in the [content store](#content-store) and names it `{name}` in the content library. The name may hold `/`, such as `scripts/append.ps1`. 201 with `{"name", "sha256", "size"}`, where `sha256` is 64 lowercase hex digits and `size` counts bytes. |
+| `GET /api/v1/admin/os-images` | Each stored OS image as `{"name", "edition_id", "installation_type", "build", "sha256", "size", "imported_at"}`, by name. See [OS images](#os-images). |
+| `POST /api/v1/admin/os-images/editions` | The editions of the WIM or ESD file that the body names, as `{"editions": [...]}`. See [OS images](#os-images) for the body and each error. |
+| `POST /api/v1/admin/os-images/import` | Imports the editions that the body names, and answers when the import ends, with what became of each one. See [OS images](#os-images). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
@@ -84,12 +89,53 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 
 ### Task sequence versions
 
-- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with the save check's inputs: the catalog, the images, and the readiness defaults. Those come from one source in the server, `AppState`'s `check_inputs`, a `deployarr_core::save::CheckInputs`. The save route, the planning of a deployment, and `GET /api/v1/admin/check-inputs` all read it, so the web UI's editor checks with the same inputs. The readiness defaults come from the `readiness` tables of the [config file](#config-file). The server stores no images or add-ons yet, so the source holds an empty `Catalog` and no images. The tickets that store them fill the source. A finding of error severity refuses the save, and the server stores nothing. With no images, a sequence with an enabled `apply_os_image` step fails `UnknownImage` until a later ticket stores images.
+- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with the save check's inputs: the catalog, the images, and the readiness defaults. Those come from one source in the server, `AppState::inputs`, which gives a `deployarr_core::save::CheckInputs`. The save route, the planning of a deployment, and `GET /api/v1/admin/check-inputs` all read it, so the web UI's editor checks with the same inputs. The readiness defaults come from the `readiness` tables of the [config file](#config-file). The images are the stored [OS images](#os-images), read again for each request, so an import takes effect at the next save or plan. The server stores no add-ons yet, so the source holds an empty `Catalog`. The ticket that stores them fills it. A finding of error severity refuses the save, and the server stores nothing. A sequence with an enabled `apply_os_image` step that names no stored image fails `UnknownImage`.
 - From M4 on, a save also warns when the sequence needs a WinPE optional component that the active boot image lacks. The save succeeds. [Boot image](boot-image.md#boot-image) gives the rule.
 - Each save that passes stores a new version, and no version ever changes. A trigger in the database refuses an update.
 - The versions of each sequence ID count from 1, and each save takes the sequence's latest version plus 1 (design decision). The server ignores the `version` that the saved JSON holds, and writes its own number into the stored JSON. So the stored JSON of version 3 says `"version": 3`, and every version from 1 to the latest is stored.
 - Two saves at the same time take different numbers. A save that finds its number taken reads the latest version again.
 - The server stores the JSON as `TaskSequence`'s serializer writes it, so each default is written out.
+
+### OS images
+
+An admin imports the editions of a WIM or ESD file on the server host. [OS images](os-images.md#os-images) gives the rules of an import and the reasons.
+
+`POST /api/v1/admin/os-images/editions` takes the file's absolute path, such as `{"path": "/srv/install.esd"}`, and lists each edition:
+
+```json
+{
+  "editions": [
+    {
+      "index": 6,
+      "name": "Windows 11 Pro",
+      "edition_id": "Professional",
+      "installation_type": "Client",
+      "build": "26100",
+      "arch": "9",
+      "refusal": null
+    }
+  ]
+}
+```
+
+- Each value is the text of the image's XML, and `null` when the XML lacks it. An `arch` of `9` is x64. `refusal` says why the server does not import the edition, and is `null` when it does.
+
+`POST /api/v1/admin/os-images/import` takes the path, and the index and the new name of each chosen edition:
+
+```json
+{
+  "path": "/srv/install.esd",
+  "editions": [{ "index": 6, "name": "win11-24h2-pro-x64" }]
+}
+```
+
+- It answers 200 with `{"editions": [{"index", "name", "result"}]}`, in the order of the request. `result` is `{"imported": {...}}` with the image as the list writes it, `{"refused": {"message"}}` for an edition outside the installed set, or `{"failed": {"message"}}` when the export or the write failed. One edition that is refused or that fails does not stop the others (design decision).
+- `edition_id` of a stored image is `null` when the image has none. `installation_type` is `client`, `server`, or `server_core`. `sha256` and `size` are those of the exported WIM in the [content store](#content-store).
+- The answer comes when the import ends, which can take many minutes. A client that closes the connection stops the import, and so does a stop of the server after its 10 seconds (design decision). The images stored before then stay.
+- Both routes need `Content-Type: application/json`, for the reason that a save does, and answer 415 without it and 413 for a body larger than 2 MiB. So a web page on another origin cannot make the server open a file.
+- 422 with `{"unreadable": {"path", "message"}}` when the body does not parse. 422 with `{"refused": {"path", "message"}}` when the path is not absolute, the file is no readable image, an index is not in the file, or two editions have one name. `path` names the field, such as `path` or `editions[1].index`. The message holds the tool's output when `wimlib-imagex` refused the file.
+- 500 with `{"failed": {"message"}}` when the server cannot run `wimlib-imagex`. The message says how to fix it.
+- With a 422 or a 500, the server stored nothing.
 
 ### Pre-staged records
 
@@ -260,6 +306,7 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 - When the store already holds the hash, the upload deletes its temporary file and keeps the one blob. Two uploads of the same bytes at the same time keep one blob too.
 - A `ContentRef` names a file in the content library, and planning a deployment resolves it ([Owner input on #7, Q3](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The library is the `content_library` table. It maps each name to the SHA-256 and size of a blob. An upload under a name that the library holds points the name at the new blob, and the old blob stays (design decision).
 - `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. [Registration](#registration) keeps the manifest with the deployment in the `deployment_content` table, so a later upload under the same name does not change it. The agent reads only the blobs of its own deployment's manifest ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
+- An import of an [OS image](os-images.md#os-images) also puts each exported WIM in the store. `wimlib-imagex` writes it to `content/tmp/`, and the server hashes it, flushes it, and renames it as it does an upload. The `os_images` table names the blob, not the content library.
 - The server never deletes a blob yet.
 
 ## Agent config file

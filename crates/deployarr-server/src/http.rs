@@ -50,6 +50,7 @@ use tracing::error;
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
 use crate::monitor;
+use crate::os_images;
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, Refusal};
 use crate::pxe_settings;
@@ -94,15 +95,28 @@ pub struct AppState {
     /// The folder of the web UI's files.
     pub ui_dir: PathBuf,
     pub content: content::Store,
-    /// The one source of the save check's inputs: the catalog, the images,
-    /// and the readiness defaults. The save route, the planning of a
-    /// deployment, and `GET /check-inputs` all read them here.
+    /// The save check's inputs that stay the same while the server runs: the
+    /// catalog and the readiness defaults. Read them through
+    /// [`AppState::inputs`], which adds the stored images.
     pub check_inputs: Arc<CheckInputs>,
     /// Wakes the admin API's streams after a write, and ends them at a
     /// stop.
     pub live: monitor::Live,
     /// Wakes the PXE services after each saved change to the PXE settings.
     pub pxe_changed: watch::Sender<()>,
+    /// The `wimlib-imagex` program, from the config file.
+    pub wimlib_imagex: PathBuf,
+}
+
+impl AppState {
+    /// The one source of the save check's inputs: the catalog, the stored
+    /// images, and the readiness defaults. The save route, the planning of a
+    /// deployment, and `GET /check-inputs` all read them here.
+    pub async fn inputs(&self) -> anyhow::Result<CheckInputs> {
+        let mut inputs = CheckInputs::clone(&self.check_inputs);
+        inputs.images = os_images::facts(&self.pool).await?;
+        Ok(inputs)
+    }
 }
 
 /// The routes that the server answers. Serve them with
@@ -135,6 +149,7 @@ pub fn router(state: AppState) -> Router {
                 .put(put_pxe_settings)
                 .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
         )
+        .merge(os_images::routes::routes())
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))
@@ -216,14 +231,14 @@ async fn admin_from_loopback(
 }
 
 /// A JSON body with a status.
-fn json<T: Serialize>(status: StatusCode, body: &T) -> Response {
+pub(crate) fn json<T: Serialize>(status: StatusCode, body: &T) -> Response {
     match serde_json::to_string(body) {
         Ok(text) => (status, [(header::CONTENT_TYPE, "application/json")], text).into_response(),
         Err(error) => internal(&anyhow::Error::from(error)),
     }
 }
 
-fn internal(error: &anyhow::Error) -> Response {
+pub(crate) fn internal(error: &anyhow::Error) -> Response {
     error!(error = format!("{error:#}"), "an API request failed");
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
@@ -238,7 +253,7 @@ async fn list_sequences(State(state): State<AppState>) -> Response {
 
 /// Whether the request says that its body is `application/json`, with or
 /// without parameters such as `charset`.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -267,7 +282,10 @@ async fn save_sequence(
         )
             .into_response();
     }
-    let inputs = &state.check_inputs;
+    let inputs = match state.inputs().await {
+        Ok(inputs) => inputs,
+        Err(error) => return internal(&error),
+    };
     let checked = save::check(&body, &inputs.catalog, &inputs.images, &inputs.readiness);
     let Checked { sequence, warnings } = match checked {
         Ok(checked) => checked,
@@ -291,7 +309,10 @@ async fn save_sequence(
 /// that the save check reads, as [`CheckInputs`]. The web UI's editor checks
 /// a sequence in the browser with them.
 async fn get_check_inputs(State(state): State<AppState>) -> Response {
-    json(StatusCode::OK, &*state.check_inputs)
+    match state.inputs().await {
+        Ok(inputs) => json(StatusCode::OK, &inputs),
+        Err(error) => internal(&error),
+    }
 }
 
 /// `GET /task-sequences/{id}/versions/{version}`: the JSON of one version,
@@ -390,9 +411,13 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
             );
         }
     };
+    let inputs = match state.inputs().await {
+        Ok(inputs) => inputs,
+        Err(error) => return internal(&error),
+    };
     let outcome = deployments::register(
         &state.pool,
-        &state.check_inputs,
+        &inputs,
         &registration,
         OffsetDateTime::now_utc(),
     )
@@ -425,7 +450,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
 
 /// Parses the JSON `body` as a `T`. An error gives the path of the field
 /// that does not parse, such as `identity[0].kind`, and the message.
-fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, (String, String)> {
+pub(crate) fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, (String, String)> {
     let mut deserializer = serde_json::Deserializer::from_str(body);
     serde_path_to_error::deserialize(&mut deserializer)
         .map_err(|error| (error.path().to_string(), error.inner().to_string()))
@@ -505,7 +530,7 @@ async fn get_blob(
 
 /// A body that does not parse, written as `{"unreadable": {"path",
 /// "message"}}`, with status 422.
-fn unreadable(path: String, message: String) -> Response {
+pub(crate) fn unreadable(path: String, message: String) -> Response {
     #[derive(Serialize)]
     #[serde(rename_all = "snake_case")]
     enum Answer {
@@ -518,7 +543,7 @@ fn unreadable(path: String, message: String) -> Response {
 }
 
 /// The answer to a body that is not marked `application/json`.
-fn not_json(what: &str) -> Response {
+pub(crate) fn not_json(what: &str) -> Response {
     (
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
         format!("{what} is sent with `Content-Type: application/json`"),
@@ -900,9 +925,9 @@ async fn end_deployment(State(state): State<AppState>, Path(id): Path<String>) -
     }
 }
 
-/// A refusal of a pre-staged record, written as `{"refused": {"path",
+/// A refusal of what an admin sent, written as `{"refused": {"path",
 /// "message"}}`.
-fn refused(status: StatusCode, refusal: Refusal) -> Response {
+pub(crate) fn refused(status: StatusCode, refusal: Refusal) -> Response {
     #[derive(Serialize)]
     struct Answer {
         refused: Refusal,
@@ -1062,6 +1087,9 @@ mod tests {
             let dir = TestDir::create(label);
             let pool = db::open(dir.path()).await.unwrap();
             let store = content::Store::open(dir.path()).unwrap();
+            for (name, facts) in &check_inputs.images {
+                os_images::store_facts(&pool, name, *facts).await;
+            }
             let live = monitor::Live::default();
             let pxe_changed = watch::Sender::default();
             let router = router(AppState {
@@ -1073,6 +1101,7 @@ mod tests {
                 check_inputs: Arc::new(check_inputs),
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
+                wimlib_imagex: "wimlib-imagex".into(),
             });
             Self {
                 _dir: dir,
@@ -1706,6 +1735,7 @@ mod tests {
                 check_inputs: Arc::new(CheckInputs::default()),
                 live: monitor::Live::default(),
                 pxe_changed: watch::Sender::default(),
+                wimlib_imagex: "wimlib-imagex".into(),
             });
             Self { _dir: dir, router }
         }

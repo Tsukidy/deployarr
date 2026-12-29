@@ -26,6 +26,7 @@ jobs:
             windows_service: false
             systemd: true
             server: true
+            wimlib: true
           - name: Windows
             os: windows-latest
             wasm: false
@@ -35,6 +36,7 @@ jobs:
             windows_service: true
             systemd: false
             server: false
+            wimlib: false
     steps:
       - uses: actions/checkout@v7
       - name: Install the toolchain from rust-toolchain.toml
@@ -43,6 +45,13 @@ jobs:
         run: cargo fmt --check
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The server's OS image tests build and import small WIM files with
+      # wimlib-imagex. On Windows they run only with a fake tool.
+      - name: Install wimtools
+        if: matrix.wimlib
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wimtools
       - name: Test
         run: cargo test --workspace
       # The test installs the DeployarrAgent service and runs a deployment at

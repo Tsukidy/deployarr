@@ -22,6 +22,9 @@ futures-util = { version = "0.3", default-features = false }
 # Reads an upload's body in chunks, so the content store writes it to disk
 # as it arrives.
 http-body-util = "0.1"
+# Reads the XML of a WIM or ESD file. It refuses a document with a DTD, so
+# the file cannot make it expand entities.
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # The private CA and the server certificate. `x509-parser` lets the server
 # sign with the CA that an earlier start stored.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem", "x509-parser"] }
@@ -36,7 +39,7 @@ sha2 = "0.11"
 # the build needs no database.
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite-bundled"] }
 time = "0.3"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 # Serves the web UI's files from the folder that `cargo xtask ui` writes,
 # and the content store's blobs.
 tower-http = { version = "0.7", default-features = false, features = ["fs"] }
