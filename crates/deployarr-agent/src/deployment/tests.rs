@@ -2090,7 +2090,11 @@ fn the_uploaded_log_holds_the_lines_from_before_and_after_a_restart() {
     let upload = uploaded_log(&server, deployment);
     assert_only_this_deployments_lines(&paths, deployment, &upload);
     assert_eq!(count(&upload, "runs from instruction"), 2, "{upload}");
-    assert_eq!(count(&upload, "restarts Windows, and"), 1, "{upload}");
+    let restarts = format!(
+        "Deployment {} restarts Windows, and goes on after the restart",
+        deployment.0
+    );
+    assert_eq!(count(&upload, &restarts), 1, "{upload}");
 }
 
 /// The place in the file decides which deployment a line belongs to, because
