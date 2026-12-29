@@ -200,7 +200,7 @@ fn no_hypervisor_gives_an_empty_vendor() {
     assert_eq!(gathered.facts.hypervisor_vendor.as_deref(), Some(""));
 }
 
-/// The table cannot be read, does not parse, or holds no structure. Only the
+/// The table cannot be read, does not parse, or gives no fact. Only the
 /// SMBIOS facts are unknown.
 #[test]
 fn a_bad_smbios_table_leaves_the_other_facts() {
@@ -210,7 +210,7 @@ fn a_bad_smbios_table_leaves_the_other_facts() {
             "no such provider",
         ),
         (Ok(vec![0; 7]), "has 7 bytes, and its header alone needs 8"),
-        (Ok(table(&[vec![1, 3, 0, 0]])), "holds no structure"),
+        (Ok(table(&[vec![1, 3, 0, 0]])), "gives none of them"),
     ];
     for (smbios, reason) in cases {
         let (gathered, lines) = assemble(Readings {
