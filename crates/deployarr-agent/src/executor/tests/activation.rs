@@ -251,3 +251,67 @@ fn the_step_uses_cscript_and_slmgr_from_the_system_folder() {
     assert_eq!(slmgr.host, Path::new(&folder).join("cscript.exe"));
     assert_eq!(slmgr.script, Path::new(&folder).join("slmgr.vbs"));
 }
+
+/// Temporary: records how the real script host behaves on the runner.
+#[test]
+fn zz_diagnose_the_script_host() {
+    use std::process::Command;
+    let dir = folder();
+    let system = Slmgr::system().expect("the system folder");
+    let scripts = [
+        ("quit5", "WScript.Echo \"hello\"\r\nWScript.Quit 5\r\n"),
+        (
+            "quitneg",
+            "WScript.Echo \"hello\"\r\nWScript.Quit &HC004F050\r\n",
+        ),
+        (
+            "uni",
+            "WScript.Echo \"x\" & ChrW(&H4E2D) & ChrW(233)\r\nWScript.Quit 7\r\n",
+        ),
+        (
+            "stdout",
+            "WScript.StdOut.WriteLine \"x\" & ChrW(233)\r\nWScript.Quit 7\r\n",
+        ),
+        ("raise", "WScript.Echo \"a\"\r\nErr.Raise 5\r\n"),
+    ];
+    let mut runs: Vec<(String, std::path::PathBuf, Vec<&str>)> = Vec::new();
+    for (name, text) in scripts {
+        let path = dir.file(&format!("{name}.vbs"));
+        std::fs::write(&path, text).expect("write");
+        runs.push((name.to_owned(), path, vec![]));
+    }
+    runs.push(("missing".to_owned(), dir.file("missing.vbs"), vec![]));
+    runs.push((
+        "real-ipk".to_owned(),
+        system.script.clone(),
+        vec!["/ipk", KEY],
+    ));
+    runs.push((
+        "real-ipk-w269".to_owned(),
+        system.script.clone(),
+        vec!["/ipk", "W269N-WFGWX-YVC9B-4J6C9-T83GY"],
+    ));
+    runs.push((
+        "real-bad-option".to_owned(),
+        system.script.clone(),
+        vec!["/zzz"],
+    ));
+    let mut report = String::new();
+    for (name, script, args) in &runs {
+        for host_args in [&["//NoLogo"][..], &["//NoLogo", "//U"][..]] {
+            let output = Command::new(&system.host)
+                .args(host_args)
+                .arg(script)
+                .args(args)
+                .output()
+                .expect("cscript starts");
+            report.push_str(&format!(
+                "DIAG {name} {host_args:?} code={:?} out={:?} err={:?}\n",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(400)]),
+                String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(400)]),
+            ));
+        }
+    }
+    panic!("{report}");
+}
