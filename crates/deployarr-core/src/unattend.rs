@@ -7,12 +7,17 @@ use alloc::borrow::ToOwned;
 use alloc::string::String;
 use core::fmt;
 
+use crate::agent_api::AgentEnvironment;
 use crate::end_state::EndState;
+use crate::join::JOIN_PROFILE_VAR;
 use crate::store::{Value, Var, Vars};
 use crate::variable::VarName;
 
 /// The variable that names the PC, as in MDT.
 pub const COMPUTER_NAME_VAR: &str = "OSDComputerName";
+
+/// The variable that holds a deployment's [`EndState`].
+const END_STATE_VAR: &str = "EndState";
 
 /// The variables that hide an OOBE page, in the order that the file writes
 /// them. Each one has the name of its setting.
@@ -134,6 +139,37 @@ fn ready_to_use(xml: &mut Xml, vars: &Vars, admin: LocalAdmin<'_>) -> Result<(),
     Ok(())
 }
 
+/// Checks the variables that decide the unattend file and the end of a
+/// deployment. Pure. The server calls it with the deployment's variables,
+/// after the sequence's defaults and before the disk changes.
+///
+/// - `EndState` is `ReadyToUse` or `CustomerOobe`. It can be unset or empty
+///   unless the PC registered from WinPE. A deployment from a running Windows
+///   has no unattend file and no finish action, and `None`, an agent that does
+///   not name its environment, counts as one.
+/// - `JoinProfile` is unset, empty, or `Workgroup`, the only profile until M8.
+///   That profile passes for every image.
+/// - The variables of [`check_oobe_vars`] pass that check.
+///
+/// # Errors
+///
+/// An [`UnattendError`] that names the first variable that fails, with its
+/// value unless that is secret or a list.
+pub fn check_deployment_vars(
+    vars: &Vars,
+    environment: Option<AgentEnvironment>,
+) -> Result<(), UnattendError> {
+    if environment == Some(AgentEnvironment::WinPe) && text(vars, END_STATE_VAR)?.is_none() {
+        return Err(UnattendError::NoEndState);
+    }
+    // An unset variable passes here, and the default that this gives for it
+    // goes unused.
+    let end_states = &["ReadyToUse", "CustomerOobe"];
+    one_of(vars, END_STATE_VAR, end_states, "ReadyToUse")?;
+    one_of(vars, JOIN_PROFILE_VAR, &["Workgroup"], "Workgroup")?;
+    check_oobe_vars(vars)
+}
+
 /// Checks the variables that take only fixed values: `true` or `false` for
 /// each `Hide` variable, and `1`, `2`, or `3` for `ProtectYourPC`. An unset or
 /// empty variable passes, because its setting takes the default. Pure. The
@@ -191,7 +227,7 @@ fn var_name(variable: &'static str) -> VarName {
         .expect("the names in this module are valid")
 }
 
-/// Why [`check_oobe_vars`] or [`render`] failed. No variant holds a secret.
+/// Why [`check_deployment_vars`], [`check_oobe_vars`], or [`render`] failed. No variant holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnattendError {
     /// The variable holds a value that its setting does not take. `value` is
@@ -201,6 +237,8 @@ pub enum UnattendError {
         value: Option<String>,
         allowed: &'static [&'static str],
     },
+    /// The PC registered from WinPE, and `EndState` is unset or empty.
+    NoEndState,
     /// The variable holds a list, and its setting takes one text.
     List { variable: &'static str },
     /// A value holds a character that XML 1.0 cannot hold, such as a null.
@@ -231,6 +269,10 @@ impl fmt::Display for UnattendError {
                     None => f.write_str(", and its secret value is not one of them"),
                 }
             }
+            Self::NoEndState => write!(
+                f,
+                "`{END_STATE_VAR}` is not set, and a deployment from WinPE needs `ReadyToUse` or `CustomerOobe`"
+            ),
             Self::List { variable } => write!(
                 f,
                 "`{variable}` holds a list, and the unattend file needs one text"

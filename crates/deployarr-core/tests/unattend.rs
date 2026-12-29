@@ -4,7 +4,9 @@
 use deployarr_core::action::UnattendTemplateId;
 use deployarr_core::end_state::EndState;
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
-use deployarr_core::unattend::{LocalAdmin, UnattendError, check_oobe_vars, render};
+use deployarr_core::unattend::{
+    LocalAdmin, UnattendError, check_deployment_vars, check_oobe_vars, render,
+};
 
 const ADMIN: LocalAdmin = LocalAdmin {
     name: "deployarr",
@@ -265,6 +267,30 @@ fn a_list_fails() {
         check_oobe_vars(&vars).unwrap_err().to_string(),
         "`HideEULAPage` holds a list, and the unattend file needs one text"
     );
+}
+
+/// The server's tests cover the rest of this check through a registration.
+#[test]
+fn an_end_state_or_join_profile_that_is_a_list_or_a_secret_fails_and_is_named() {
+    for name in ["EndState", "JoinProfile"] {
+        let mut vars = Vars::new();
+        set(
+            &mut vars,
+            name,
+            vec!["Workgroup".to_owned()],
+            Sensitivity::Plain,
+        );
+        assert_eq!(
+            check_deployment_vars(&vars, None).unwrap_err().to_string(),
+            format!("`{name}` holds a list, and the unattend file needs one text")
+        );
+
+        let mut vars = Vars::new();
+        set(&mut vars, name, "hunter2", Sensitivity::Secret);
+        let error = check_deployment_vars(&vars, None).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("hunter2"));
+        assert!(error.to_string().contains(name));
+    }
 }
 
 #[test]
