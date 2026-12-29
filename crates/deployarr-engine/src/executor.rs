@@ -8,7 +8,7 @@ use deployarr_core::action::{
     UnattendTemplateId, UpdateExclusion, UpdateSource, UpdateTimeouts,
 };
 use deployarr_core::program::Author;
-use deployarr_core::sequence::NodeId;
+use deployarr_core::sequence::{NodeId, RunIn};
 use deployarr_core::store::{HostSecretError, ReadOnlyError, Sensitivity, SetSource, Value, Var};
 use deployarr_core::variable::VarName;
 
@@ -165,17 +165,20 @@ pub struct StepVars<'a> {
     storage: &'a mut dyn Storage,
     node: NodeId,
     author: Author,
+    run_in: RunIn,
     sink: &'a mut dyn EventSink,
     save_failed: Option<SaveError>,
+    fail_reason: Option<String>,
 }
 
 impl<'a> StepVars<'a> {
-    /// A handle for step `node`, which `author` wrote, and whose
-    /// `in_flight` the engine has set and saved in `state`.
+    /// A handle for step `node`, which `author` wrote and which has
+    /// `run_in`, and whose `in_flight` the engine has set and saved in
+    /// `state`.
     pub(crate) fn new(
         state: &'a mut RunState,
         storage: &'a mut dyn Storage,
-        (node, author): (NodeId, Author),
+        (node, author, run_in): (NodeId, Author, RunIn),
         sink: &'a mut dyn EventSink,
     ) -> Self {
         Self {
@@ -183,8 +186,10 @@ impl<'a> StepVars<'a> {
             storage,
             node,
             author,
+            run_in,
             sink,
             save_failed: None,
+            fail_reason: None,
         }
     }
 
@@ -192,6 +197,12 @@ impl<'a> StepVars<'a> {
     /// run then stops with [`crate::Stop::SaveFailed`] after the step returns.
     pub(crate) fn save_failed(&self) -> Option<SaveError> {
         self.save_failed
+    }
+
+    /// The step's `run_in`. The engine does not know which environment it runs
+    /// in, so the executor refuses a step that belongs in the other one.
+    pub fn run_in(&self) -> RunIn {
+        self.run_in
     }
 
     /// The variable `name`, whatever it holds, for the executor's own code.
@@ -253,6 +264,22 @@ impl<'a> StepVars<'a> {
                 text: text.into(),
             },
         );
+    }
+
+    /// The outcome of a step that fails with `code`, and with a reason that
+    /// the step's result, its end event, and the deployment's failure hold,
+    /// such as what a program printed. The reason is redacted now, as
+    /// [`StepVars::log`] redacts a line.
+    #[must_use]
+    pub fn fail(&mut self, code: i32, reason: impl AsRef<str>) -> ExecOutcome {
+        let redactor = self.state.vars.redactor();
+        self.fail_reason = Some(redactor.redact(reason.as_ref()).into_owned());
+        ExecOutcome::Failed { code }
+    }
+
+    /// The reason that [`StepVars::fail`] gave.
+    pub(crate) fn fail_reason(self) -> Option<String> {
+        self.fail_reason
     }
 
     /// The step's own progress, as an earlier run of the step or this run

@@ -27,6 +27,8 @@ xtask/               boot image builds, packaging, and the
 
 `deployarr-inf` and `deployarr-smbios` are separate crates because they are pure parsers tested against real files on Linux. The agent targets `x86_64-pc-windows-msvc` with the static C runtime. On other targets it builds a stub that exits with an error, so `cargo build --workspace` works on Linux.
 
+`deployarr-smbios` returns its own `Smbios` type, not `deployarr-core`'s `IdentityFact`. `IdentityFact` holds only the values that a resolver can match on, so it has no place for the manufacturer, product, SKU, chassis type, form factor flags, or VM bit. The agent makes an `IdentityFact` from each serial and from the UUID. The parser then does not depend on `deployarr-core`.
+
 `deployarr-addons` hides these from the server:
 
 - the add-on runtime and the bindings for every API level

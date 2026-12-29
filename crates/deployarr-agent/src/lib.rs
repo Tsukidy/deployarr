@@ -1,9 +1,13 @@
 //! The deployarr agent's code, which the `deployarr-agent` binary runs.
 //!
 //! The agent runs only on `x86_64-pc-windows-msvc`. On every other target this
-//! library is empty, and the binary is a stub that exits with code 1, so
-//! `cargo build --workspace` works on Linux.
+//! library holds only the model of the console screen, and the binary is a
+//! stub that exits with code 1, so `cargo build --workspace` works on Linux.
 
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod administrator;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod answer_files;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod content;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
@@ -24,10 +28,13 @@ pub mod reboot;
 pub mod registration;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod report;
+pub mod screen;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod server;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod service;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod setup;
 #[cfg(all(
     test,
     target_arch = "x86_64",

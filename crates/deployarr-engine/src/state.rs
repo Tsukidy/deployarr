@@ -125,8 +125,9 @@ pub enum StepOutcome {
 
 /// Why a step failed.
 ///
-/// No variant holds substituted text or a variable's value, so an error
-/// message cannot leak a secret. It is written in serde's externally tagged
+/// No variant holds substituted text or a variable's value, and a
+/// [`StepFailure::Reason`] is redacted, so an error message cannot leak a
+/// secret. It is written in serde's externally tagged
 /// form, such as `{"code": 5}` or `"interrupted"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -140,6 +141,9 @@ pub enum StepFailure {
     },
     /// The executor failed the step with this code.
     Code(i32),
+    /// The executor failed the step with this code and reason, through
+    /// [`StepVars::fail`](crate::StepVars::fail), which redacted the reason.
+    Reason { code: i32, reason: String },
     /// A `RunCommand` or `RunPowerShell` step was interrupted by a crash or a
     /// power loss, and its `rerun_if_interrupted` is not set. The engine does
     /// not assume that the command is safe to run again.
@@ -168,6 +172,9 @@ impl fmt::Display for StepFailure {
                 write!(f, "cannot substitute `{}`: {error}", template.as_str())
             }
             Self::Code(code) => write!(f, "the step failed with code {code}"),
+            Self::Reason { code, reason } => {
+                write!(f, "the step failed with code {code}: {reason}")
+            }
             Self::Interrupted => write!(
                 f,
                 "the step was interrupted, and it does not set `rerun_if_interrupted`"

@@ -314,7 +314,7 @@ pub(crate) fn push_arg(command: &mut String, arg: &str) {
 
 /// The system folder, such as `C:\Windows\System32`, from
 /// `GetSystemDirectoryW`.
-fn system_directory() -> Result<String, RunError> {
+pub(crate) fn system_directory() -> Result<String, RunError> {
     let mut buffer = vec![0_u16; 260];
     loop {
         // SAFETY: `buffer` is a valid place for the folder's units.
