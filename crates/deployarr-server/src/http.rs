@@ -1044,6 +1044,8 @@ mod tests {
     const INDEX: &str = "<!DOCTYPE html><title>deployarr</title>";
     const SCRIPT: &str = "export default function init() {}";
 
+    mod deployment_vars;
+
     struct Api {
         _dir: TestDir,
         router: Router,
@@ -2632,11 +2634,11 @@ mod tests {
         assert_eq!(api.deployments().await, []);
     }
 
-    /// A registration of [`PC_MAC`] from WinPE with `facts`.
+    /// A registration of [`PC_MAC`] from a running Windows with `facts`.
     fn registration_with(facts: &Value) -> Value {
         let mut value: Value = serde_json::from_str(&registration(&[PC_MAC])).unwrap();
         value["facts"] = facts.clone();
-        value["environment"] = json!("win_pe");
+        value["environment"] = json!("full_os");
         value
     }
 
@@ -2735,7 +2737,7 @@ mod tests {
         // The deployment holds every fact, the device IDs too.
         assert_eq!(
             api.stored_facts().await,
-            (Some(every_fact()), Some("win_pe".to_owned()))
+            (Some(every_fact()), Some("full_os".to_owned()))
         );
     }
 

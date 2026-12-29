@@ -2,6 +2,14 @@
 
 The owner ships some PCs ready to use and others ready for the customer, so each deployment picks one of two end states. The `EndState` variable holds the choice. A task sequence sets its default, and an order column or a pre-staged record can override it, because a value that is already set beats a sequence default. The server accepts only `ReadyToUse` and `CustomerOobe`, and it rejects any other value before the disk changes.
 
+The server also decides what an unset `EndState` means. An empty value counts as unset.
+
+- A registration from WinPE with no `EndState`, also after the sequence's defaults, fails before the disk changes, and the error names `EndState` ([Owner input on #8, M3 Q1](https://github.com/Tsukidy/deployarr/issues/8#issuecomment-8044630714)).
+- A registration from a running Windows passes with none, because it has no unattend file and no finish action (same owner input). A registration that does not name its environment, as the M2 agent sends it, counts as one from a running Windows.
+- [Registration](server.md#registration) lists every check that the server makes on the variables.
+
+The two end states are:
+
 - `ReadyToUse`: the unattend file skips OOBE with the settings in [Ready-to-use OOBE settings](#ready-to-use-oobe-settings). It creates the local admin account with the PC's own password (see [Server](server.md#server)). The finish action restarts the PC or shuts it down.
 - `CustomerOobe`: the unattend file sets `Microsoft-Windows-Deployment | Reseal | Mode` to `Audit` in the oobeSystem pass. Setup then ignores the other oobeSystem settings and starts the auditSystem pass ([Reseal Mode](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-deployment-reseal-mode)). The agent service runs the rest of the sequence in audit mode. Its last action is `sysprep /oobe /shutdown /quiet`. Microsoft documents `sysprep /oobe /shutdown` for a PC that goes to a customer ([Boot Windows to audit mode or OOBE](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-windows-to-audit-mode-or-oobe)). It does not pass `/generalize`, because the image stays on the PC it was applied to.
 
