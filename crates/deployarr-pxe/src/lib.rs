@@ -5,3 +5,4 @@
 #![forbid(unsafe_code)]
 
 pub mod dhcp;
+pub mod tftp;

@@ -745,6 +745,9 @@ version = "0.0.0"
 [[package]]
 name = "deployarr-pxe"
 version = "0.0.0"
+dependencies = [
+ "tokio",
+]
 
 [[package]]
 name = "deployarr-server"
