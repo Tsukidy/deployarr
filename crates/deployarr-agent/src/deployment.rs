@@ -74,7 +74,9 @@ pub const HANDOFF_FILE: &str = "handoff";
 /// Where a deployment's files live.
 ///
 /// The agent protects `root` and `log` with [`folder::ensure`] before it
-/// reads or writes anything in them.
+/// reads or writes anything in them. It then refuses a `state` or `scripts`
+/// that is a junction or a symbolic link, with
+/// [`folder::refuse_reparse_point`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     /// The Deployarr folder, which holds `state` and `scripts`. A finished
@@ -134,6 +136,14 @@ impl Paths {
         self.state.join(HANDOFF_FILE)
     }
 
+    /// Refuses `state` or `scripts` when it is a reparse point, with
+    /// [`folder::refuse_reparse_point`]. Through one, the agent would read and
+    /// write outside `root`, where the DACL of `root` guards nothing.
+    fn refuse_reparse_points(&self) -> Result<(), FolderError> {
+        folder::refuse_reparse_point(&self.state)?;
+        folder::refuse_reparse_point(&self.scripts)
+    }
+
     /// The paths in `dir`, for tests.
     #[cfg(test)]
     pub(crate) fn in_folder(dir: &Path) -> Self {
@@ -181,7 +191,7 @@ pub enum CreateError {
     Parse(ParseError),
     Plan(PlanErrors),
     /// The Deployarr folder or the log folder could not be created, or the
-    /// agent refuses it.
+    /// agent refuses it or a folder in the Deployarr folder.
     Protect(FolderError),
     /// The state folder already holds a state file.
     Exists(PathBuf),
@@ -235,7 +245,8 @@ impl std::error::Error for CreateError {}
 /// saves the run's first state in `paths.state`.
 ///
 /// Before it looks for a state file, it creates or checks `paths.root` and
-/// `paths.log` with [`folder::ensure`].
+/// `paths.log` with [`folder::ensure`]. It then refuses a `paths.state` or
+/// `paths.scripts` that is a junction or a symbolic link.
 ///
 /// With no state file, it deletes what an interrupted [`create_from_server`]
 /// left, [`Paths::server_file`] and [`Paths::config_file`] with the temporary
@@ -250,7 +261,9 @@ impl std::error::Error for CreateError {}
 /// A [`CreateError`]. It fails before it writes or deletes anything when it
 /// cannot check for a state file ([`CreateError::FindStateFile`]), when the
 /// state folder already holds a state file, and before it reads or writes
-/// anything in a folder that [`folder::ensure`] refuses. It creates no
+/// anything in a folder that [`folder::ensure`] refuses. It fails with
+/// [`CreateError::Protect`] for a `paths.state` or `paths.scripts` that is a
+/// link, and leaves the link and its target as they are. It creates no
 /// deployment when it cannot delete a leftover file.
 pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateError> {
     let text = fs::read_to_string(sequence).map_err(CreateError::Read)?;
@@ -264,6 +277,9 @@ pub fn create(sequence: &Path, paths: &Paths) -> Result<DeploymentId, CreateErro
     .map_err(CreateError::Plan)?;
     folder::ensure(&paths.root).map_err(CreateError::Protect)?;
     folder::ensure(&paths.log).map_err(CreateError::Protect)?;
+    paths
+        .refuse_reparse_points()
+        .map_err(CreateError::Protect)?;
     refuse_a_deployment(paths)?;
     for file in [paths.server_file(), paths.config_file()] {
         delete(&temporary_file(&file)).map_err(CreateError::Leftover)?;
@@ -297,7 +313,9 @@ fn refuse_a_deployment(paths: &Paths) -> Result<(), CreateError> {
 /// sent in the Deployarr folder.
 ///
 /// Before it looks for a state file, it creates or checks `paths.root` and
-/// `paths.log` with [`folder::ensure`]. It registers only when the state
+/// `paths.log` with [`folder::ensure`]. It then refuses a `paths.state` or
+/// `paths.scripts` that is a junction or a symbolic link, because the
+/// credential would go to the link's target. It registers only when the state
 /// folder holds no state file, because a second registration of a PC whose
 /// agent has made no call yet replaces the deployment's credential.
 ///
@@ -314,7 +332,9 @@ fn refuse_a_deployment(paths: &Paths) -> Result<(), CreateError> {
 /// A [`CreateError`]. It fails before it writes anything when it cannot check
 /// for a state file ([`CreateError::FindStateFile`]), when the agent
 /// config file does not parse, when the state folder already holds a state
-/// file, and in a folder that [`folder::ensure`] refuses. When the
+/// file, and in a folder that [`folder::ensure`] refuses. It fails with
+/// [`CreateError::Protect`] for a `paths.state` or `paths.scripts` that is a
+/// link, and leaves the link and its target as they are. When the
 /// registration or a later write fails, it deletes only what it made, with
 /// [`undo_create`], so a registration that sends no deployment, such as a
 /// [`RegisterError::NoMatch`], leaves no state, credential, or config file.
@@ -329,6 +349,10 @@ pub fn create_from_server(
         .map_err(|error| CreateError::Config(ConfigError::Parse(Box::new(error))))?;
     folder::ensure(&paths.root).map_err(CreateError::Protect)?;
     folder::ensure(&paths.log).map_err(CreateError::Protect)?;
+    // This returns with no `undo_create`, which would delete the link.
+    paths
+        .refuse_reparse_points()
+        .map_err(CreateError::Protect)?;
     refuse_a_deployment(paths)?;
     let result = register(&config)
         .map_err(CreateError::Register)
@@ -536,7 +560,7 @@ pub enum RunError {
     /// handoff from WinPE.
     FindHandoffFile(PathBuf, io::Error),
     /// The Deployarr folder or the log folder could not be created, or the
-    /// agent refuses it.
+    /// agent refuses it or a folder in the Deployarr folder.
     Protect(FolderError),
     /// The state folder holds no state file.
     NoDeployment(PathBuf),
@@ -694,7 +718,9 @@ pub fn run_from_folder(
 /// It creates or checks `paths.log` with [`folder::ensure`] before it opens
 /// the log, and `paths.root` before it loads the state, so a folder that the
 /// check refuses fails the run with [`RunError::Protect`] before the agent
-/// reads or writes anything in it. A refusal of `paths.root` goes to the log.
+/// reads or writes anything in it. Before it loads the state, it also refuses
+/// a `paths.state` or `paths.scripts` that is a junction or a symbolic link,
+/// with the same error. A refusal of any of these three goes to the log.
 ///
 /// It takes the deployment's named mutex first, so a second agent for the
 /// same deployment stops with [`RunError::AlreadyRunning`]. Then it refuses
@@ -947,6 +973,7 @@ fn run_with_log(
     reporter: &mut Option<Reporter>,
 ) -> Result<Ended, RunError> {
     folder::ensure(&paths.root).map_err(RunError::Protect)?;
+    paths.refuse_reparse_points().map_err(RunError::Protect)?;
     let mut storage = FileStorage::new(&paths.state);
     let state_file = || RunError::NoDeployment(paths.state.join(FileStorage::STATE));
     let deployment = load(&mut storage)

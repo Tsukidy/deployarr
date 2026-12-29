@@ -25,7 +25,7 @@ use super::{
     remove, run, run_with_settings, run_with_setup, undo_create,
 };
 use crate::content::{Content, ContentFolder};
-use crate::folder;
+use crate::folder::{self, FolderError, Reason};
 use crate::reboot::Reboot;
 use crate::registration::ServerFile;
 use crate::report::{RESULT_BYTES, Settings};
@@ -730,6 +730,182 @@ fn create_and_run_refuse_a_deployarr_folder_that_the_check_refuses() {
     let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
     assert_eq!(count(&log, "does not use it"), 1, "{log}");
     assert_eq!(count(&log, "runs from instruction"), 0, "{log}");
+}
+
+/// Paths in `dir` whose Deployarr folder and log folder pass the folder check,
+/// and a folder `outside` that holds `files`, each with its own name as its
+/// content.
+fn paths_and_outside(dir: &TestDir, files: &[&str]) -> (Paths, PathBuf) {
+    let paths = Paths::in_folder(dir.path());
+    folder::ensure(&paths.root).expect("make the Deployarr folder");
+    folder::ensure(&paths.log).expect("make the log folder");
+    let outside = dir.file("outside");
+    std::fs::create_dir(&outside).expect("make a folder outside");
+    for file in files {
+        std::fs::write(outside.join(file), file).expect("write a file outside");
+    }
+    (paths, outside)
+}
+
+/// Asserts that `refused` names `link` and says that it is a reparse point,
+/// and that `link` is still a link to `outside`.
+fn assert_refuses_the_link(refused: &FolderError, link: &Path, outside: &Path) {
+    assert_eq!(refused.path, link);
+    assert!(
+        matches!(refused.reason, Reason::ReparsePoint),
+        "{refused:?}"
+    );
+    let text = refused.to_string();
+    assert!(text.contains(&*link.to_string_lossy()), "{text}");
+    assert!(text.contains("reparse point"), "{text}");
+    std::fs::read_link(link).expect("the junction is still there");
+    assert_eq!(
+        link.canonicalize().expect("follow the junction"),
+        outside.canonicalize().expect("find the folder outside")
+    );
+}
+
+/// Asserts that `create` refuses `link`, a junction to `outside`, and changes
+/// no file under `dir`.
+fn assert_create_refuses(dir: &TestDir, paths: &Paths, link: &Path, outside: &Path) {
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let before = snapshot(dir.path());
+    let error = create(&steps.file("sequence.json"), paths).expect_err("the install refuses");
+    let CreateError::Protect(refused) = &error else {
+        panic!("{error:?}");
+    };
+    assert_refuses_the_link(refused, link, outside);
+    assert!(before == snapshot(dir.path()), "the install changed a file");
+}
+
+/// Asserts that `create_from_server` refuses `link`, a junction to `outside`,
+/// does not register, and changes no file under `dir`.
+fn assert_create_from_server_refuses(dir: &TestDir, paths: &Paths, link: &Path, outside: &Path) {
+    let config = dir.file("agent.toml");
+    std::fs::write(&config, TestServer::start().agent_config())
+        .expect("write the agent config file");
+    let before = snapshot(dir.path());
+    let error = super::create_from_server(&config, paths, |_| {
+        panic!("the agent registered with a link in the Deployarr folder")
+    })
+    .expect_err("the install refuses");
+    let CreateError::Protect(refused) = &error else {
+        panic!("{error:?}");
+    };
+    assert_refuses_the_link(refused, link, outside);
+    assert!(before == snapshot(dir.path()), "the install changed a file");
+    assert!(
+        !paths.config_file().exists(),
+        "the install wrote the agent config file"
+    );
+}
+
+/// The credential would go to the junction's target, and the undo of a failed
+/// install would leave it there.
+#[test]
+fn install_from_the_server_does_not_register_with_a_state_folder_that_is_a_junction() {
+    let dir = TestDir::create("deployment-link");
+    let (paths, outside) = paths_and_outside(&dir, &["keep.txt"]);
+    junction(&paths.state, &outside);
+    assert_create_from_server_refuses(&dir, &paths, &paths.state, &outside);
+}
+
+#[test]
+fn install_refuses_a_state_folder_that_is_a_junction_and_deletes_nothing_in_its_target() {
+    let dir = TestDir::create("deployment-link");
+    let (paths, outside) = paths_and_outside(&dir, &[ServerFile::NAME, "server.json.new"]);
+    junction(&paths.state, &outside);
+    assert_create_refuses(&dir, &paths, &paths.state, &outside);
+    assert_eq!(names(&outside), [ServerFile::NAME, "server.json.new"]);
+}
+
+/// The look for a state file follows the junction, so the refusal comes
+/// first.
+#[test]
+fn install_reports_the_junction_and_not_the_state_file_in_its_target() {
+    let dir = TestDir::create("deployment-link");
+    let (paths, outside) = paths_and_outside(&dir, &[FileStorage::STATE]);
+    junction(&paths.state, &outside);
+    assert_create_refuses(&dir, &paths, &paths.state, &outside);
+    assert_create_from_server_refuses(&dir, &paths, &paths.state, &outside);
+}
+
+#[test]
+fn install_refuses_a_scripts_folder_that_is_a_junction() {
+    let dir = TestDir::create("deployment-link");
+    let (paths, outside) = paths_and_outside(&dir, &[]);
+    junction(&paths.scripts, &outside);
+    assert_create_refuses(&dir, &paths, &paths.scripts, &outside);
+    assert_create_from_server_refuses(&dir, &paths, &paths.scripts, &outside);
+    assert_eq!(names(&outside), Vec::<String>::new());
+}
+
+/// Asserts that a run of the deployment in `paths`, whose steps are in
+/// `steps`, refuses `link`, a junction to `outside`. It runs no step, leaves
+/// the service and the Deployarr folder as they are, and logs the reason.
+fn assert_run_refuses(steps: &TestDir, paths: &Paths, link: &Path, outside: &Path) {
+    let before = (snapshot(&paths.root), snapshot(outside));
+    let content = ContentFolder::beside(&steps.file("sequence.json"));
+    let mut reboot = FakeReboot::new(paths);
+    let mut service = FakeService::default();
+    let error = run(
+        &Content::Folder(content.dir().to_owned()),
+        paths,
+        &mut reboot,
+        &mut service,
+    )
+    .expect_err("the run refuses");
+    let RunError::Protect(refused) = &error else {
+        panic!("{error:?}");
+    };
+    assert_refuses_the_link(refused, link, outside);
+    assert!(
+        before == (snapshot(&paths.root), snapshot(outside)),
+        "the run changed a file"
+    );
+    assert_eq!(reboot.calls, []);
+    assert_eq!(service.calls, []);
+    let log = std::fs::read_to_string(paths.log.join(LOG_FILE)).expect("read the log");
+    assert_eq!(count(&log, &error.to_string()), 1, "{log}");
+    assert_eq!(count(&log, "runs from instruction"), 0, "{log}");
+}
+
+/// An administrator moves the state folder and leaves a junction.
+#[test]
+fn a_run_refuses_a_state_folder_that_is_a_junction() {
+    let dir = TestDir::create("deployment-link");
+    let steps = deployment(vec![command(
+        2,
+        &format!(r#"cmd.exe /d /c "echo ran> "{}"""#, path(&dir, "ran.txt")),
+    )]);
+    let paths = Paths::in_folder(dir.path());
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    let outside = dir.file("outside");
+    std::fs::rename(&paths.state, &outside).expect("move the state folder");
+    junction(&paths.state, &outside);
+
+    assert_run_refuses(&steps, &paths, &paths.state, &outside);
+    assert!(!dir.file("ran.txt").exists(), "a step ran");
+    assert_eq!(names(&outside), [FileStorage::STATE]);
+}
+
+#[test]
+fn a_run_refuses_a_scripts_folder_that_is_a_junction() {
+    let dir = TestDir::create("deployment-link");
+    let steps = deployment(vec![powershell(
+        2,
+        "write.ps1",
+        &["ran", &path(&dir, "ran.txt")],
+    )]);
+    let paths = Paths::in_folder(dir.path());
+    create(&steps.file("sequence.json"), &paths).expect("create the deployment");
+    let outside = dir.file("outside");
+    std::fs::create_dir(&outside).expect("make a folder outside");
+    junction(&paths.scripts, &outside);
+
+    assert_run_refuses(&steps, &paths, &paths.scripts, &outside);
+    assert!(!dir.file("ran.txt").exists(), "a step ran");
+    assert_eq!(names(&outside), Vec::<String>::new());
 }
 
 #[test]
