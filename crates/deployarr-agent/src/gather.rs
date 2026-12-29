@@ -11,17 +11,23 @@
 use std::fmt;
 use std::io;
 
-use deployarr_core::agent_api::{Adapter, ChassisType, Disk, Facts};
+use deployarr_core::agent_api::{Adapter, ChassisType, Device, Disk, Facts};
 use deployarr_core::lookup::{IdentityFact, IdentityKind};
 use deployarr_smbios::Smbios;
 
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+mod devices;
 mod firmware;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+mod tbs;
 #[cfg(test)]
 mod tests;
+mod tpm;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 mod windows;
 
 pub use self::firmware::Firmware;
+pub use self::tpm::DeviceStatus;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub use self::windows::gather;
 
@@ -50,6 +56,21 @@ pub struct Readings<F> {
     pub memory_kib: io::Result<u64>,
     pub processor_cores: io::Result<u32>,
     pub disks: io::Result<Vec<ReadDisk>>,
+    /// The present devices. An error when the scan did not reach its end.
+    pub devices: io::Result<Vec<ScannedDevice>>,
+    /// The `tpmVersion` of `Tbsi_GetDeviceInfo`, or an error whose text names
+    /// the load or the call that failed.
+    pub tbs: io::Result<u32>,
+}
+
+/// A present device that the scan found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedDevice {
+    /// The device instance ID, which names the device in the log.
+    pub instance_id: String,
+    pub ids: Device,
+    /// What `CM_Get_DevNode_Status` says, or the `CR_` code of its failure.
+    pub status: Result<DeviceStatus, u32>,
 }
 
 /// A network adapter that the agent read.
@@ -137,6 +158,9 @@ impl<F: Firmware> Readings<F> {
         facts.processor_cores = known("number of processor cores", self.processor_cores, log);
         facts.disks = known("disks", self.disks, log)
             .map(|disks| disks.into_iter().map(|disk| disk_fact(disk, log)).collect());
+        facts.tpm_version = tpm::tpm_version(&self.tbs, &self.devices, log);
+        facts.devices = known("devices", self.devices, log)
+            .map(|devices| devices.into_iter().map(|device| device.ids).collect());
         gathered
     }
 }

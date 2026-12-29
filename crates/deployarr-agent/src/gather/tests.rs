@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::io;
 
-use deployarr_core::agent_api::FirmwareType;
+use deployarr_core::agent_api::{FirmwareType, TpmVersion};
 
 use super::*;
 
@@ -118,6 +118,13 @@ fn adapter(description: &str, mac: Option<&str>) -> NetworkAdapter {
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
+fn tpm_ids() -> Device {
+    Device {
+        hardware_ids: vec![r"ACPI\MSFT0101".into(), "*MSFT0101".into()],
+        compatible_ids: Vec::new(),
+    }
+}
+
 /// Readings of a physical PC with the SMBIOS table `smbios`.
 fn readings(smbios: Vec<u8>) -> Readings<Fake> {
     Readings {
@@ -137,6 +144,16 @@ fn readings(smbios: Vec<u8>) -> Readings<Fake> {
                 size_bytes: Ok(512 * GIB),
             }),
         }]),
+        devices: Ok(vec![ScannedDevice {
+            instance_id: r"ACPI\MSFT0101\1".into(),
+            ids: tpm_ids(),
+            // `DN_STARTED`.
+            status: Ok(DeviceStatus {
+                flags: 0x8,
+                problem: 0,
+            }),
+        }]),
+        tbs: Ok(2),
     }
 }
 
@@ -156,6 +173,8 @@ fn hardware_facts() -> Facts {
             bus_type: Some(17),
             removable: Some(false),
         }]),
+        devices: Some(vec![tpm_ids()]),
+        tpm_version: Some(TpmVersion::V2_0),
         ..Facts::default()
     }
 }
@@ -214,7 +233,7 @@ fn a_pc_gives_every_identity_kind_and_its_smbios_facts() {
             },
         }
     );
-    assert_eq!(lines, [""; 0]);
+    assert_eq!(lines, ["The TPM version is 2.0, from Tbsi_GetDeviceInfo."]);
 }
 
 #[test]
@@ -388,6 +407,8 @@ fn a_failed_read_leaves_its_fact_unknown_with_the_windows_error() {
         memory_kib: failed(13),
         processor_cores: failed(87),
         disks: failed(1117),
+        devices: failed(1722),
+        tbs: Err(io::Error::other("tbs.dll does not load")),
         firmware: Fake {
             firmware_type: Err(120),
             privilege: Err(1300),
@@ -419,6 +440,8 @@ fn a_failed_read_leaves_its_fact_unknown_with_the_windows_error() {
         ("installed memory", 13),
         ("processor cores", 87),
         ("disks", 1117),
+        ("read the devices", 1722),
+        ("TPM version is unknown", 1722),
         ("GetFirmwareType", 120),
         ("firmware type", 1300),
         ("UEFISecureBootEnabled", 5),
@@ -478,7 +501,8 @@ fn a_disk_that_cannot_be_read_stays_in_the_list() {
             },
         ]
     );
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    // The last line names the source of the TPM version.
+    assert_eq!(lines.len(), 4, "{lines:?}");
     for (line, disk, code) in [(0, "disk-0", 5), (1, "disk-1", 21), (2, "disk-2", 1)] {
         assert!(lines[line].contains(disk), "{lines:?}");
         assert!(

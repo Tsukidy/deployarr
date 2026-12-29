@@ -111,15 +111,15 @@ fn wide(text: &str) -> Result<Vec<u16>, ProbeError> {
 }
 
 /// The type that `GetProcAddress` gives every export.
-type Export = unsafe extern "system" fn() -> isize;
+pub(crate) type Export = unsafe extern "system" fn() -> isize;
 
 /// A module that `LoadLibraryExW` loaded, as code or as data. Dropping it
 /// unloads the module.
-struct Module(HMODULE);
+pub(crate) struct Module(pub(crate) HMODULE);
 
 impl Module {
     /// The address of the export `name`.
-    fn proc_address(&self, name: PCSTR) -> Result<Export, ProbeError> {
+    pub(crate) fn proc_address(&self, name: PCSTR) -> Result<Export, ProbeError> {
         // SAFETY: the module is loaded, and `name` is a NUL-terminated
         // literal.
         unsafe { GetProcAddress(self.0, name) }.ok_or_else(last_error)
