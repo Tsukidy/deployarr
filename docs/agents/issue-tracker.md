@@ -100,7 +100,7 @@ An issue has one parent, so a move replaces the parent. To move a ticket to anot
 
 A ticket's `## Parent` section names the epic that holds it. Change that line in the body of a ticket that you move.
 
-The tickets of a second epic count as tickets of the milestone. The focus does not move while either epic has an open ticket, as [Move the focus](../plan.md#move-the-focus) says.
+The tickets of a second epic count as tickets of the milestone. The milestone is not done while either epic has an open ticket, as [Move the focus](../plan.md#move-the-focus) says.
 
 The pull request that closes the second epic's last open ticket also closes the second epic, with its own `Closes #<number>` line. If that ticket closes with no pull request, the session that closes it closes the second epic as completed. The first epic stays open until the second one closes, so a ticket that waits on the milestone lists only the first epic under `## Blocked by`. [Move the focus](../plan.md#move-the-focus) says which pull request closes the first epic.
 
