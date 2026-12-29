@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Console::{
-    COORD, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
-    ReadConsoleOutputCharacterW, WriteConsoleInputW,
+    CONSOLE_SCREEN_BUFFER_INFO, COORD, GetConsoleScreenBufferInfo, INPUT_RECORD, INPUT_RECORD_0,
+    KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, ReadConsoleOutputCharacterW,
+    WriteConsoleInputW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
@@ -46,23 +47,30 @@ pub fn send(keys: &[(VIRTUAL_KEY, u16)]) {
     assert_eq!(written as usize, records.len());
 }
 
-/// The first 4,096 cells of the screen that the console shows.
+/// The text of every row that the console's window shows.
 pub fn screen_text() -> String {
     let output = console_file("CONOUT$");
-    let mut units = vec![0; 4096];
-    let mut read = 0;
-    // SAFETY: the handle is open, and the buffer and the count are valid for
-    // the call.
-    unsafe {
-        ReadConsoleOutputCharacterW(
-            HANDLE(output.as_raw_handle()),
-            &mut units,
-            COORD { X: 0, Y: 0 },
-            &raw mut read,
-        )
-    }
-    .expect("read the screen");
-    String::from_utf16_lossy(&units[..read as usize])
+    let output = HANDLE(output.as_raw_handle());
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    // SAFETY: the handle is open, and `info` is valid for the call.
+    unsafe { GetConsoleScreenBufferInfo(output, &raw mut info) }.expect("query the screen");
+    let window = info.srWindow;
+    let columns = usize::try_from(window.Right - window.Left + 1).expect("a width");
+    (window.Top..=window.Bottom)
+        .map(|row| {
+            let mut units = vec![0; columns];
+            let mut read = 0;
+            let start = COORD {
+                X: window.Left,
+                Y: row,
+            };
+            // SAFETY: the handle is open, and the buffer and the count are
+            // valid for the call.
+            unsafe { ReadConsoleOutputCharacterW(output, &mut units, start, &raw mut read) }
+                .expect("read the screen");
+            String::from_utf16_lossy(&units[..read as usize])
+        })
+        .collect()
 }
 
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

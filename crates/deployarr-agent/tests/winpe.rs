@@ -14,9 +14,16 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use windows::Win32::System::Console::{AttachConsole, FreeConsole};
+use windows::Win32::System::Console::{
+    AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleWindow,
+    SetConsoleCtrlHandler,
+};
 use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_R, VK_RETURN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMenuState, GetSystemMenu, MF_BYCOMMAND, SC_CLOSE,
+};
+use windows::core::BOOL;
 
 use console::{screen_text, send, wait_until};
 
@@ -32,6 +39,11 @@ impl Drop for Agent {
         let _ = self.process.wait();
         let _ = std::fs::remove_dir_all(&self.folder);
     }
+}
+
+/// Keeps the test itself running when it sends Ctrl+Break to its console.
+unsafe extern "system" fn ignore(_event: u32) -> BOOL {
+    true.into()
 }
 
 #[test]
@@ -59,19 +71,40 @@ fn a_fatal_error_stays_on_the_screen_until_the_technician_restarts_the_pc() {
         // SAFETY: as above.
         unsafe { AttachConsole(id) }.is_ok()
     });
-    let stopped = || screen_text().contains("deployarr: the deployment cannot go on");
+    // The agent draws the footer last, so the whole message is there with it.
+    let stopped = || {
+        let text = screen_text();
+        text.contains("deployarr: the deployment cannot go on")
+            && text.contains("Press R to restart the PC.")
+    };
     wait_until("the fatal error", stopped);
     let text = screen_text();
     for part in ["agent.toml", "cannot start wpeinit"] {
         assert!(text.contains(part), "{part} is not in {text}");
     }
 
-    // Any other key changes nothing, and the agent keeps running.
+    // Any other key changes nothing, and the agent keeps running. So does
+    // Ctrl+Break, a signal that ends a process with no handler for it.
     send(&[(VK_RETURN, 13)]);
+    // SAFETY: `ignore` is valid for the life of the process, and group 0 is
+    // every process of the console.
+    unsafe {
+        SetConsoleCtrlHandler(Some(ignore), true).expect("ignore Ctrl+Break in the test");
+        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0).expect("send Ctrl+Break");
+    }
     std::thread::sleep(Duration::from_secs(1));
     let status = agent.process.try_wait().expect("query the agent");
     assert_eq!(status, None, "the agent ended by itself");
     assert!(stopped(), "{}", screen_text());
+    // SAFETY: the calls take handles that the system checks.
+    let close = unsafe {
+        GetMenuState(
+            GetSystemMenu(GetConsoleWindow(), false),
+            SC_CLOSE,
+            MF_BYCOMMAND,
+        )
+    };
+    assert_eq!(close, u32::MAX, "the window still has its Close command");
 
     // On the technician's request the agent ends, and WinPE then restarts.
     send(&[(VK_R, u16::from(b'r'))]);

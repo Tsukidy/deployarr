@@ -14,7 +14,12 @@ use std::time::Duration;
 
 use deployarr_core::agent_api::AgentConfig;
 use deployarr_engine::Severity;
+use windows::Win32::System::Console::{
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, GetConsoleWindow, SetConsoleCtrlHandler,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{DeleteMenu, GetSystemMenu, MF_BYCOMMAND, SC_CLOSE};
+use windows::core::BOOL;
 
 use super::network::adapters;
 use super::start::{
@@ -68,6 +73,7 @@ pub fn run() -> ExitCode {
         let place = info.location().map(ToString::to_string);
         *PANIC.lock().unwrap_or_else(PoisonError::into_inner) = place;
     }));
+    let kept = keep_console();
     let folder = agent_folder();
     let f8 = folder
         .as_ref()
@@ -90,6 +96,12 @@ pub fn run() -> ExitCode {
         }
     };
     note(Severity::Info, "The agent starts in WinPE");
+    if let Err(error) = kept {
+        note(
+            Severity::Warning,
+            &format!("a key or a click in the console can end the agent: {error}"),
+        );
+    }
     let awake = KeepAwake::start();
     if awake.is_none() {
         note(
@@ -145,6 +157,27 @@ pub fn run() -> ExitCode {
             stay(&format!("the console screen failed: {error}"))
         }
     }
+}
+
+/// Stops Ctrl+C, Ctrl+Break, and the Close command of the console's window
+/// from ending the agent, which would restart the PC. Windows sends
+/// Ctrl+Break as a signal in every input mode, so the screen's mode does not
+/// stop it.
+fn keep_console() -> io::Result<()> {
+    unsafe extern "system" fn ignore(event: u32) -> BOOL {
+        matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT).into()
+    }
+    // SAFETY: `ignore` is valid for the life of the process. The two calls on
+    // the window take handles that the system checks.
+    unsafe {
+        SetConsoleCtrlHandler(Some(ignore), true)?;
+        DeleteMenu(
+            GetSystemMenu(GetConsoleWindow(), false),
+            SC_CLOSE,
+            MF_BYCOMMAND,
+        )?;
+    }
+    Ok(())
 }
 
 /// Runs the start with the boot image's files. `problems` holds the problems
