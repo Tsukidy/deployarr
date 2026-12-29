@@ -18,7 +18,7 @@ This page says where deployarr stands and which milestone is the current focus. 
 
 The current focus is M2.
 
-- Critical path: the lab run [#779](https://github.com/Tsukidy/deployarr/issues/779).
+- Critical path: the open tickets of the M2 epic. The lab run [#779](https://github.com/Tsukidy/deployarr/issues/779) is done.
 - The [frontier](agents/issue-tracker.md#frontier) decides which tickets are free now.
 
 ## When the focus has no free ticket
