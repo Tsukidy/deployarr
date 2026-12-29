@@ -190,7 +190,7 @@ Scope:
 - The `deployarr-addons` crate, with `AddOnHost` as its only public item. It holds these:
   - the `wasmtime` runtime on its own `tokio` runtime, with a new instance per call
   - the level 0 bindings and the scope table
-  - the resource budget, and the compile queue with its `wasmparser` caps
+  - the resource budget, and the compile queue with its `wasmparser` caps and its child process
   - the envelope and trust checks
   - the operation journal and `reconcile`
   - the store of each add-on and the job queue
@@ -220,7 +220,7 @@ Order inside M-A:
 
 Check:
 - On Windows and Linux in CI, a test installs `deployarr.webhooks` from a signed package, saves an endpoint, and publishes a deployment event. A local listener receives one signed POST. With the listener down, the job retries and then succeeds.
-- Spike. The same `.wasm` file runs on Windows and Linux. An endless loop dies at its deadline, a new store after a trap leaks nothing, an export built against an older minor version of a package links, and an empty WASI context refuses files and sockets. The runs in the research showed these on Linux only.
+- Spike. The same `.wasm` file runs on Windows and Linux. An endless loop dies at its deadline, a new store after a trap leaks nothing, an export built against an older minor version of a package links, and an empty WASI context refuses files and sockets. The [runtime spike](research/wasmtime-52.0.1.md#results-of-the-checks) showed these on both systems.
 - Spike. 16 core instances that each grow a memory, and 8 tables of 30,000,000 elements that a start function fills, each stop at the 64 MiB budget (item 1). The 1 GiB allocation case below does not test the budget, because `wasmtime` refuses one large `memory.grow` without it.
 - Spike. With 4 workers on the server's runtime, 8 concurrent calls into a looping guest run to their deadlines. Then 2 calls enter a test host function that blocks its thread for 3000 ms, through the same wrapper the drivers use, under a 100 ms deadline. A 50 ms heartbeat task on the server's runtime is never more than 250 ms late, and each call ends within 250 ms of its deadline (item 8).
 - Spike. The `wasmparser` caps refuse the 485,757-byte component with 20,000 blocks and 20,000 locals before any compile. The spike records the compile time and memory at each cap and sets the three cap values (item 12).
