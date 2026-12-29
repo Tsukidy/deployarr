@@ -10,8 +10,8 @@ use std::io;
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_FRIENDLY_NAME,
-    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses,
-    IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GET_ADAPTERS_ADDRESSES_FLAGS,
+    GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
 
@@ -48,13 +48,47 @@ pub fn mac_addresses() -> io::Result<Vec<String>> {
 ///
 /// As [`mac_addresses`].
 pub fn adapters() -> io::Result<Vec<NetworkAdapter>> {
+    let mut adapters = Vec::new();
+    for_each_adapter(
+        GAA_FLAG_SKIP_UNICAST
+            | GAA_FLAG_SKIP_ANYCAST
+            | GAA_FLAG_SKIP_MULTICAST
+            | GAA_FLAG_SKIP_DNS_SERVER
+            | GAA_FLAG_SKIP_FRIENDLY_NAME,
+        |adapter| {
+            if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+                return;
+            }
+            let description = if adapter.Description.is_null() {
+                String::new()
+            } else {
+                // SAFETY: a description that is not null points to a
+                // NUL-terminated string in the entry's buffer.
+                String::from_utf16_lossy(unsafe { adapter.Description.as_wide() })
+            };
+            adapters.push(NetworkAdapter {
+                description,
+                mac: adapter_mac(adapter),
+            });
+        },
+    )?;
+    Ok(adapters)
+}
+
+/// Calls `visit` with each entry of `GetAdaptersAddresses`, for IPv4 and
+/// IPv6, with `flags`. The entry and what it points to are valid only during
+/// the call.
+///
+/// # Errors
+///
+/// Any error from `GetAdaptersAddresses` other than `ERROR_NO_DATA`, which
+/// means the PC has no adapter.
+pub(crate) fn for_each_adapter(
+    flags: GET_ADAPTERS_ADDRESSES_FLAGS,
+    mut visit: impl FnMut(&IP_ADAPTER_ADDRESSES_LH),
+) -> io::Result<()> {
     // `u64` units keep the buffer aligned for `IP_ADAPTER_ADDRESSES_LH`.
     let mut buffer = vec![0_u64; FIRST_BUFFER.div_ceil(8)];
-    let flags = GAA_FLAG_SKIP_UNICAST
-        | GAA_FLAG_SKIP_ANYCAST
-        | GAA_FLAG_SKIP_MULTICAST
-        | GAA_FLAG_SKIP_DNS_SERVER
-        | GAA_FLAG_SKIP_FRIENDLY_NAME;
     loop {
         let mut size = u32::try_from(buffer.len() * 8).unwrap_or(u32::MAX);
         let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
@@ -71,7 +105,7 @@ pub fn adapters() -> io::Result<Vec<NetworkAdapter>> {
         };
         match result {
             code if code == NO_ERROR.0 => break,
-            code if code == ERROR_NO_DATA.0 => return Ok(Vec::new()),
+            code if code == ERROR_NO_DATA.0 => return Ok(()),
             // `size` now holds the size that the list needs.
             code if code == ERROR_BUFFER_OVERFLOW.0 => {
                 buffer.resize((size as usize).div_ceil(8), 0);
@@ -79,31 +113,23 @@ pub fn adapters() -> io::Result<Vec<NetworkAdapter>> {
             code => return Err(io::Error::from_raw_os_error(code as i32)),
         }
     }
-    let mut adapters = Vec::new();
     let mut next = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !next.is_null() {
         // SAFETY: `next` is the buffer's first entry or the `Next` of an
         // entry, which `GetAdaptersAddresses` set to another entry in the
         // buffer or to null.
         let adapter = unsafe { &*next };
-        let length = adapter.PhysicalAddressLength as usize;
-        let address = adapter.PhysicalAddress.get(..length).unwrap_or_default();
-        if adapter.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-            let description = if adapter.Description.is_null() {
-                String::new()
-            } else {
-                // SAFETY: a description that is not null points to a
-                // NUL-terminated string in the buffer.
-                String::from_utf16_lossy(unsafe { adapter.Description.as_wide() })
-            };
-            adapters.push(NetworkAdapter {
-                description,
-                mac: mac_of(adapter.IfType, address),
-            });
-        }
+        visit(adapter);
         next = adapter.Next;
     }
-    Ok(adapters)
+    Ok(())
+}
+
+/// The MAC address of `adapter`, or `None` when it has none.
+pub(crate) fn adapter_mac(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<String> {
+    let length = adapter.PhysicalAddressLength as usize;
+    let address = adapter.PhysicalAddress.get(..length).unwrap_or_default();
+    mac_of(adapter.IfType, address)
 }
 
 /// The MAC address of an adapter of type `if_type` whose physical address is

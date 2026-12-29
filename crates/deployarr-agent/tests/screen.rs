@@ -6,54 +6,16 @@
 
 #![cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 
-use std::fs::{File, OpenOptions};
-use std::os::windows::io::AsRawHandle;
+mod console;
+
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use deployarr_agent::screen::console::Screen;
 use deployarr_agent::screen::{ListView, PromptView};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Console::{
-    AllocConsole, COORD, FreeConsole, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD,
-    KEY_EVENT_RECORD_0, ReadConsoleOutputCharacterW, WriteConsoleInputW,
-};
+use windows::Win32::System::Console::{AllocConsole, FreeConsole};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_F8, VK_RETURN};
 
-fn console_file(name: &str) -> File {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(name)
-        .expect("open the console")
-}
-
-/// Types `keys` in one burst, each a key and the UTF-16 unit that it types.
-fn send(keys: &[(VIRTUAL_KEY, u16)]) {
-    let input = console_file("CONIN$");
-    let records: Vec<INPUT_RECORD> = keys
-        .iter()
-        .flat_map(|key| [(key, true), (key, false)])
-        .map(|((key, unit), down)| INPUT_RECORD {
-            EventType: u16::try_from(KEY_EVENT).expect("an event type"),
-            Event: INPUT_RECORD_0 {
-                KeyEvent: KEY_EVENT_RECORD {
-                    bKeyDown: down.into(),
-                    wRepeatCount: 1,
-                    wVirtualKeyCode: key.0,
-                    uChar: KEY_EVENT_RECORD_0 { UnicodeChar: *unit },
-                    ..KEY_EVENT_RECORD::default()
-                },
-            },
-        })
-        .collect();
-    let mut written = 0;
-    // SAFETY: the handle is open, and the records and the count are valid for
-    // the call.
-    unsafe { WriteConsoleInputW(HANDLE(input.as_raw_handle()), &records, &raw mut written) }
-        .expect("write the console's input");
-    assert_eq!(written as usize, records.len());
-}
+use console::{screen_text, send, wait_until};
 
 /// `text` as a scanner types it, with Enter at its end.
 fn scan(text: &str) -> Vec<(VIRTUAL_KEY, u16)> {
@@ -63,36 +25,6 @@ fn scan(text: &str) -> Vec<(VIRTUAL_KEY, u16)> {
         .collect();
     keys.push((VK_RETURN, 13));
     keys
-}
-
-/// The first 4,096 cells of the screen that the console shows.
-fn screen_text() -> String {
-    let output = console_file("CONOUT$");
-    let mut units = vec![0; 4096];
-    let mut read = 0;
-    // SAFETY: the handle is open, and the buffer and the count are valid for
-    // the call.
-    unsafe {
-        ReadConsoleOutputCharacterW(
-            HANDLE(output.as_raw_handle()),
-            &mut units,
-            COORD { X: 0, Y: 0 },
-            &raw mut read,
-        )
-    }
-    .expect("read the screen");
-    String::from_utf16_lossy(&units[..read as usize])
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "waited too long for {what}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// Runs `ask` on `screen`, and types `keys` once the screen shows `title`.

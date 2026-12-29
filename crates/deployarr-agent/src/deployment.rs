@@ -63,7 +63,7 @@ mod tests;
 pub const LOG_FILE: &str = "deployarr-agent.log";
 
 /// The component that each line of the agent's CMTrace log names.
-const LOG_COMPONENT: &str = "deployarr-agent";
+pub(crate) const LOG_COMPONENT: &str = "deployarr-agent";
 
 /// The name of the agent config file's copy in the Deployarr folder.
 pub const CONFIG_FILE: &str = "agent.toml";
@@ -761,7 +761,7 @@ impl Ended {
 }
 
 /// The agent's CMTrace log.
-type Log = CmTrace<File, fn() -> OffsetDateTime>;
+pub(crate) type Log = CmTrace<File, fn() -> OffsetDateTime>;
 
 /// Runs the deployment with [`run`] and the content folder `dir`, as the
 /// `run` command does in the console.
@@ -1288,11 +1288,11 @@ impl DeploymentLock {
 /// Keeps the PC awake with `SetThreadExecutionState(ES_CONTINUOUS |
 /// ES_SYSTEM_REQUIRED)` until it drops. It must drop on the thread that
 /// started it.
-struct KeepAwake;
+pub(crate) struct KeepAwake;
 
 impl KeepAwake {
     /// `None` when the call fails.
-    fn start() -> Option<Self> {
+    pub(crate) fn start() -> Option<Self> {
         // SAFETY: the call takes flags and needs no other input.
         let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
         (previous.0 != 0).then_some(Self)
@@ -1315,7 +1315,7 @@ const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
 
 /// The local time for the CMTrace log, with the offset of the time zone that
 /// is in effect. When the time zone cannot be read, the time is UTC.
-fn local_now() -> OffsetDateTime {
+pub(crate) fn local_now() -> OffsetDateTime {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
