@@ -28,7 +28,8 @@ impl Interface {
 
 /// Lists the host's interfaces that have a MAC address and can broadcast,
 /// with or without an IPv4 address. A PC finds a PXE server by broadcast, so
-/// the list leaves out loopback interfaces and tunnels.
+/// the list leaves out loopback interfaces and tunnels. Windows also leaves
+/// out an adapter that TCP/IP is not bound to.
 pub fn list() -> io::Result<Vec<Interface>> {
     let mut macs = BTreeMap::new();
     let mut addresses = BTreeMap::<_, Vec<_>>::new();

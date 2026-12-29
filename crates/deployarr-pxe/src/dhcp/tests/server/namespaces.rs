@@ -3,7 +3,7 @@
 //! The tests need root and `ip`, so `cargo test` skips them, and a CI step
 //! runs them.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::process::Command;
 use std::time::Instant;
 
@@ -74,6 +74,14 @@ impl Network {
         ));
         ip(&format!("-n {server} link set {pc} master {bridge} up"));
         ip(&format!("-n {client} link set eth0 up"));
+        // With this filter, which Ubuntu turns on, Linux drops the OFFER to
+        // a host with no route to the server. A PC's firmware has no filter.
+        self.on(pc, || {
+            for interface in ["all", "eth0"] {
+                let filter = format!("/proc/sys/net/ipv4/conf/{interface}/rp_filter");
+                fs::write(filter, "0").unwrap();
+            }
+        });
     }
 
     fn set_address(&self, pc: &str, address: &str) {

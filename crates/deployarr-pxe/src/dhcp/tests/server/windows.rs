@@ -73,13 +73,15 @@ fn powershell(command: &str) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Windows lists an adapter only when TCP/IP is bound to it.
 #[test]
 #[ignore = "reads the machine's adapters through PowerShell"]
 fn the_list_holds_each_adapter_with_its_mac_and_its_addresses() {
     let listed = interface::list().unwrap();
     println!("{listed:#?}");
     let expected = powershell(
-        "Get-NetAdapter | ForEach-Object { \
+        "Get-NetAdapter | Where-Object { Get-NetIPInterface -InterfaceIndex $_.ifIndex \
+         -AddressFamily IPv4 -ErrorAction SilentlyContinue } | ForEach-Object { \
          $a = (Get-NetIPAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 \
          -ErrorAction SilentlyContinue).IPAddress | Sort-Object; \
          \"$($_.Name)|$($_.MacAddress)|$($a -join ',')\" }",
@@ -105,26 +107,36 @@ fn the_list_holds_each_adapter_with_its_mac_and_its_addresses() {
     }
 }
 
-/// Records whether a broadcast that this machine sends reaches a port 67
-/// socket bound to an interface address.
+/// Every adapter gets a client on its address. The broadcast leaves through
+/// that adapter, and the machine's own sockets receive a copy.
 #[test]
-#[ignore = "needs an interface that can broadcast"]
+#[ignore = "needs an adapter that can broadcast"]
 fn a_broadcast_reaches_a_port_67_socket_bound_to_an_interface_address() {
-    let chosen = interface::list()
-        .unwrap()
-        .into_iter()
-        .find(|interface| interface.served_address().is_some())
-        .unwrap();
-    let address = chosen.served_address().unwrap();
-    start(
-        Server::bind(std::slice::from_ref(&chosen), true).unwrap(),
-        |_| ready(Decision::Boot),
-    );
-    let client = client(address);
-    client.set_broadcast(true).unwrap();
-    client
-        .send_to(&ovmf_discover().encode(), (Ipv4Addr::BROADCAST, 67))
-        .unwrap();
-    let result = receive(&client);
-    println!("a broadcast from {address} on {}: {result:?}", chosen.name);
+    let mut interfaces = interface::list().unwrap();
+    interfaces.retain(|interface| interface.served_address().is_some());
+    assert!(!interfaces.is_empty());
+    start(Server::bind(&interfaces, true).unwrap(), |_| {
+        ready(Decision::Boot)
+    });
+    for interface in interfaces {
+        let address = interface.served_address().unwrap();
+        let client = client(address);
+        client.set_broadcast(true).unwrap();
+        client
+            .send_to(&ovmf_discover().encode(), (Ipv4Addr::BROADCAST, 67))
+            .unwrap();
+        let mut servers = Vec::new();
+        while let Ok((offer, _)) = receive(&client) {
+            assert_eq!(offer.option(53), Some([2].as_slice()));
+            servers.push(offer.siaddr);
+            client
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+        }
+        println!(
+            "a broadcast from {address} on {} got an OFFER from {servers:?}",
+            interface.name
+        );
+        assert_eq!(servers, [address]);
+    }
 }
