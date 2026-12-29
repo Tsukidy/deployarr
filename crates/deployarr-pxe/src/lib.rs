@@ -6,3 +6,4 @@
 
 pub mod bcd;
 pub mod dhcp;
+pub mod tftp;
