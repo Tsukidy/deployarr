@@ -87,7 +87,7 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
   "mac": "00:15:5D:01:02:03",
   "task_sequence": "W11-PRO-STD",
   "variables": [
-    { "name": "ComputerName", "value": { "scalar": "PC-042" } },
+    { "name": "OSDComputerName", "value": { "scalar": "PC-042" } },
     { "name": "Applications", "value": { "list": ["7zip", "Firefox"] } }
   ]
 }

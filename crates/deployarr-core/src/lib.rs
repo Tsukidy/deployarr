@@ -33,6 +33,7 @@ pub mod sequence;
 pub mod store;
 pub mod substitution;
 pub mod template;
+pub mod unattend;
 pub mod variable;
 
 mod guid;
