@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use deployarr_core::action::{KindDefaults, ReadinessChecks, ReadinessDefaults};
 use deployarr_core::agent_api::ServerUrl;
 use rustls::pki_types::ServerName;
 use serde::Deserialize;
@@ -34,6 +35,9 @@ pub struct Config {
     /// config file holds it. Its host is a name that the server certificate
     /// covers.
     pub server_url: Option<ServerUrl>,
+    /// The readiness defaults of each image kind. A check that the file
+    /// leaves out keeps the value that the server ships with.
+    pub readiness: ReadinessDefaults,
 }
 
 /// The file as TOML gives it, before the checks.
@@ -47,6 +51,18 @@ struct File {
     admin_allow_remote: bool,
     ui_dir: Option<PathBuf>,
     server_url: Option<String>,
+    #[serde(default)]
+    readiness: ReadinessTables,
+}
+
+/// The `readiness` table: for each image kind, the checks that the file
+/// sets.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ReadinessTables {
+    windows_11: ReadinessChecks,
+    windows_10: ReadinessChecks,
+    server: ReadinessChecks,
 }
 
 impl Config {
@@ -89,6 +105,7 @@ impl Config {
                 None => default_ui_dir()?,
             },
             server_url,
+            readiness: readiness_defaults(file.readiness),
         })
     }
 }
@@ -117,6 +134,28 @@ fn check_server_url(
     Ok(parsed)
 }
 
+/// The shipped readiness defaults, with each check that the file sets in
+/// place of the shipped one.
+fn readiness_defaults(tables: ReadinessTables) -> ReadinessDefaults {
+    let shipped = ReadinessDefaults::default();
+    ReadinessDefaults {
+        windows_11: kind_defaults(tables.windows_11, shipped.windows_11),
+        windows_10: kind_defaults(tables.windows_10, shipped.windows_10),
+        server: kind_defaults(tables.server, shipped.server),
+    }
+}
+
+fn kind_defaults(set: ReadinessChecks, shipped: KindDefaults) -> KindDefaults {
+    KindDefaults {
+        memory: set.memory.unwrap_or(shipped.memory),
+        disk: set.disk.unwrap_or(shipped.disk),
+        processor: set.processor.unwrap_or(shipped.processor),
+        uefi: set.uefi.unwrap_or(shipped.uefi),
+        tpm_2_0: set.tpm_2_0.unwrap_or(shipped.tpm_2_0),
+        secure_boot: set.secure_boot.unwrap_or(shipped.secure_boot),
+    }
+}
+
 /// Whether two names are the same, ignoring the case of a DNS name.
 fn same_name(a: &ServerName<'_>, b: &ServerName<'_>) -> bool {
     match (a, b) {
@@ -138,6 +177,123 @@ fn default_ui_dir() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deployarr_core::action::{CheckMode, DiskCheck, MemoryCheck, ProcessorCheck};
+
+    const REQUIRED: &str = "data_dir = \"d\"\nlisten = [\"127.0.0.1:1\"]\ncertificate_names = []\n";
+
+    #[test]
+    fn a_file_with_no_readiness_table_keeps_the_shipped_defaults() {
+        let config = Config::parse(REQUIRED, Path::new("")).unwrap();
+        assert_eq!(config.readiness, ReadinessDefaults::default());
+    }
+
+    #[test]
+    fn a_readiness_table_changes_only_the_check_that_it_sets() {
+        for (kind, defaults_of) in [
+            (
+                "windows_11",
+                (|defaults| &mut defaults.windows_11)
+                    as fn(&mut ReadinessDefaults) -> &mut KindDefaults,
+            ),
+            ("windows_10", |defaults| &mut defaults.windows_10),
+            ("server", |defaults| &mut defaults.server),
+        ] {
+            let text = format!(
+                "{REQUIRED}[readiness.{kind}]\nmemory = {{ min_mib = 8192, mode = \"warn\" }}\n"
+            );
+            let config = Config::parse(&text, Path::new("")).unwrap();
+            let mut expected = ReadinessDefaults::default();
+            defaults_of(&mut expected).memory = MemoryCheck {
+                min_mib: 8192,
+                mode: CheckMode::Warn,
+            };
+            assert_eq!(config.readiness, expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_readiness_table_sets_every_check() {
+        let text = format!(
+            "{REQUIRED}[readiness.server]\n\
+             memory = {{ min_mib = 512, mode = \"warn\" }}\n\
+             disk = {{ min_gb = 60, mode = \"fail\" }}\n\
+             processor = {{ min_cores = 4, mode = \"off\" }}\n\
+             uefi = \"fail\"\ntpm_2_0 = \"off\"\nsecure_boot = \"fail\"\n"
+        );
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            config.readiness,
+            ReadinessDefaults {
+                server: KindDefaults {
+                    memory: MemoryCheck {
+                        min_mib: 512,
+                        mode: CheckMode::Warn,
+                    },
+                    disk: DiskCheck {
+                        min_gb: 60,
+                        mode: CheckMode::Fail,
+                    },
+                    processor: ProcessorCheck {
+                        min_cores: 4,
+                        mode: CheckMode::Off,
+                    },
+                    uefi: CheckMode::Fail,
+                    tpm_2_0: CheckMode::Off,
+                    secure_boot: CheckMode::Fail,
+                },
+                ..ReadinessDefaults::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_wrong_readiness_table_is_refused_with_its_key() {
+        for (table, key) in [
+            ("[readiness.windows_12]\n", "windows_12"),
+            ("[readiness.server]\ntpm = \"warn\"\n", "tpm"),
+            ("[readiness.server]\nuefi = \"skip\"\n", "uefi"),
+            (
+                "[readiness.server.disk]\nmin_gb = 64\nmode = \"fail\"\nmin_mib = 1\n",
+                "min_mib",
+            ),
+            (
+                "[readiness.windows_11.memory]\nmode = \"fail\"\nmin_mib = \"4096\"\n",
+                "min_mib",
+            ),
+            (
+                "[readiness.windows_11.disk]\nmode = \"fail\"\nmin_gb = 64.5\n",
+                "min_gb",
+            ),
+            (
+                "[readiness.windows_11.processor]\nmode = \"fail\"\nmin_cores = -1\n",
+                "min_cores",
+            ),
+            (
+                "[readiness.windows_11]\nmemory = { mode = \"fail\" }\n",
+                "min_mib",
+            ),
+            (
+                "[readiness.windows_11]\nmemory = { min_mib = 1 }\n",
+                "`mode`",
+            ),
+            (
+                "[readiness.windows_11]\ndisk = { mode = \"fail\" }\n",
+                "min_gb",
+            ),
+            ("[readiness.windows_11]\ndisk = { min_gb = 1 }\n", "`mode`"),
+            (
+                "[readiness.windows_11]\nprocessor = { mode = \"fail\" }\n",
+                "min_cores",
+            ),
+            (
+                "[readiness.windows_11]\nprocessor = { min_cores = 1 }\n",
+                "`mode`",
+            ),
+        ] {
+            let error = Config::parse(&format!("{REQUIRED}{table}"), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains(key), "{table}: {error}");
+        }
+    }
 
     #[test]
     fn a_whole_file_parses_into_typed_values() {

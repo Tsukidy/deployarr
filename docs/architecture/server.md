@@ -14,7 +14,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, and `server_url` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `server_url`, and `readiness` are optional:
 
 ```toml
 data_dir = "data"
@@ -23,6 +23,10 @@ certificate_names = ["deploy.example.lan", "192.0.2.10"]
 admin_allow_remote = false
 ui_dir = "ui"
 server_url = "https://deploy.example.lan:8443"
+
+[readiness.windows_11]
+memory = { min_mib = 8192, mode = "fail" }
+tpm_2_0 = "warn"
 ```
 
 - `data_dir` is the data folder. A relative path is relative to the config file's folder, because a Windows service starts in `System32`.
@@ -32,7 +36,13 @@ server_url = "https://deploy.example.lan:8443"
 - `ui_dir` is the folder of the web UI's files, which `cargo xtask ui` writes. A relative path is relative to the config file's folder. When the file leaves it out, it is the folder `ui` beside the server's executable (design decision). A start whose folder holds no `index.html` logs a warning and still serves. See [Build and serve](web-ui.md#build-and-serve).
 - On an installed server, the UI goes in `/usr/local/share/deployarr/ui` on Linux, and the config names that folder as `ui_dir`. On Windows, it goes in the folder `ui` beside `deployarr-server.exe`, the default, so the config leaves `ui_dir` out ([Owner input on #787](https://github.com/Tsukidy/deployarr/issues/787#issuecomment-7962646007)). [Stop](#stop) describes the systemd unit and the Windows service.
 - `server_url` is the URL that agents use to reach the server, which the [agent config file](#agent-config-file) holds. It is `https://` and a host with an optional port, with no path. Its host is a name in `certificate_names`, or `localhost`, `127.0.0.1`, or `::1`, so that the server certificate covers it. `agent-config` refuses to run when the file leaves it out. The server takes the URL from the config file because a server can have several names and addresses, and only the admin knows which one the PCs reach ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
-- An unknown key, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
+- `readiness` holds the readiness defaults, in one optional table for each image kind: `readiness.windows_11`, `readiness.windows_10`, and `readiness.server` (design decision). [Readiness check](readiness-check.md#readiness-check) says how a sequence uses them.
+  - Each table takes the six checks under the names that a `CheckReadiness` step's JSON uses: `memory`, `disk`, `processor`, `uefi`, `tpm_2_0`, and `secure_boot`. So an admin writes a check the same way in both places.
+  - `memory` holds `min_mib` in MiB, `disk` holds `min_gb` in decimal GB, and `processor` holds `min_cores`. Each minimum is a whole number from 0 to 4294967295. Each of these three checks also holds its `mode`, and needs both.
+  - `uefi`, `tpm_2_0`, and `secure_boot` are each a mode. A mode is `"fail"`, `"warn"`, or `"off"`.
+  - A check that the file leaves out keeps the value that the server ships with.
+  - The server reads the file at its start, so a change takes effect at the next start.
+- An unknown key at any level, a readiness check without its minimum or its mode, a value of the wrong type, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
 
@@ -71,7 +81,7 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 
 ### Task sequence versions
 
-- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with the save check's inputs: the catalog, the images, and the readiness defaults. Those come from one source in the server, `AppState`'s `check_inputs`, a `deployarr_core::save::CheckInputs`. The save route, the planning of a deployment, and `GET /api/v1/admin/check-inputs` all read it, so the web UI's editor checks with the same inputs. The server stores no images, add-ons, or readiness settings yet, so the source holds an empty `Catalog`, no images, and `ReadinessDefaults::default()`. The tickets that store them fill the source. A finding of error severity refuses the save, and the server stores nothing. With no images, a sequence with an enabled `apply_os_image` step fails `UnknownImage` until a later ticket stores images.
+- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with the save check's inputs: the catalog, the images, and the readiness defaults. Those come from one source in the server, `AppState`'s `check_inputs`, a `deployarr_core::save::CheckInputs`. The save route, the planning of a deployment, and `GET /api/v1/admin/check-inputs` all read it, so the web UI's editor checks with the same inputs. The readiness defaults come from the `readiness` tables of the [config file](#config-file). The server stores no images or add-ons yet, so the source holds an empty `Catalog` and no images. The tickets that store them fill the source. A finding of error severity refuses the save, and the server stores nothing. With no images, a sequence with an enabled `apply_os_image` step fails `UnknownImage` until a later ticket stores images.
 - From M4 on, a save also warns when the sequence needs a WinPE optional component that the active boot image lacks. The save succeeds. [Boot image](boot-image.md#boot-image) gives the rule.
 - Each save that passes stores a new version, and no version ever changes. A trigger in the database refuses an update.
 - The versions of each sequence ID count from 1, and each save takes the sequence's latest version plus 1 (design decision). The server ignores the `version` that the saved JSON holds, and writes its own number into the stored JSON. So the stored JSON of version 3 says `"version": 3`, and every version from 1 to the latest is stored.
