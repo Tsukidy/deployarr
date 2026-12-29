@@ -13,7 +13,7 @@ use std::process::Command;
 use deployarr_core::end_state::EndState;
 use deployarr_core::store::{Redactor, Value};
 use deployarr_engine::{ExecOutcome, Severity, StepVars};
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
 
 use super::io_code;
 use crate::process::{RunError, system_directory};
@@ -74,7 +74,9 @@ impl Slmgr {
     }
 
     /// Runs `slmgr <option>`, and logs what it printed. An exit code other
-    /// than 0 fails the step with that code.
+    /// than 0 fails the step with that code. Text on standard error fails it
+    /// with `E_FAIL`, because `cscript.exe` exits with 0 after a script's
+    /// runtime error.
     fn run(
         &self,
         option: &str,
@@ -82,10 +84,10 @@ impl Slmgr {
         redactor: &Redactor,
         vars: &mut StepVars<'_>,
     ) -> Result<(), ExecOutcome> {
-        // `//U` makes `cscript.exe` write UTF-16, so no code page loses a
-        // character of a translated message.
+        // Do not add `//U`. With it and a pipe, `cscript.exe` prints nothing,
+        // and a rejected key exits with 0.
         let output = Command::new(&self.host)
-            .args(["//NoLogo", "//U"])
+            .arg("//NoLogo")
             .arg(&self.script)
             .arg(option)
             .args(key.map(OsStr::new))
@@ -98,12 +100,14 @@ impl Slmgr {
             })?;
         let printed = [text(&output.stdout), text(&output.stderr)].join(" ");
         let printed = redactor.redact(printed.trim());
-        if output.status.success() {
+        if output.status.success() && output.stderr.is_empty() {
             vars.log(Severity::Info, format!("`slmgr {option}`: {printed}"));
             return Ok(());
         }
-        // Windows gives every process that ended an exit code.
-        let code = output.status.code().unwrap_or_default();
+        let code = match output.status.code() {
+            None | Some(0) => E_FAIL.0,
+            Some(code) => code,
+        };
         Err(vars.fail(code, format!("`slmgr {option}` failed: {printed}")))
     }
 }
@@ -117,15 +121,11 @@ fn scalar(vars: &StepVars<'_>, name: &str) -> Option<String> {
     }
 }
 
-/// UTF-16 output as one line, with the lines joined by spaces.
+/// Output as one line, with the lines joined by spaces. `cscript.exe` writes
+/// a code page, so a character outside ASCII can be lost. The key and the
+/// error code are ASCII.
 fn text(output: &[u8]) -> String {
-    let units: Vec<u16> = output
-        .as_chunks()
-        .0
-        .iter()
-        .map(|unit| u16::from_le_bytes(*unit))
-        .collect();
-    String::from_utf16_lossy(&units)
+    String::from_utf8_lossy(output)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

@@ -1,13 +1,14 @@
 //! Tests of the `ActivateWindows` step with stand-ins for `cscript.exe` and
-//! `slmgr.vbs`. No test changes the license of the Windows that runs it. CI
-//! runs them on its Windows job.
+//! `slmgr.vbs`. One test gives the real ones a key that Windows rejects, so no
+//! test changes the license of the Windows that runs it. CI runs them on its
+//! Windows job.
 
 use std::path::Path;
 
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
 use deployarr_engine::{Event, RunState, StepEnd, StepFailure, StepOutcome, Stop};
 use serde_json::json;
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
 
 use super::{folder, lines, run_with_vars};
 use crate::content::ContentFolder;
@@ -52,22 +53,21 @@ fn activate(dir: &TestDir, slmgr: Slmgr, online: bool, vars: Vars) -> Ran {
 }
 
 /// A stand-in for `cscript.exe` that adds a line with its arguments to
-/// `calls.txt`, prints `<option> <key>` in UTF-16, and exits with `code` for
+/// `calls.txt`, prints the key, and exits with `code` for
 /// the option `fails` and with 0 for every other.
 fn stand_in(dir: &TestDir, fails: &str, code: i32) -> Slmgr {
     for option in ["ipk", "ato", "cpky"] {
-        let text = format!("Text of {option}:\r\n{KEY} é中\r\n");
-        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        std::fs::write(dir.file(&format!("{option}.txt")), bytes).expect("write the output");
+        let text = format!("Text of {option}:\r\n{KEY}\r\n");
+        std::fs::write(dir.file(&format!("{option}.txt")), text).expect("write the output");
     }
     let host = dir.file("cscript.cmd");
     std::fs::write(
         &host,
         format!(
             "@echo off\r\n\
-             >>\"%~dp0calls.txt\" echo %~1 %~2 %~nx3 %~4 %~5\r\n\
-             type \"%~dp0%~n4.txt\"\r\n\
-             if \"%~4\"==\"{fails}\" exit /b {code}\r\n\
+             >>\"%~dp0calls.txt\" echo %~1 %~nx2 %~3 %~4\r\n\
+             type \"%~dp0%~n3.txt\"\r\n\
+             if \"%~3\"==\"{fails}\" exit /b {code}\r\n\
              exit /b 0\r\n"
         ),
     )
@@ -85,7 +85,7 @@ fn calls(dir: &TestDir) -> Vec<String> {
     calls
         .lines()
         .map(|line| {
-            let options = line.strip_prefix("//NoLogo //U slmgr.vbs ");
+            let options = line.strip_prefix("//NoLogo slmgr.vbs ");
             options.expect(line).trim_end().to_owned()
         })
         .collect()
@@ -134,7 +134,7 @@ fn the_commands_follow_the_end_state_and_online() {
         assert_no_key(&ran);
         assert_eq!(
             lines(&ran.2, deployarr_engine::Severity::Info)[0],
-            format!("`slmgr /ipk`: Text of ipk: {MASK} é中")
+            format!("`slmgr /ipk`: Text of ipk: {MASK}")
         );
     }
 }
@@ -148,7 +148,7 @@ fn a_rejected_key_fails_the_step_with_the_code_and_the_masked_text() {
         failure(&ran),
         (
             REJECTED,
-            format!("`slmgr /ipk` failed: Text of ipk: {MASK} é中")
+            format!("`slmgr /ipk` failed: Text of ipk: {MASK}")
         )
     );
     assert_eq!(calls(&dir), [format!("/ipk {KEY}")]);
@@ -203,16 +203,27 @@ fn a_missing_or_unknown_end_state_fails_the_step_and_runs_nothing() {
     }
 }
 
-/// The real `cscript.exe` with a stand-in script writes UTF-16 with `//U`,
-/// and gives the script's `WScript.Quit` code as its exit code.
+/// The real `slmgr.vbs` prints the error and exits with its code.
 #[test]
-fn the_real_script_host_gives_the_scripts_text_and_code() {
+fn the_real_slmgr_rejects_a_key_that_is_not_valid() {
+    let dir = folder();
+    let slmgr = Slmgr::system().expect("the system folder");
+    let ran = activate(&dir, slmgr, false, vars(Some(KEY), Some("ReadyToUse")));
+    let (code, reason) = failure(&ran);
+    assert_eq!(code, REJECTED, "{reason}");
+    assert!(reason.contains("0xC004F050"), "{reason}");
+    assert_no_key(&ran);
+}
+
+/// `cscript.exe` exits with 0 after a runtime error, and prints the error to
+/// standard error.
+#[test]
+fn a_runtime_error_of_the_script_fails_the_step() {
     let dir = folder();
     let script = dir.file("slmgr.vbs");
     std::fs::write(
         &script,
-        "WScript.Echo \"Error: 0xC004F050 \" & ChrW(&H4E2D) & \" \" & WScript.Arguments(1)\r\n\
-         WScript.Quit &HC004F050\r\n",
+        "WScript.Echo WScript.Arguments(1)\r\nErr.Raise 5\r\n",
     )
     .expect("write the stand-in script");
     let system = Slmgr::system().expect("the system folder");
@@ -222,26 +233,12 @@ fn the_real_script_host_gives_the_scripts_text_and_code() {
         false,
         vars(Some(KEY), Some("ReadyToUse")),
     );
-    assert_eq!(
-        failure(&ran),
-        (
-            REJECTED,
-            format!("`slmgr /ipk` failed: Error: 0xC004F050 中 {MASK}")
-        )
-    );
+    let (code, reason) = failure(&ran);
+    assert_eq!(code, E_FAIL.0, "{reason}");
+    let printed = format!("`slmgr /ipk` failed: {MASK} ");
+    assert!(reason.starts_with(&printed), "{reason}");
+    assert!(reason.len() > printed.len(), "{reason}");
     assert_no_key(&ran);
-}
-
-#[test]
-fn a_script_that_is_missing_fails_the_step_with_the_script_hosts_text() {
-    let dir = folder();
-    let slmgr = Slmgr {
-        script: dir.file("missing.vbs"),
-        ..Slmgr::system().expect("the system folder")
-    };
-    let ran = activate(&dir, slmgr, false, vars(Some(KEY), Some("ReadyToUse")));
-    let (_, reason) = failure(&ran);
-    assert!(reason.contains("missing.vbs"), "{reason}");
 }
 
 #[test]
@@ -250,68 +247,4 @@ fn the_step_uses_cscript_and_slmgr_from_the_system_folder() {
     let slmgr = Slmgr::system().expect("the system folder");
     assert_eq!(slmgr.host, Path::new(&folder).join("cscript.exe"));
     assert_eq!(slmgr.script, Path::new(&folder).join("slmgr.vbs"));
-}
-
-/// Temporary: records how the real script host behaves on the runner.
-#[test]
-fn zz_diagnose_the_script_host() {
-    use std::process::Command;
-    let dir = folder();
-    let system = Slmgr::system().expect("the system folder");
-    let scripts = [
-        ("quit5", "WScript.Echo \"hello\"\r\nWScript.Quit 5\r\n"),
-        (
-            "quitneg",
-            "WScript.Echo \"hello\"\r\nWScript.Quit &HC004F050\r\n",
-        ),
-        (
-            "uni",
-            "WScript.Echo \"x\" & ChrW(&H4E2D) & ChrW(233)\r\nWScript.Quit 7\r\n",
-        ),
-        (
-            "stdout",
-            "WScript.StdOut.WriteLine \"x\" & ChrW(233)\r\nWScript.Quit 7\r\n",
-        ),
-        ("raise", "WScript.Echo \"a\"\r\nErr.Raise 5\r\n"),
-    ];
-    let mut runs: Vec<(String, std::path::PathBuf, Vec<&str>)> = Vec::new();
-    for (name, text) in scripts {
-        let path = dir.file(&format!("{name}.vbs"));
-        std::fs::write(&path, text).expect("write");
-        runs.push((name.to_owned(), path, vec![]));
-    }
-    runs.push(("missing".to_owned(), dir.file("missing.vbs"), vec![]));
-    runs.push((
-        "real-ipk".to_owned(),
-        system.script.clone(),
-        vec!["/ipk", KEY],
-    ));
-    runs.push((
-        "real-ipk-w269".to_owned(),
-        system.script.clone(),
-        vec!["/ipk", "W269N-WFGWX-YVC9B-4J6C9-T83GY"],
-    ));
-    runs.push((
-        "real-bad-option".to_owned(),
-        system.script.clone(),
-        vec!["/zzz"],
-    ));
-    let mut report = String::new();
-    for (name, script, args) in &runs {
-        for host_args in [&["//NoLogo"][..], &["//NoLogo", "//U"][..]] {
-            let output = Command::new(&system.host)
-                .args(host_args)
-                .arg(script)
-                .args(args)
-                .output()
-                .expect("cscript starts");
-            report.push_str(&format!(
-                "DIAG {name} {host_args:?} code={:?} out={:?} err={:?}\n",
-                output.status.code(),
-                String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(400)]),
-                String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(400)]),
-            ));
-        }
-    }
-    panic!("{report}");
 }

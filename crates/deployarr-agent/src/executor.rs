@@ -4,10 +4,10 @@
 //! Both run `RunCommand` and `RunPowerShell` steps with the process runner,
 //! through [`Commands`]. On the running Windows, a `Restart` into the
 //! installed OS asks the agent to restart Windows, and an `ActivateWindows`
-//! step runs `slmgr.vbs`. Each `RunCommand` and
-//! `RunPowerShell` step gets a variable channel, which [`var::serve`] opens
-//! before the step's process starts and closes when it exits, so the step's
-//! processes can run `deployarr-agent var get` and `var set`. Every other
+//! step runs `slmgr.vbs`. Each `RunCommand` and `RunPowerShell` step gets a
+//! variable channel, which [`var::serve`] opens before the step's process
+//! starts and closes when it exits, so the step's processes can run
+//! `deployarr-agent var get` and `var set`. Every other
 //! step fails with `ERROR_NOT_SUPPORTED` as an HRESULT, and so does a
 //! `Restart` into WinPE. A step whose `run_in` does not allow the executor's
 //! environment fails with the same code and does not run. Each failure
