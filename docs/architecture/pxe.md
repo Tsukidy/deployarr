@@ -98,7 +98,7 @@ deployarr's PXE design follows ConfigMgr's PXE responder, `sccmpxe.exe`, which b
 - No setting limits how many transfers run at once. Each transfer is its own async task, so the network link and the disk set the limit.
 - Each transfer has its own socket on the address that received the request. The retransmit timer is 5 seconds, with 5 retries, as in ConfigMgr. Both values are settings.
 - The timer starts again each time the server sends. A packet that the server passes over, such as a repeated ACK, does not move it. The retries count from the last ACK that acknowledged something new, so a long transfer can lose more than five packets.
-- An ICMP message that says the client's port is closed counts as a lost packet. So a client that goes away ends its transfer on the timer, whether its host still answers or not, and a stray ICMP message ends no transfer (design decision). Windows reports such a message as an error on the socket that sent the packet. Each transfer has its own socket, so the error reaches no other transfer and no listener.
+- Any error on a transfer's socket counts as a lost packet. The system reports an ICMP message there, such as one that says the client's port is closed or that a packet needs fragmentation. So a client that goes away ends its transfer on the timer, whether its host still answers or not, and a stray ICMP message ends no transfer (design decision). Each transfer has its own socket, so the error reaches no other transfer and no listener.
 - A request without options gets plain 512-byte blocks and no OACK. ConfigMgr's own WinPE TFTP client sends requests like that.
 - A missing file gets ERROR code 1 at once, so the boot manager's probes for files that do not exist fail fast. In the single-stage lab runs, the `uefi` boot sent 20 requests for files that do not exist, and the `bios` boot 3 ([Single-stage boot chain in the PXE lab](../research/pxe-lab/single-stage-chain.md#what-changes-in-deployarr)).
 - The boot managers probe a file's size before they download it. They request the file with `tsize=0` only, and answer the OACK with ERROR 0 `TFTP Aborted`. OVMF probes its boot file too, and ends the probe with ERROR 8 `User aborted the transfer`. The server ends such a transfer as a size probe, not as a failed transfer ([Single-stage boot chain in the PXE lab](../research/pxe-lab/single-stage-chain.md#tftp-requests)). That the boot managers sent their probes is inferred, as in [BCD](#bcd).
@@ -128,10 +128,9 @@ A transfer starts when the server has opened the file and granted the options. A
 | --- | --- |
 | `complete` | The client ACKed the last block, or it asked for `tsize` and ACKed every byte |
 | `size-probe` | The client asked for `tsize` and answered the OACK with an ERROR, whatever its code |
-| `timeout` | Failed. The client was silent through every retry |
+| `timeout` | Failed. The timer ran out after the last retry |
 | `client-error` | Failed. The client sent an ERROR at any other point |
 | `read-error` | Failed. The server could not read the file. The log adds the kind of error |
-| `network-error` | Failed. The transfer's socket failed. The log adds the kind of error |
 | `stopped` | Failed. The server stopped during the transfer |
 
 A client that asked for `tsize` and ACKed every byte counts as `complete`, whatever ends its transfer after that.

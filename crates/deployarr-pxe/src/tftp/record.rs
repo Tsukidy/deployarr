@@ -50,14 +50,12 @@ pub enum Outcome {
 /// Why a transfer failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// The client was silent through every retry.
+    /// The timer ran out after the last retry.
     Timeout,
     /// The client sent an ERROR.
     ClientError,
     /// The server could not read the file.
     Read(io::ErrorKind),
-    /// The transfer's socket failed.
-    Network(io::ErrorKind),
     /// The server stopped during the transfer.
     Stopped,
 }
@@ -71,7 +69,6 @@ impl fmt::Display for Outcome {
             Self::Failed(Failure::Timeout) => f.write_str("timeout"),
             Self::Failed(Failure::ClientError) => f.write_str("client-error"),
             Self::Failed(Failure::Read(kind)) => write!(f, "read-error ({kind})"),
-            Self::Failed(Failure::Network(kind)) => write!(f, "network-error ({kind})"),
             Self::Failed(Failure::Stopped) => f.write_str("stopped"),
         }
     }

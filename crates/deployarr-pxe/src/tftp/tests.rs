@@ -913,6 +913,48 @@ async fn a_client_that_goes_away_ends_only_its_own_transfer() {
     assert_eq!(record.retransmits, 0);
 }
 
+/// Only root can send an ICMP message, so the test causes an error of the
+/// system's own. A socket without a peer cannot send.
+#[tokio::test]
+async fn an_error_on_a_transfers_socket_counts_as_a_lost_packet() {
+    let _clock = stop_clock();
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let mut client = Client {
+        peer: socket.local_addr().unwrap(),
+        socket: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap(),
+    };
+    let address = client.socket.local_addr().unwrap();
+    let file = File {
+        reader: Cursor::new(content(10)),
+        size: 10,
+    };
+    let options = [("tsize".to_owned(), "0".to_owned())];
+    let negotiated = packet::negotiate(&options, file.size).unwrap();
+    let session = Arc::new(Sessions::default())
+        .claim(address, NormalizedPath::new("boot.sdi").unwrap())
+        .unwrap();
+    let (sender, records) = unbounded_channel();
+    let mut records = Records(records);
+    let sink = Arc::new(move |record| sender.send(record).unwrap());
+    let recorder = Recorder::new(session, sink, Instant::now(), file.size, &negotiated);
+
+    let retransmit = Retransmit::default();
+    let transfer = transfer::send(&socket, file, &negotiated, retransmit, recorder);
+    let download = async {
+        expect_no_packet(&client).await;
+        socket.connect(address).await.unwrap();
+        advance(TIMER + MOMENT).await;
+        client.receive().await;
+        client.ack(0).await;
+        client.expect_blocks(1..=1, 10).await;
+        client.ack(1).await;
+    };
+    tokio::join!(transfer, download);
+    let record = records.next().await;
+    assert_eq!(record.outcome, Outcome::Complete);
+    assert_eq!((record.retransmits, record.bytes_acked), (1, 10));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fifty_clients_download_at_once_and_each_gets_its_whole_file() {
     let file = content(200 * 1456 + 5);
@@ -1034,10 +1076,6 @@ fn each_outcome_has_the_name_that_the_docs_give() {
         (
             Outcome::Failed(Failure::Read(eof)),
             "read-error (unexpected end of file)",
-        ),
-        (
-            Outcome::Failed(Failure::Network(eof)),
-            "network-error (unexpected end of file)",
         ),
         (Outcome::Failed(Failure::Stopped), "stopped"),
     ] {

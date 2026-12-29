@@ -39,9 +39,9 @@ async fn exchange<R: AsyncRead + Unpin>(
 ) -> Result<Outcome, Failure> {
     let mut link = Link::new(socket, retransmit);
     if let Some(oack) = &negotiated.oack {
-        link.send([oack]).await?;
+        link.send([oack]).await;
         loop {
-            match link.answer().await? {
+            match link.answer().await {
                 Some(Answer::Ack(0)) => break,
                 Some(Answer::Ack(_)) => {}
                 Some(Answer::Error) if negotiated.tsize => return Ok(Outcome::SizeProbe),
@@ -49,7 +49,7 @@ async fn exchange<R: AsyncRead + Unpin>(
                 None => {
                     link.use_retry()?;
                     recorder.resent(1);
-                    link.send([oack]).await?;
+                    link.send([oack]).await;
                 }
             }
         }
@@ -63,15 +63,14 @@ async fn exchange<R: AsyncRead + Unpin>(
             Ok(resent) => resent,
             Err(error) => {
                 let refusal = Refusal::new(ErrorCode::NotDefined, "Cannot read the file");
-                // The transfer fails either way.
-                let _ = link.send([&refusal.encode()]).await;
+                link.send([&refusal.encode()]).await;
                 return Err(Failure::Read(error.kind()));
             }
         };
         recorder.resent(resent);
-        link.send(&window.packets).await?;
+        link.send(&window.packets).await;
         loop {
-            match link.answer().await? {
+            match link.answer().await {
                 Some(Answer::Ack(block)) => {
                     let had = window.acked;
                     let acked = window.ack(block);
@@ -96,6 +95,10 @@ async fn exchange<R: AsyncRead + Unpin>(
 }
 
 /// The socket to the client, with the retransmit timer.
+///
+/// An error on the socket counts as a lost packet, so only the timer and the
+/// client end a transfer. The system reports most ICMP messages here, on the
+/// next send or receive, and anyone on the network can send one.
 struct Link<'a> {
     socket: &'a UdpSocket,
     buffer: Vec<u8>,
@@ -118,32 +121,26 @@ impl<'a> Link<'a> {
     }
 
     /// Sends `packets` and starts the timer.
-    async fn send(
-        &mut self,
-        packets: impl IntoIterator<Item = &Vec<u8>, IntoIter: Send>,
-    ) -> Result<(), Failure> {
+    async fn send(&mut self, packets: impl IntoIterator<Item = &Vec<u8>, IntoIter: Send>) {
         for packet in packets {
-            if let Err(error) = self.socket.send(packet).await {
-                pass_over_closed_port(&error)?;
-            }
+            let _ = self.socket.send(packet).await;
         }
         self.deadline = Instant::now() + self.retransmit.timeout;
-        Ok(())
     }
 
     /// Waits for an ACK or an ERROR, and passes over any other packet. Gives
     /// `None` when the timer runs out first.
-    async fn answer(&mut self) -> Result<Option<Answer>, Failure> {
+    async fn answer(&mut self) -> Option<Answer> {
         loop {
             let received = timeout_at(self.deadline, self.socket.recv(&mut self.buffer)).await;
             match received {
                 Ok(Ok(len)) => {
                     if let Some(answer) = Answer::parse(&self.buffer[..len]) {
-                        return Ok(Some(answer));
+                        return Some(answer);
                     }
                 }
-                Ok(Err(error)) => pass_over_closed_port(&error)?,
-                Err(_) => return Ok(None),
+                Ok(Err(_)) => {}
+                Err(_) => return None,
             }
         }
     }
@@ -155,16 +152,6 @@ impl<'a> Link<'a> {
 
     fn restore_retries(&mut self) {
         self.retries_left = self.retransmit.retries;
-    }
-}
-
-/// Counts a packet to a closed port as lost, so the timer ends the transfer.
-/// Linux reports the ICMP message for it as a refused connection, and Windows
-/// as a reset one.
-fn pass_over_closed_port(error: &io::Error) -> Result<(), Failure> {
-    match error.kind() {
-        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset => Ok(()),
-        kind => Err(Failure::Network(kind)),
     }
 }
 
