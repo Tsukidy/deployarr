@@ -160,9 +160,9 @@ struct Planned {
 /// Pins the latest version of the record's sequence, sets the variables of
 /// the PC's facts, applies the record's variables and then the sequence's
 /// defaults, plans the program, and freezes its manifest. No record's
-/// variable or default replaces a fact's variable. An error that the deployment's inputs cause goes in
-/// `result`. An error that the server causes, such as a database error,
-/// fails the call.
+/// variable or default replaces a fact's variable. An error that the
+/// deployment's inputs cause goes in `result`. An error that the server
+/// causes, such as a database error, fails the call.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
@@ -283,8 +283,8 @@ async fn failed_again(
 }
 
 /// Stores a planned deployment with the facts that the registration holds
-/// and a new credential. Returns `None` when
-/// the PC has a running deployment, which the insert would duplicate.
+/// and a new credential. Returns `None` when the PC has a running
+/// deployment, which the insert would duplicate.
 async fn insert(
     pool: &SqlitePool,
     registration: &Registration,

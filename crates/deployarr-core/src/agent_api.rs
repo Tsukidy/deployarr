@@ -4,10 +4,11 @@
 //! and the agent config file.
 //!
 //! The agent registers with a [`Registration`], which holds the PC's
-//! identity facts, and optionally its other [`Facts`]. The server answers with a [`RegisterAnswer`]. A
-//! [`Registered`] answer holds the deployment's ID, its program, its
-//! variables, its content [`ManifestEntry`]s, and its [`Credential`], which
-//! the agent sends with each later call on the agent API.
+//! identity facts, and optionally its other [`Facts`]. The server answers
+//! with a [`RegisterAnswer`]. A [`Registered`] answer holds the deployment's
+//! ID, its program, its variables, its content [`ManifestEntry`]s, and its
+//! [`Credential`], which the agent sends with each later call on the agent
+//! API.
 //!
 //! While the deployment runs, the agent sends its events in an
 //! [`EventBatch`], a heartbeat every [`HEARTBEAT_INTERVAL_SECS`], and at the
