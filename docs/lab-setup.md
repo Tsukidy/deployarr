@@ -1012,7 +1012,7 @@ Run both steps again after you change the sequence or download a new agent. In t
 	    -device ide-cd,drive=cd0,bus=ide.0
 	```
 
-	The CD has no `bootindex`, so the firmware does not try to boot from it. This is inferred from upstream OVMF's [`BootOrderComplete`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L1998), which leaves out of `BootOrder` each PCI boot option that QEMU's `bootindex` values do not name. With `LAB_DISK_FIRST=1`, as in [Start the VM after the install](#start-the-vm-after-the-install), the VM starts Windows from the disk with no network boot attempt (inferred, not run).
+	The CD has no `bootindex`, so the firmware does not try to boot from it. This follows from upstream OVMF's [`BootOrderComplete`](https://github.com/tianocore/edk2/blob/edk2-stable202511/OvmfPkg/Library/QemuBootOrderLib/QemuBootOrderLib.c#L1998), which leaves out of `BootOrder` each PCI boot option that QEMU's `bootindex` values do not name. With `LAB_DISK_FIRST=1`, as in [Start the VM after the install](#start-the-vm-after-the-install), the VM starts Windows from the disk with no network boot attempt. The lab run for #779 confirmed both, with a CD attached the same way ([Timeline](research/m2-check-windows-11-26300.9457.md#timeline-of-run-2)).
 
 2. In Windows, open Command Prompt as administrator. Copy the files from the CD to a folder on the VM's disk, with the CD's drive letter in place of the `D:` in the command:
 
@@ -1028,7 +1028,7 @@ Run both steps again after you change the sequence or download a new agent. In t
 
 ## Run the server on the lab host and point the M1 VM's agent at it
 
-The [M2 check](roadmap.md#m2-server-core) runs `deployarr-agent` in the `uefi` VM with a task sequence from `deployarr-server` on the lab host. These steps start the server, give it the sample sequence and a pre-staged record for the VM, open the web UI, and register the VM's agent. No lab run has followed these steps yet, so each one is marked "inferred, not run". Its commands and names come from the code, the design pages, and the steps above.
+The [M2 check](roadmap.md#m2-server-core) runs `deployarr-agent` in the `uefi` VM with a task sequence from `deployarr-server` on the lab host. These steps start the server, give it the sample sequence and a pre-staged record for the VM, open the web UI, and register the VM's agent. A lab run for #779 followed these steps on 2026-12-29, on a copy of the M1 VM, and the sequence finished. [Its record](research/m2-check-windows-11-26300.9457.md#the-steps) says what each step did. A step marked "inferred, not run" is one that the run did not run as written.
 
 You need:
 
@@ -1042,9 +1042,9 @@ You need:
 
 The Rust workflow uploads the Linux build of the server as the `deployarr-server` artifact and the web UI's files as the `deployarr-ui` artifact, beside the `deployarr-agent` artifact. Take all three from one run, so that the server, the UI, and the agent come from the same commit.
 
-1. Find the run and keep its ID in `run_id`, as step 1 of [Get the agent build](#get-the-agent-build) says (inferred, not run).
+1. Find the run and keep its ID in `run_id`, as step 1 of [Get the agent build](#get-the-agent-build) says.
 
-2. In the same terminal, download the server and the UI (inferred, not run):
+2. In the same terminal, download the server and the UI:
 
 	```bash
 	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-server --dir ~/deployarr-m2-server
@@ -1053,13 +1053,13 @@ The Rust workflow uploads the Linux build of the server as the `deployarr-server
 
 	The server looks for the UI in the folder `ui` beside its executable, as [Config file](architecture/server.md#config-file) says.
 
-3. Download the agent into the folder that the VM's media comes from (inferred, not run):
+3. Download the agent into the folder that the VM's media comes from:
 
 	```bash
 	gh run download "$run_id" --repo Tsukidy/deployarr --name deployarr-agent --dir ~/deployarr-m2-media
 	```
 
-Before you download another build, stop the server and delete the old files, because `gh run download` does not overwrite a file (inferred, not run). This keeps the config files and the data folder:
+Before you download another build, stop the server and delete the old files, because `gh run download` does not overwrite a file. In the run, `gh` 2.46.0 stopped with `file exists` and exit code 1. This keeps the config files and the data folder:
 
 ```bash
 rm -rf ~/deployarr-m2-server/deployarr-server ~/deployarr-m2-server/ui ~/deployarr-m2-media/deployarr-agent.exe
@@ -1067,7 +1067,7 @@ rm -rf ~/deployarr-m2-server/deployarr-server ~/deployarr-m2-server/ui ~/deploya
 
 ### Start the server on the lab host
 
-1. Write the server's config file (inferred, not run):
+1. Write the server's config file:
 
 	```bash
 	cat > ~/deployarr-m2-server/server.toml <<'END'
@@ -1080,7 +1080,7 @@ rm -rf ~/deployarr-m2-server/deployarr-server ~/deployarr-m2-server/ui ~/deploya
 
 	The VM uses `10.41.0.1`, and the admin API and the web UI use `127.0.0.1`. The file leaves out `admin_allow_remote`, so both answer only the lab host itself. The data folder is `~/deployarr-m2-server/data`. It holds the private CA's key, so keep it out of the repository and out of the evidence.
 
-2. Write the CA certificate for `curl` and the agent config file for the VM (inferred, not run):
+2. Write the CA certificate for `curl` and the agent config file for the VM:
 
 	```bash
 	~/deployarr-m2-server/deployarr-server --config ~/deployarr-m2-server/server.toml ca-cert > ~/deployarr-m2-server/ca.pem
@@ -1089,7 +1089,7 @@ rm -rf ~/deployarr-m2-server/deployarr-server ~/deployarr-m2-server/ui ~/deploya
 
 	The first command creates the CA in the data folder. The [agent config file](architecture/server.md#agent-config-file) holds the server's URL and the CA certificate, and no secret. If you delete the data folder, the next start makes a new CA, so run both commands again and copy the new agent config file to the VM.
 
-3. Start the server in its own terminal, and leave it running (inferred, not run):
+3. Start the server in its own terminal, and leave it running:
 
 	```bash
 	~/deployarr-m2-server/deployarr-server --config ~/deployarr-m2-server/server.toml serve
@@ -1107,7 +1107,7 @@ rm -rf ~/deployarr-m2-server/deployarr-server ~/deployarr-m2-server/ui ~/deploya
 
 These commands call the [admin API](architecture/server.md#admin-api) from the lab host. The sample sequence is the one of the M1 check, `tools/lab/m1/sequence.json`. Its ID is `M1-THREE-RESTARTS`. Run the commands from the repository, in another terminal than the server's.
 
-1. Save the sample sequence (inferred, not run):
+1. Save the sample sequence:
 
 	```bash
 	curl --cacert ~/deployarr-m2-server/ca.pem -H 'Content-Type: application/json' --data-binary @tools/lab/m1/sequence.json https://127.0.0.1:8443/api/v1/admin/task-sequences
@@ -1115,7 +1115,7 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 	The answer starts with `{"saved":` and names the version. Each save stores a new version, and a registration takes the latest one.
 
-2. Upload the script that the sequence runs, under the name that its steps give, `append.ps1` (inferred, not run):
+2. Upload the script that the sequence runs, under the name that its steps give, `append.ps1`:
 
 	```bash
 	curl --cacert ~/deployarr-m2-server/ca.pem -T tools/lab/m1/content/append.ps1 https://127.0.0.1:8443/api/v1/admin/content/append.ps1
@@ -1123,7 +1123,7 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 	The answer holds the name, the SHA-256, and the size of the file.
 
-3. Add the pre-staged record of the `uefi` VM, by the MAC address in the table at the top of this page (inferred, not run):
+3. Add the pre-staged record of the `uefi` VM, by the MAC address in the table at the top of this page:
 
 	```bash
 	curl --cacert ~/deployarr-m2-server/ca.pem -H 'Content-Type: application/json' --data '{"mac": "52:54:00:41:00:11", "task_sequence": "M1-THREE-RESTARTS"}' https://127.0.0.1:8443/api/v1/admin/pre-staged-records
@@ -1133,7 +1133,7 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 ### Open the UI
 
-1. On the lab host, open `https://127.0.0.1:8443/` in a browser (inferred, not run). The UI refuses a client at any other address, so do not open it at `10.41.0.1`. The browser warns about the certificate, because it does not trust the server's private CA. Go on past the warning.
+1. On the lab host, open `https://127.0.0.1:8443/` in a browser. The UI refuses a client at any other address, so do not open it at `10.41.0.1`. The browser warns about the certificate, because it does not trust the server's private CA. Go on past the warning (inferred, not run). The run used a headless browser that was set to accept the certificate.
 
 	When the lab host has no desktop, forward the port through SSH from your own PC, and open the same address there (inferred, not run). The server then sees a client at `127.0.0.1`:
 
@@ -1141,11 +1141,13 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 	ssh -L 8443:127.0.0.1:8443 <host>
 	```
 
-2. Choose Task sequences, and check that the list shows `M1-THREE-RESTARTS` (inferred, not run). Then choose Deployments and leave the page open, so that it shows the deployment live from its start.
+2. Choose Task sequences, and check that the list shows `M1-THREE-RESTARTS`. Then choose Deployments and leave the page open, so that it shows the deployment live from its start.
+
+	A step that takes only a few milliseconds, such as `Set the check file`, may never show there as the current step. The deployment's own page lists each step.
 
 ### Copy the agent and its config file to the VM
 
-1. Make an ISO from the folder that holds `deployarr-agent.exe` and `agent.toml` (inferred, not run). The options are those of [Make the media](#make-the-media):
+1. Make an ISO from the folder that holds `deployarr-agent.exe` and `agent.toml`. The options are those of [Make the media](#make-the-media):
 
 	```bash
 	xorriso -as mkisofs -o ~/deployarr-m2-media.iso -V DEPLOYARR_M2 -J -joliet-long -r ~/deployarr-m2-media
@@ -1153,7 +1155,7 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 	The media holds no sequence and no content, because the agent gets both from the server.
 
-2. Start the `uefi` VM with the ISO as a CD drive (inferred, not run). Set or leave out `LAB_DIR` as [Attach the media and copy the files](#attach-the-media-and-copy-the-files) says:
+2. Start the `uefi` VM with the ISO as a CD drive. Set or leave out `LAB_DIR` as [Attach the media and copy the files](#attach-the-media-and-copy-the-files) says:
 
 	```bash
 	LAB_DIR=$HOME/deployarr-lab-m1 LAB_DISK_FIRST=1 tools/lab/vm.sh uefi \
@@ -1161,7 +1163,9 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 	    -device ide-cd,drive=cd0,bus=ide.0
 	```
 
-3. In Windows, open Command Prompt as administrator. Copy the files to the VM's disk, with the CD's drive letter in place of the `D:` in the command (inferred, not run):
+	The run set `LAB_DIR` to its copy of the VM. It also added the transfer disk of [Attach the transfer disk](#attach-the-transfer-disk) and three `-qmp` sockets ([The steps](research/m2-check-windows-11-26300.9457.md#the-steps)). With the transfer disk attached, the CD was `E:`.
+
+3. In Windows, open Command Prompt as administrator. Copy the files to the VM's disk, with the CD's drive letter in place of the `D:` in the command:
 
 	```bat
 	xcopy D:\ C:\deployarr-m2\ /s /e /i /y
@@ -1169,25 +1173,27 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 ### Register the agent
 
-1. If an earlier run, such as the M1 check, failed on this VM, remove what it left (inferred, not run). A finished run leaves no service and no `C:\Deployarr`:
+1. If an earlier run on this VM failed, or `C:\Deployarr` is still there, remove what it left. A finished run of the current agent leaves no service and no `C:\Deployarr`. The finished M1 check of #658 used an older agent, which left the folder with an empty `scripts` folder. The run for #779 ran the command in that state, so the case of a failed run is inferred, not run:
 
 	```bat
 	C:\deployarr-m2\deployarr-agent.exe remove
 	```
 
-2. Delete the check file of an earlier run, because the sample sequence appends to it (inferred, not run). `del` says that it cannot find the file when there is none:
+2. Delete the check file of an earlier run, because the sample sequence appends to it. `del` says that it could not find the file when there is none:
 
 	```bat
 	del C:\Windows\Temp\Deployarr\m1-check.txt
 	```
 
-3. Register the VM and start the run (inferred, not run):
+	The agent appends to its log, `C:\Windows\Temp\Deployarr\deployarr-agent.log`, so the log of an earlier run stays at the start of the file. The new run's lines start at `Deployment <id> runs from instruction 0`, with the new deployment's ID.
+
+3. Register the VM and start the run:
 
 	```bat
 	C:\deployarr-m2\deployarr-agent.exe install --config C:\deployarr-m2\agent.toml
 	```
 
-	The command prints `Registered with https://10.41.0.1:8443, which sent deployment <id>, and started the DeployarrAgent service to run it.` The Deployments page then shows the deployment. Click it to see its steps and log lines live. The sample restarts Windows three times, and the service goes on after each restart, as [Agent](architecture/agent.md#agent) says.
+	The command prints `Registered with https://10.41.0.1:8443, which sent deployment <id>, and started the DeployarrAgent service to run it.` The first restart starts less than a second later, so the message is easy to miss. The Deployments page then shows the deployment. Click it to see its steps and log lines live. The sample restarts Windows three times, and the service goes on after each restart, as [Agent](architecture/agent.md#agent) says. In the run, with `LAB_DISK_FIRST=1`, the sequence took just under 2 minutes. The UI can show the step that restarts Windows as the current step until Windows is back.
 
 	The error `the server has no pre-staged record for the MAC addresses that the agent sent` names those addresses. Compare them with the record.
 
@@ -1195,7 +1201,7 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 ## Carry files out of the M1 VM
 
-These steps bring files, such as the agent's log, out of the `uefi` VM on a small disk image. They do not use the VM's network. Windows begins to encrypt the disk in the boot that attaches it, so the steps turn BitLocker off on it before the VM shuts down. The lab run for #658 carried its files out this way on 2026-12-22, but it turned BitLocker off in a second boot. [BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk) says what the run did. A step marked "inferred, not run" is one that the run did not run as written.
+These steps bring files, such as the agent's log, out of the `uefi` VM on a small disk image. They do not use the VM's network. Windows begins to encrypt the disk in the boot that attaches it, so the steps turn BitLocker off on it before the VM shuts down. The lab run for #658 carried its files out this way on 2026-12-22, but it turned BitLocker off in a second boot. [BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk) says what the run did. The lab run for #779 followed the steps on 2026-12-29 with no second boot ([The steps](research/m2-check-windows-11-26300.9457.md#the-steps)). In these steps, "the run" is the run for #658.
 
 You need:
 
@@ -1255,7 +1261,7 @@ The run's own tool made its transfer disk with these commands. The partition sta
 	manage-bde -off <letter>:
 	```
 
-	Windows encrypts a data disk that is attached later. In the run, `manage-bde -status` showed the transfer disk at `Encryption in Progress`, with `XTS-AES 128` and `Protection Off`. The host's `cryptsetup` cannot open a volume that is still encrypting. It failed with `BITLK devices with type 'encrypt-on-write' cannot be activated.` ([BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk)). The run ran `manage-bde -off` in a second boot, so in the boot that copies the files it is inferred, not run.
+	Windows encrypts a data disk that is attached later. In the run, `manage-bde -status` showed the transfer disk at `Encryption in Progress`, with `XTS-AES 128` and `Protection Off`. The host's `cryptsetup` cannot open a volume that is still encrypting. It failed with `BITLK devices with type 'encrypt-on-write' cannot be activated.` ([BitLocker on the transfer disk](research/m1-check-windows-11-26300.9457.md#bitlocker-on-the-transfer-disk)). That run ran `manage-bde -off` in a second boot. The run for #779 ran it in the boot that copied the files, and the host then read the disk.
 
 3. Check the state, and run the command again until it shows `Fully Decrypted`:
 
@@ -1273,7 +1279,7 @@ The run's own tool made its transfer disk with these commands. The partition sta
 
 ### Read the files on the host
 
-Extract the partition from the image, then the files from the partition (inferred, not run). `7z` comes from the `7zip` package of step 1:
+Extract the partition from the image, then the files from the partition. `7z` comes from the `7zip` package of step 1:
 
 ```bash
 mkdir -p ~/deployarr-m1-xfer
@@ -1281,7 +1287,7 @@ mkdir -p ~/deployarr-m1-xfer
 7z x -tfat ~/deployarr-m1-xfer/0.fat -o"$HOME/deployarr-m1-xfer/files"
 ```
 
-The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. In the run, `7z` failed with `Can't open as archive` on a partition that BitLocker was still encrypting. The run then started the VM again with a copy of the transfer disk and ran steps 2 to 4 of [Copy the files and turn BitLocker off](#copy-the-files-and-turn-bitlocker-off) there, and the host read the files after that.
+The first command writes the partition as a file. In a cloud session for #805, 7-Zip 23.01 wrote the partition of an image made with the commands above as `0.fat`, and so did 7-Zip 26.00 on the lab host in the run for #779. If it writes another name, use that name in the second command. The run read its copy with its own tool, after the second boot. In the run, `7z` failed with `Can't open as archive` on a partition that BitLocker was still encrypting. The run then started the VM again with a copy of the transfer disk and ran steps 2 to 4 of [Copy the files and turn BitLocker off](#copy-the-files-and-turn-bitlocker-off) there, and the host read the files after that.
 
 ## Troubleshooting
 
