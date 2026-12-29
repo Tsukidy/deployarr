@@ -35,13 +35,16 @@ type SummaryRow = (
 
 /// Each deployment, newest first. `created_at` holds whole seconds, so the
 /// row ID, which grows with each insert, breaks a tie.
+///
+/// A deployment that ended has no current step. An admin can end one whose
+/// agent is gone in the middle of a step, which leaves no step end.
 pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<DeploymentSummary>> {
     // The latest step event, by the agent's number, is a step start while
     // that step runs.
     let rows: Vec<SummaryRow> = sqlx::query_as(
         "SELECT d.id, d.mac, d.state, d.error, d.sequence_id, d.sequence_version, \
-         (SELECT e.event FROM deployment_events e WHERE e.deployment_id = d.id \
-          AND (json_type(e.event, '$.step_start') IS NOT NULL \
+         (SELECT e.event FROM deployment_events e WHERE d.state = 'running' \
+          AND e.deployment_id = d.id AND (json_type(e.event, '$.step_start') IS NOT NULL \
            OR json_type(e.event, '$.step_end') IS NOT NULL) \
           ORDER BY e.number DESC LIMIT 1), \
          d.last_heartbeat_at, d.created_at \
@@ -171,6 +174,7 @@ impl Live {
 mod tests {
     use super::*;
     use crate::db;
+    use crate::deployments::Caller;
     use crate::testing::TestDir;
     use deployarr_core::agent_api::NumberedEvent;
     use sqlx::migrate::Migrator;
@@ -240,7 +244,11 @@ mod tests {
                 {"number": 1, "event": {"log": {"node": "00000000-0000-4000-8000-000000000002", "severity": "info", "text": "1"}}}]"#,
         )
         .unwrap();
-        crate::reports::record_events(&pool, id, &again, OffsetDateTime::now_utc())
+        let caller = Caller {
+            id,
+            credential_sha256: "0".repeat(64).parse().unwrap(),
+        };
+        crate::reports::record_events(&pool, caller, &again, OffsetDateTime::now_utc())
             .await
             .unwrap();
         let after = events(&pool, id, Some(3)).await.unwrap();
