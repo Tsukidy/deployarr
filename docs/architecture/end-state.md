@@ -122,6 +122,10 @@ Microsoft also says "Before you deliver the computer to a customer, you must del
 
 Cleanup follows these rules:
 
+- The agent deletes the file that `UnattendFile` names only when the file is on the system drive. The value can name a file on another drive, such as a USB drive, and then the agent deletes only the value. The agent first compares the drive letters, so it does not open the other drive. Then it resolves the file's folder, because a folder on the system drive can lead to another drive. An answer file on another volume of the same disk stays, because deployarr writes none there.
+- The agent deletes the file before the value. When that file cannot be deleted, the value stays, so the next run finds the file again.
+- A file that cannot be deleted does not keep the agent from the other files. The error names each file that stays. The log names each file that the agent deletes, and neither holds a file's text.
+- A read-only file is deleted too, because Windows keeps the attribute when it copies a file from an ISO (inferred).
 - A file that is already gone is not an error, so cleanup is safe to run again after a crash. A file that cannot be deleted fails the deployment.
 - The search order's table says that Setup searches `%WINDIR%\Panther\Unattend` "only on downlevel installations". Boot Windows to audit mode or OOBE still puts an answer file there in an offline image, and Windows then boots into audit mode. So cleanup covers that folder too.
 - Setup also searches the root of removable media for `Autounattend.xml`. The boot media holds no `Unattend.xml` or `Autounattend.xml` at its root.
