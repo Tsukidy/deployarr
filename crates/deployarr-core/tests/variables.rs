@@ -126,7 +126,7 @@ fn records_the_source_of_each_value() {
         SetSource::Lookup(Resolver::PreStaged),
     )
     .unwrap();
-    vars.set(name("ComputerName"), "PC-01", Plain, SetSource::Prompt)
+    vars.set(name("OSDComputerName"), "PC-01", Plain, SetSource::Prompt)
         .unwrap();
     vars.set(name("Stage"), "1", Plain, step()).unwrap();
     vars.apply_default(name("TimeZone"), "UTC").unwrap();
@@ -135,7 +135,7 @@ fn records_the_source_of_each_value() {
     assert_eq!(source(&vars, "Make"), Source::Fact);
     assert_eq!(source(&vars, "SkipWizard"), Source::Rule);
     assert_eq!(source(&vars, "Role"), Source::Lookup(Resolver::PreStaged));
-    assert_eq!(source(&vars, "ComputerName"), Source::Prompt);
+    assert_eq!(source(&vars, "OSDComputerName"), Source::Prompt);
     assert_eq!(source(&vars, "Stage"), step().into());
     assert_eq!(source(&vars, "TimeZone"), Source::SequenceDefault);
     assert_eq!(source(&vars, "_SMSTSLogPath"), Source::Agent);
