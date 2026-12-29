@@ -203,8 +203,8 @@ mod tests {
         let refusal = parse(
             r#"{"mac": "00:15:5D:01:02:03", "task_sequence": "W11",
                 "variables": [
-                    {"name": "ComputerName", "value": {"scalar": "A"}},
-                    {"name": "computername", "value": {"scalar": "B"}}
+                    {"name": "OSDComputerName", "value": {"scalar": "A"}},
+                    {"name": "osdcomputername", "value": {"scalar": "B"}}
                 ]}"#,
         )
         .unwrap_err();
@@ -222,7 +222,7 @@ mod tests {
         let record = parse(
             r#"{"mac": "00-15-5d-01-02-03", "task_sequence": "W11",
                 "variables": [
-                    {"name": "ComputerName", "value": {"scalar": "PC-042"}},
+                    {"name": "OSDComputerName", "value": {"scalar": "PC-042"}},
                     {"name": "Applications", "value": {"list": ["7zip", "Firefox"]}}
                 ]}"#,
         )
@@ -256,7 +256,12 @@ mod tests {
                     &pre_staged,
                     false
                 ),
-                ("ComputerName", &Value::from("PC-042"), &pre_staged, false),
+                (
+                    "OSDComputerName",
+                    &Value::from("PC-042"),
+                    &pre_staged,
+                    false
+                ),
             ]
         );
         assert_eq!(

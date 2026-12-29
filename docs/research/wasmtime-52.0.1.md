@@ -31,7 +31,7 @@ GitHub deletes a run's log after its retention period, so this page holds every 
 
 ### Why version 52.0.1
 
-- The earlier pages and [Add-ons](../architecture/add-ons.md#runtime) name `wasmtime` 50.0.1. They name no version of `wasmparser` for the caps.
+- The earlier pages name `wasmtime` 50.0.1, and so did [Add-ons](../architecture/add-ons.md#runtime) before this spike. They named no version of `wasmparser` for the caps.
 - The spike first ran on 50.0.5, the newest patch of that release. It leaked on Windows, as [Memory after traps](#memory-after-traps) shows.
 - 52.0.1 was the newest release on 2026-12-29. A release is supported for 2 months, and one whose number is a multiple of 12 for 24 months ([Wasmtime's release process](https://docs.wasmtime.dev/stability-release.html)). 50.0.0 came out in October 2026, so its support ends with 2026.
 
