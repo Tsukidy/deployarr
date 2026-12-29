@@ -32,3 +32,9 @@ The tickets of a [second epic](agents/issue-tracker.md#when-an-epic-is-full) cou
 The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed, or to the ticket this pull request closes. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.
 
 When the last open ticket of the focus's epic closes with no pull request, such as a question that the owner answers, the next docs pull request that a ticket allows makes the same check and the same move. If no open ticket allows it, the session that finds the stale focus files a ticket for the move.
+
+The pull request that marks the milestone done also closes the milestone's epic, with its own `Closes #<number>` line. This holds for the pull request that closes the last open ticket and for the later docs pull request. The next milestone's tickets list the epic under `## Blocked by`, so they stay blocked until it closes.
+
+While a bullet of the check has no completed ticket, the milestone is not done. The pull request then has no `Closes` line for the milestone's epic, and that epic stays open.
+
+When the last open ticket was in a second epic, the pull request that closes the ticket and marks the milestone done closes both epics, each with its own line.
