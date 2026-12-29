@@ -18,6 +18,11 @@
 # boot order, so a VM whose disk holds Windows starts it with no network boot
 # attempt first. Unset or empty, the network device comes first. Any other
 # value stops the script before it creates or starts anything.
+# LAB_BOOT_ISO=<file> gives the VM that ISO as a CD drive. The disk comes first
+# in the boot order, the CD second, and the network device last, so an empty
+# disk falls through to the ISO, and a disk that holds Windows boots first.
+# Unset or empty, the VM gets no CD. A file that does not exist stops the
+# script before it creates or starts anything.
 # LAB_DISK_BYTES=<bytes> sets the size of the VM's disk image, a multiple of
 # 512, when the script creates it. Without it the disk is 64 GiB. The script
 # creates the disk only when none exists, and it stops if an existing disk has
@@ -48,6 +53,20 @@ lab_size_check "$mem" "$cores" || exit 2
 lab_no_tpm_check "${LAB_NO_TPM:-}" || exit 2
 boot_order=$(lab_boot_order "${LAB_DISK_FIRST:-}") || exit 2
 read -r disk_boot net_boot <<<"$boot_order"
+boot_iso=${LAB_BOOT_ISO:-}
+cd_drive=()
+if [[ -n $boot_iso ]]; then
+    if [[ ! -f $boot_iso ]]; then
+        echo "LAB_BOOT_ISO names a file that does not exist: $boot_iso" >&2
+        exit 2
+    fi
+    disk_boot=1 net_boot=3
+    cd_drive=(
+        # In a QEMU option, two commas stand for one.
+        -drive "if=none,id=bootiso,media=cdrom,readonly=on,file=${boot_iso//,/,,}"
+        -device "ide-cd,drive=bootiso,bus=ide.0,bootindex=2"
+    )
+fi
 case ${LAB_BALLOON:-} in
     '') balloon=() ;;
     1)
@@ -115,6 +134,9 @@ fi
 if [[ -n ${LAB_DISK_FIRST:-} ]]; then
     echo "LAB_DISK_FIRST=1, so $name boots from its disk before its network device." >&2
 fi
+if [[ -n $boot_iso ]]; then
+    echo "LAB_BOOT_ISO=$boot_iso, so $name boots from its disk first, then the ISO, and its network device last." >&2
+fi
 if [[ -n ${LAB_BALLOON:-} ]]; then
     echo "LAB_BALLOON=1, so $name runs with a virtio-balloon-pci device." >&2
 fi
@@ -127,6 +149,7 @@ args=(
     -netdev "tap,id=net0,ifname=${VM_TAP[$name]},script=no,downscript=no"
     -drive "if=none,id=disk0,format=qcow2,file=$disk"
     -device "virtio-blk-pci,drive=disk0,bootindex=$disk_boot"
+    "${cd_drive[@]}"
     -serial "file:$dir/serial.log"
 )
 
