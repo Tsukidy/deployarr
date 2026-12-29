@@ -1,13 +1,16 @@
-//! [`WindowsExecutor`], which runs the engine's steps on the running Windows.
+//! [`WindowsExecutor`], which runs the engine's steps on the running Windows,
+//! and [`WinPeExecutor`], which runs them in WinPE.
 //!
-//! In M1 it runs `RunCommand` and `RunPowerShell` steps with the process
-//! runner, and a `Restart` into the installed OS asks the agent to restart
-//! Windows. Each `RunCommand` and `RunPowerShell` step gets a variable
-//! channel, which [`var::serve`] opens before the step's process starts and
-//! closes when it exits, so the step's processes can run `deployarr-agent var
-//! get` and `var set`. Every other step fails with `ERROR_NOT_SUPPORTED` as
-//! an HRESULT, and so does a `Restart` into WinPE. Each failure writes a log
-//! line that says why.
+//! Both run `RunCommand` and `RunPowerShell` steps with the process runner,
+//! through [`Commands`]. On the running Windows, a `Restart` into the
+//! installed OS asks the agent to restart Windows. Each `RunCommand` and
+//! `RunPowerShell` step gets a variable channel, which [`var::serve`] opens
+//! before the step's process starts and closes when it exits, so the step's
+//! processes can run `deployarr-agent var get` and `var set`. Every other
+//! step fails with `ERROR_NOT_SUPPORTED` as an HRESULT, and so does a
+//! `Restart` into WinPE. A step whose `run_in` does not allow the executor's
+//! environment fails with the same code and does not run. Each failure
+//! writes a log line that says why.
 //!
 //! A `RunCommand` or `RunPowerShell` step that lists step files runs like any
 //! other. The engine has already written the files to the step's folder,
@@ -21,7 +24,7 @@ use std::io;
 use std::path::PathBuf;
 
 use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef};
-use deployarr_core::sequence::NodeId;
+use deployarr_core::sequence::{NodeId, RunIn};
 use deployarr_engine::{
     Assignment, ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server,
     ServerError, ServerRequest, Severity, StepVars,
@@ -35,8 +38,9 @@ use crate::var::{self, Address, ChannelError};
 #[cfg(test)]
 mod tests;
 
-/// The code that a step the agent cannot run yet fails with:
-/// `ERROR_NOT_SUPPORTED` as an HRESULT, `0x80070032`.
+/// The code that a step the agent cannot run yet, or a step that belongs in
+/// the other environment, fails with: `ERROR_NOT_SUPPORTED` as an HRESULT,
+/// `0x80070032`.
 pub const NOT_SUPPORTED: i32 = ERROR_NOT_SUPPORTED.to_hresult().0;
 
 /// The log line of a `Restart` into WinPE, which fails its step. M3 adds
@@ -45,13 +49,7 @@ pub const WIN_PE_RESTART: &str = "WinPE restarts are not supported yet";
 
 /// The [`Executor`] that runs steps on the running Windows.
 #[derive(Debug)]
-pub struct WindowsExecutor<C> {
-    content: C,
-    scripts: PathBuf,
-    /// The running agent's folder, which the `PATH` of a step with a
-    /// variable channel starts with.
-    agent: AgentDir,
-}
+pub struct WindowsExecutor<C>(Commands<C>);
 
 impl<C: ContentSource> WindowsExecutor<C> {
     /// An executor that reads a `RunPowerShell` step's script from `content`,
@@ -59,10 +57,123 @@ impl<C: ContentSource> WindowsExecutor<C> {
     /// executor creates `scripts` when it needs it. It gives the process
     /// runner the folder of the running exe as the agent's folder.
     pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
+        Self(Commands::new(content, scripts))
+    }
+}
+
+/// The [`Executor`] that runs steps in WinPE.
+#[derive(Debug)]
+pub struct WinPeExecutor<C>(Commands<C>);
+
+impl<C: ContentSource> WinPeExecutor<C> {
+    /// An executor that uses `content` and `scripts` as
+    /// [`WindowsExecutor::new`] says.
+    pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
+        Self(Commands::new(content, scripts))
+    }
+}
+
+/// The environment that an executor runs steps in.
+#[derive(Debug, Clone, Copy)]
+enum Environment {
+    WinPe,
+    FullOs,
+}
+
+/// Fails a step whose `run_in` does not allow `environment`, with a log line
+/// that names both. Returns `None` for a step that may run.
+fn wrong_environment(environment: Environment, vars: &mut StepVars<'_>) -> Option<ExecOutcome> {
+    let run_in = match (vars.run_in(), environment) {
+        (RunIn::WinPe, Environment::FullOs) => "win_pe",
+        (RunIn::FullOs, Environment::WinPe) => "full_os",
+        (RunIn::Either, _)
+        | (RunIn::WinPe, Environment::WinPe)
+        | (RunIn::FullOs, Environment::FullOs) => return None,
+    };
+    let environment = match environment {
+        Environment::WinPe => "WinPE",
+        Environment::FullOs => "the full OS",
+    };
+    vars.log(
+        Severity::Error,
+        format!("the step has `run_in` `{run_in}`, and the agent runs in {environment}"),
+    );
+    Some(ExecOutcome::Failed {
+        code: NOT_SUPPORTED,
+    })
+}
+
+/// Runs the `RunCommand` and `RunPowerShell` steps of both executors.
+#[derive(Debug)]
+struct Commands<C> {
+    content: C,
+    scripts: PathBuf,
+    /// The running agent's folder, which the `PATH` of a step with a
+    /// variable channel starts with.
+    agent: AgentDir,
+}
+
+impl<C: ContentSource> Commands<C> {
+    fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
         Self {
             content,
             scripts: scripts.into(),
             agent: AgentDir::current(),
+        }
+    }
+
+    /// Runs a `RunCommand` or `RunPowerShell` step, and fails any other step
+    /// with [`NOT_SUPPORTED`].
+    fn execute(
+        &self,
+        node: NodeId,
+        action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        match action {
+            ExecAction::RunCommand {
+                command,
+                working_dir,
+                exit,
+                limits,
+                files: _,
+            } => {
+                let agent = &self.agent;
+                let ran = with_channel(vars, |channel| {
+                    process::run_command(
+                        &command,
+                        working_dir.as_deref(),
+                        limits,
+                        Some(channel),
+                        agent,
+                    )
+                });
+                outcome(ran, exit, vars)
+            }
+            ExecAction::RunPowerShell {
+                script,
+                args,
+                exit,
+                limits,
+                files: _,
+            } => {
+                let step = PowerShellStep {
+                    script,
+                    args: &args,
+                    exit,
+                    limits,
+                };
+                self.run_powershell(node, &step, vars)
+            }
+            other => {
+                vars.log(
+                    Severity::Error,
+                    format!("the agent cannot run {:?} steps yet", other.kind()),
+                );
+                ExecOutcome::Failed {
+                    code: NOT_SUPPORTED,
+                }
+            }
         }
     }
 
@@ -159,41 +270,10 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
         action: ExecAction<'_>,
         vars: &mut StepVars<'_>,
     ) -> ExecOutcome {
+        if let Some(failed) = wrong_environment(Environment::FullOs, vars) {
+            return failed;
+        }
         match action {
-            ExecAction::RunCommand {
-                command,
-                working_dir,
-                exit,
-                limits,
-                files: _,
-            } => {
-                let agent = &self.agent;
-                let ran = with_channel(vars, |channel| {
-                    process::run_command(
-                        &command,
-                        working_dir.as_deref(),
-                        limits,
-                        Some(channel),
-                        agent,
-                    )
-                });
-                outcome(ran, exit, vars)
-            }
-            ExecAction::RunPowerShell {
-                script,
-                args,
-                exit,
-                limits,
-                files: _,
-            } => {
-                let step = PowerShellStep {
-                    script,
-                    args: &args,
-                    exit,
-                    limits,
-                };
-                self.run_powershell(node, &step, vars)
-            }
             ExecAction::Restart {
                 into: RestartTarget::InstalledOs,
             } => {
@@ -211,16 +291,22 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                     code: NOT_SUPPORTED,
                 }
             }
-            other => {
-                vars.log(
-                    Severity::Error,
-                    format!("the agent cannot run {:?} steps yet", other.kind()),
-                );
-                ExecOutcome::Failed {
-                    code: NOT_SUPPORTED,
-                }
-            }
+            other => self.0.execute(node, other, vars),
         }
+    }
+}
+
+impl<C: ContentSource> Executor for WinPeExecutor<C> {
+    fn execute(
+        &mut self,
+        node: NodeId,
+        action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        if let Some(failed) = wrong_environment(Environment::WinPe, vars) {
+            return failed;
+        }
+        self.0.execute(node, action, vars)
     }
 }
 
