@@ -50,13 +50,13 @@ fn system_root() -> String {
 
 /// A registry key under `HKEY_CURRENT_USER\Software` that the test creates
 /// and deletes, with its subtree, when it drops.
-struct TestKey {
+pub(crate) struct TestKey {
     path: String,
     handle: HKEY,
 }
 
 impl TestKey {
-    fn create() -> Self {
+    pub(crate) fn create() -> Self {
         let path = format!("Software\\{}", unique_name());
         let mut handle = HKEY::default();
         let path_units = wide(&path);
@@ -79,7 +79,7 @@ impl TestKey {
         Self { path, handle }
     }
 
-    fn set(&self, name: &str, reg_type: REG_VALUE_TYPE, data: &[u8]) {
+    pub(crate) fn set(&self, name: &str, reg_type: REG_VALUE_TYPE, data: &[u8]) {
         let name_units = wide(name);
         // SAFETY: the key is open for writing, and `name_units` is
         // NUL-terminated.
@@ -95,7 +95,7 @@ impl TestKey {
         assert_eq!(status, ERROR_SUCCESS, "set {name}");
     }
 
-    fn set_text(&self, name: &str, reg_type: REG_VALUE_TYPE, text: &str) {
+    pub(crate) fn set_text(&self, name: &str, reg_type: REG_VALUE_TYPE, text: &str) {
         let bytes: Vec<u8> = wide(text)
             .iter()
             .flat_map(|unit| unit.to_le_bytes())
@@ -104,7 +104,7 @@ impl TestKey {
     }
 
     /// The key's full name, as a `registry` condition writes it.
-    fn full_name(&self) -> String {
+    pub(crate) fn full_name(&self) -> String {
         format!("HKEY_CURRENT_USER\\{}", self.path)
     }
 }

@@ -20,11 +20,11 @@ use windows::core::{PCSTR, WIN32_ERROR};
 
 mod file;
 mod msi;
-mod registry;
+pub(crate) mod registry;
 mod wmi;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The [`Probe`] that reads the running Windows.
 ///

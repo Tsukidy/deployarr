@@ -17,7 +17,7 @@ use windows::core::PCWSTR;
 use super::{last_error, wide, win32_error};
 
 /// The predefined key that `hive` names.
-fn root(hive: Hive) -> HKEY {
+pub(crate) fn root(hive: Hive) -> HKEY {
     match hive {
         Hive::LocalMachine => HKEY_LOCAL_MACHINE,
         Hive::CurrentUser => HKEY_CURRENT_USER,
@@ -58,7 +58,7 @@ pub(super) fn key_exists(key: &RegKey) -> Result<bool, ProbeError> {
 /// Reads the value with `RegGetValueW`, which opens the key and reads the
 /// value in one call. `ERROR_FILE_NOT_FOUND` means the key or the value is
 /// missing.
-pub(super) fn value(key: &RegKey, name: &str) -> Result<Option<RegValue>, ProbeError> {
+pub(crate) fn value(key: &RegKey, name: &str) -> Result<Option<RegValue>, ProbeError> {
     let path = wide(key.path())?;
     let name = wide(name)?;
     let mut data = vec![0_u8; 256];

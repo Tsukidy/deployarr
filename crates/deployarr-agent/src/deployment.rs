@@ -138,7 +138,7 @@ impl Paths {
 
 /// The Windows folder, such as `C:\Windows`, from
 /// `GetSystemWindowsDirectoryW`.
-fn windows_directory() -> io::Result<PathBuf> {
+pub(crate) fn windows_directory() -> io::Result<PathBuf> {
     let mut buffer = vec![0_u16; 260];
     loop {
         // SAFETY: `buffer` is a valid place for the folder's units.
