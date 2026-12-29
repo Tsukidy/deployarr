@@ -3,6 +3,7 @@
 //! the built-in account. They need an administrator, which the CI runner is.
 
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use deployarr_core::end_state::EndState;
 use deployarr_core::image::InstallationType;
@@ -12,6 +13,14 @@ use windows::Win32::NetworkManagement::NetManagement::{
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use super::{ADMINISTRATOR_RID, AccountError, disable, find, turn_off_account, turns_off};
+
+/// Held by each test that lists the accounts, because `NetUserEnum` can fail
+/// with `NERR_UserNotFound` when another test deletes its account meanwhile.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The output of a Windows PowerShell command, without the line end.
 fn powershell(command: &str) -> String {
@@ -117,6 +126,7 @@ fn only_a_customer_oobe_on_a_server_image_leaves_the_account_on() {
 
 #[test]
 fn the_built_in_account_is_found_by_its_relative_id_and_its_state_is_read() {
+    let _serial = serial();
     let account = find(ADMINISTRATOR_RID).expect("find the built-in account");
     let expected = powershell(
         "Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | ForEach-Object { $_.Name; $_.Enabled }",
@@ -128,6 +138,7 @@ fn the_built_in_account_is_found_by_its_relative_id_and_its_state_is_read() {
 
 #[test]
 fn an_account_is_turned_off_once_and_a_second_run_changes_nothing() {
+    let _serial = serial();
     let account = TestAccount::create("off");
     assert_eq!(account.enabled(), "True");
     let before = find(account.rid).expect("find the account");
@@ -149,6 +160,7 @@ fn an_account_is_turned_off_once_and_a_second_run_changes_nothing() {
 
 #[test]
 fn an_account_that_is_still_on_after_the_call_is_an_error() {
+    let _serial = serial();
     let account = TestAccount::create("on");
     let error = turn_off_account(account.rid, |_| Ok(())).expect_err("the account is still on");
     assert!(matches!(error, AccountError::StillOn(_)), "{error:?}");
@@ -157,6 +169,7 @@ fn an_account_that_is_still_on_after_the_call_is_an_error() {
 
 #[test]
 fn a_relative_id_that_no_account_has_is_an_error() {
+    let _serial = serial();
     let error = turn_off_account(u32::MAX, disable).expect_err("no account has the ID");
     assert!(
         matches!(error, AccountError::NotFound(u32::MAX)),
