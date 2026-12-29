@@ -2,6 +2,8 @@
 //! `RegisterServiceCtrlHandlerExW` and `SetServiceStatus`. No Win32 call
 //! fails for real.
 
+use std::cell::RefCell;
+
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, NO_ERROR};
 use windows::Win32::System::Services::{
     SERVICE_RUNNING, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOPPED,
@@ -57,6 +59,37 @@ fn a_handler_that_does_not_register_ends_the_process_without_a_run() {
     assert_eq!(UNREPORTED_EXIT, 1);
     assert!(!ran, "the deployment ran without a control handler");
     assert!(status.reports.is_empty());
+}
+
+/// The service reports the running state before its run starts, so the service
+/// control manager sees a running service while the run waits for Windows
+/// Setup.
+#[test]
+fn the_running_state_is_reported_before_the_run_starts() {
+    struct SharedStatus<'a>(&'a RefCell<Vec<SERVICE_STATUS_CURRENT_STATE>>);
+
+    impl StatusReport for SharedStatus<'_> {
+        fn register(&mut self) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn report(
+            &mut self,
+            state: SERVICE_STATUS_CURRENT_STATE,
+            _exit: u32,
+            _specific: u32,
+        ) -> windows::core::Result<()> {
+            self.0.borrow_mut().push(state);
+            Ok(())
+        }
+    }
+
+    let reports = RefCell::new(Vec::new());
+    serve(&mut SharedStatus(&reports), || {
+        assert_eq!(*reports.borrow(), [SERVICE_RUNNING]);
+        true
+    });
+    assert_eq!(*reports.borrow(), [SERVICE_RUNNING, SERVICE_STOPPED]);
 }
 
 #[test]

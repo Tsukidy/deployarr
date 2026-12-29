@@ -32,6 +32,8 @@ pub mod report;
 pub mod server;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod service;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+pub mod setup;
 #[cfg(all(
     test,
     target_arch = "x86_64",
