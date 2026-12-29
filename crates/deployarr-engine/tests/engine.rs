@@ -14,7 +14,7 @@ use deployarr_core::evaluate::{
 use deployarr_core::image::Images;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::{Instr, Pc, Program};
-use deployarr_core::sequence::{AuthoredSequence, NodeId, Step};
+use deployarr_core::sequence::{AuthoredSequence, NodeId, RunIn, Step};
 use deployarr_core::store::{Sensitivity, SetSource, Source, Value, Vars};
 use deployarr_core::substitution::SubstituteError;
 use deployarr_core::template::Template;
@@ -23,10 +23,10 @@ use deployarr_engine::fake::{
     Call, FakeContent, FakeExecutor, FakeProbe, FakeSecrets, FakeServer, FakeStorage, Script,
 };
 use deployarr_engine::{
-    DeploymentId, Event, EventSink, ExecOutcome, Failure, FailureCause, FileStorage, InFlight,
-    JournalEntry, LoadError, RunState, SaveWrite, ServerError, ServerRequest, Severity, Started,
-    StepEnd, StepFailure, StepFolders, StepOutcome, StepProgress, StepResult, Stop, Storage,
-    advance, load, read_journal, save,
+    DeploymentId, Event, EventSink, ExecAction, ExecOutcome, Executor, Failure, FailureCause,
+    FileStorage, InFlight, JournalEntry, LoadError, RunState, SaveWrite, ServerError,
+    ServerRequest, Severity, Started, StepEnd, StepFailure, StepFolders, StepOutcome, StepProgress,
+    StepResult, StepVars, Stop, Storage, advance, load, read_journal, save,
 };
 use serde_json::{Value as Json, json};
 use time::OffsetDateTime;
@@ -2175,6 +2175,117 @@ fn an_interrupted_step_keeps_its_progress_until_its_result() {
     );
     assert_eq!(stop, Stop::Finished);
     assert_eq!(state.progress, None);
+}
+
+/// An executor that records each step's `run_in`.
+struct RunIns(Vec<RunIn>);
+
+impl Executor for RunIns {
+    fn execute(
+        &mut self,
+        _node: NodeId,
+        _action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        self.0.push(vars.run_in());
+        ExecOutcome::Succeeded
+    }
+}
+
+#[test]
+fn the_executor_reads_each_steps_run_in() {
+    let steps = ["win_pe", "full_os", "either"].into_iter().zip(2..);
+    let program = program(
+        steps
+            .map(|(run_in, n)| {
+                let mut step = command(n);
+                step["step"]["run_in"] = json!(run_in);
+                step
+            })
+            .collect(),
+    );
+    let mut executor = RunIns(Vec::new());
+    let stop = deployarr_engine::run(
+        &mut start(program),
+        &mut executor,
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut FakeStorage::new(),
+        &mut Vec::new(),
+    );
+    assert_eq!(stop, Stop::Finished);
+    assert_eq!(executor.0, [RunIn::WinPe, RunIn::FullOs, RunIn::Either]);
+}
+
+/// An executor that fails each step with code 5 and this reason.
+struct Fails(&'static str);
+
+impl Executor for Fails {
+    fn execute(
+        &mut self,
+        _node: NodeId,
+        _action: ExecAction<'_>,
+        vars: &mut StepVars<'_>,
+    ) -> ExecOutcome {
+        vars.fail(5, self.0)
+    }
+}
+
+#[test]
+fn a_reason_that_the_executor_gives_is_redacted_in_the_result_the_event_and_the_journal() {
+    let mut state = start(program(vec![command(2)]));
+    state
+        .vars
+        .set(
+            name("ProductKey"),
+            "AAAAA-BBBBB",
+            Sensitivity::Secret,
+            SetSource::Prompt,
+        )
+        .expect("a name that a step can set");
+    let mut storage = FakeStorage::new();
+    let mut events: Vec<Event> = Vec::new();
+    let stop = deployarr_engine::run(
+        &mut state,
+        &mut Fails("the key AAAAA-BBBBB is not valid"),
+        &mut FakeServer::new(),
+        no_files!(),
+        &FakeProbe::new(),
+        &mut storage,
+        &mut events,
+    );
+    let failure = StepFailure::Reason {
+        code: 5,
+        reason: "the key ████████ is not valid".to_owned(),
+    };
+    let text = "the step failed with code 5: the key ████████ is not valid";
+    assert_eq!(failure.to_string(), text);
+    assert_eq!(
+        stop,
+        Stop::Failed(Failure {
+            node: id(2),
+            cause: FailureCause::Step(failure.clone()),
+        })
+    );
+    assert_eq!(state.last, failed(2, failure.clone()));
+    assert_eq!(
+        events.last(),
+        Some(&Event::StepEnd {
+            node: id(2),
+            end: StepEnd::Failed {
+                reason: text.to_owned(),
+            },
+        })
+    );
+    let journal = read_journal(&mut storage).expect("the journal reads");
+    assert_eq!(
+        journal.last(),
+        Some(&JournalEntry::StepResult(StepResult {
+            node: id(2),
+            outcome: StepOutcome::Failed(failure),
+        }))
+    );
 }
 
 /// A typed action as node 2, followed by step 3, that starts with progress

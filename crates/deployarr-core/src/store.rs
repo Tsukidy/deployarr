@@ -383,8 +383,9 @@ impl Vars {
     /// Applies one of the task sequence's `default_vars`.
     ///
     /// A value that is already set beats the default. An empty value counts as
-    /// not set, so the default fills it. Returns whether the default filled
-    /// the variable.
+    /// not set, so the default fills it, unless the value is a gathered fact.
+    /// An empty fact says something about the PC, such as that it has no
+    /// hypervisor. Returns whether the default filled the variable.
     ///
     /// # Errors
     ///
@@ -396,7 +397,10 @@ impl Vars {
         value: impl Into<Value>,
     ) -> Result<bool, ReadOnlyError> {
         refuse_agent_name(&name)?;
-        if self.get(&name).is_some_and(|var| !var.value.is_empty()) {
+        if self
+            .get(&name)
+            .is_some_and(|var| !var.value.is_empty() || var.source == Source::Fact)
+        {
             return Ok(false);
         }
         self.write(

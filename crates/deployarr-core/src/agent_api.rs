@@ -4,10 +4,11 @@
 //! and the agent config file.
 //!
 //! The agent registers with a [`Registration`], which holds the PC's
-//! identity facts. The server answers with a [`RegisterAnswer`]. A
-//! [`Registered`] answer holds the deployment's ID, its program, its
-//! variables, its content [`ManifestEntry`]s, and its [`Credential`], which
-//! the agent sends with each later call on the agent API.
+//! identity facts, and optionally its other [`Facts`]. The server answers
+//! with a [`RegisterAnswer`]. A [`Registered`] answer holds the deployment's
+//! ID, its program, its variables, its content [`ManifestEntry`]s, and its
+//! [`Credential`], which the agent sends with each later call on the agent
+//! API.
 //!
 //! While the deployment runs, the agent sends its events in an
 //! [`EventBatch`], a heartbeat every [`HEARTBEAT_INTERVAL_SECS`], and at the
@@ -31,6 +32,12 @@ use crate::lookup::IdentityFact;
 use crate::program::Program;
 use crate::sequence::NodeId;
 use crate::store::Vars;
+
+mod facts;
+
+pub use facts::{
+    Adapter, AgentEnvironment, ChassisType, Device, Disk, Facts, FirmwareType, TpmVersion,
+};
 
 /// A SHA-256 hash. It is written as 64 lowercase hex digits, the name of its
 /// blob in the server's content store.
@@ -175,7 +182,8 @@ impl<'de> Deserialize<'de> for Credential {
     }
 }
 
-/// What the agent sends to register: the PC's identity facts.
+/// What the agent sends to register: the PC's identity facts, and optionally
+/// its other facts and the environment that the agent runs in.
 ///
 /// It is written as `{"identity": [{"kind": "mac", "value":
 /// "00:15:5D:01:02:03"}]}`. In M2 the server matches only the `mac` facts
@@ -184,6 +192,14 @@ impl<'de> Deserialize<'de> for Credential {
 #[serde(deny_unknown_fields)]
 pub struct Registration {
     pub identity: Vec<IdentityFact>,
+    /// `None` when the agent gathers no other facts, as M2's agent does. The
+    /// field is then left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Facts>,
+    /// `None` when the agent does not say, as M2's agent does. The field is
+    /// then left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<AgentEnvironment>,
 }
 
 /// The server's answer to a [`Registration`].
@@ -228,8 +244,8 @@ pub struct Registered {
     /// The compiled program of the task sequence version that the server
     /// pinned.
     pub program: Program,
-    /// The variables that the server applied: the pre-staged record's, then
-    /// the sequence's defaults.
+    /// The variables that the server applied: the PC's facts, the pre-staged
+    /// record's variables, then the sequence's defaults.
     pub variables: Vars,
     /// Each `ContentRef` of the program, with the blob that the server froze
     /// for it.

@@ -14,7 +14,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, and `server_url` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `server_url`, and `readiness` are optional:
 
 ```toml
 data_dir = "data"
@@ -23,6 +23,10 @@ certificate_names = ["deploy.example.lan", "192.0.2.10"]
 admin_allow_remote = false
 ui_dir = "ui"
 server_url = "https://deploy.example.lan:8443"
+
+[readiness.windows_11]
+memory = { min_mib = 8192, mode = "fail" }
+tpm_2_0 = "warn"
 ```
 
 - `data_dir` is the data folder. A relative path is relative to the config file's folder, because a Windows service starts in `System32`.
@@ -32,7 +36,13 @@ server_url = "https://deploy.example.lan:8443"
 - `ui_dir` is the folder of the web UI's files, which `cargo xtask ui` writes. A relative path is relative to the config file's folder. When the file leaves it out, it is the folder `ui` beside the server's executable (design decision). A start whose folder holds no `index.html` logs a warning and still serves. See [Build and serve](web-ui.md#build-and-serve).
 - On an installed server, the UI goes in `/usr/local/share/deployarr/ui` on Linux, and the config names that folder as `ui_dir`. On Windows, it goes in the folder `ui` beside `deployarr-server.exe`, the default, so the config leaves `ui_dir` out ([Owner input on #787](https://github.com/Tsukidy/deployarr/issues/787#issuecomment-7962646007)). [Stop](#stop) describes the systemd unit and the Windows service.
 - `server_url` is the URL that agents use to reach the server, which the [agent config file](#agent-config-file) holds. It is `https://` and a host with an optional port, with no path. Its host is a name in `certificate_names`, or `localhost`, `127.0.0.1`, or `::1`, so that the server certificate covers it. `agent-config` refuses to run when the file leaves it out. The server takes the URL from the config file because a server can have several names and addresses, and only the admin knows which one the PCs reach ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
-- An unknown key, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
+- `readiness` holds the readiness defaults, in one optional table for each image kind: `readiness.windows_11`, `readiness.windows_10`, and `readiness.server` (design decision). [Readiness check](readiness-check.md#readiness-check) says how a sequence uses them.
+  - Each table takes the six checks under the names that a `CheckReadiness` step's JSON uses: `memory`, `disk`, `processor`, `uefi`, `tpm_2_0`, and `secure_boot`. So an admin writes a check the same way in both places.
+  - `memory` holds `min_mib` in MiB, `disk` holds `min_gb` in decimal GB, and `processor` holds `min_cores`. Each minimum is a whole number from 0 to 4294967295. Each of these three checks also holds its `mode`, and needs both.
+  - `uefi`, `tpm_2_0`, and `secure_boot` are each a mode. A mode is `"fail"`, `"warn"`, or `"off"`.
+  - A check that the file leaves out keeps the value that the server ships with.
+  - The server reads the file at its start, so a change takes effect at the next start.
+- An unknown key at any level, a readiness check without its minimum or its mode, a value of the wrong type, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
 
@@ -62,16 +72,19 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
+| `GET /api/v1/admin/pxe/settings` | Every PXE setting, as [PXE settings](#pxe-settings) shows. |
+| `PUT /api/v1/admin/pxe/settings` | Replaces every PXE setting with the ones in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 200 with `{"saved": {...}}`, which holds the settings as stored. 422 with `{"refused": {"path", "message"}}` when a value does not parse or is out of its range. See [PXE settings](#pxe-settings). |
 | `GET /api/v1/admin/deployments` | Each deployment as `{"id", "mac", "state", "error", "task_sequence", "version", "current_step", "last_heartbeat_at", "created_at"}`, newest first. See [Deployments](#deployments). |
 | `GET /api/v1/admin/deployments/stream` | A server-sent event stream of the deployment list. Each event's data is one deployment, written as the list writes it. See [Deployments](#deployments). |
 | `GET /api/v1/admin/deployments/{id}/events` | The deployment's stored events, each as `{"seq", "number", "received_at", "event"}`, in the order that the server stored them. 404 when the server holds no such deployment. |
 | `GET /api/v1/admin/deployments/{id}/events/stream` | A server-sent event stream of the deployment's events, written as the events route writes them, with `seq` as each event's ID. 400 when `Last-Event-ID` is not a whole number, and 404 when the server holds no such deployment. |
+| `PUT /api/v1/admin/deployments/{id}/end` | Ends a running deployment as Failed, with the error `an admin ended the deployment`. The request needs no body. 200 with how the deployment ended, `"succeeded"` or `{"failed": {"reason"}}`. A deployment that had already ended does not change, and the answer holds its result. 404 when the server holds no such deployment. See [Deployments](#deployments). |
 
 `deployarr_core::save` holds the types of the save answer and its findings, so the web UI reads the answer the server writes. Each finding is `{"node", "path", "severity", "message"}`, with the path written like a parse error's, such as `root.children[1]`.
 
 ### Task sequence versions
 
-- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with the save check's inputs: the catalog, the images, and the readiness defaults. Those come from one source in the server, `AppState`'s `check_inputs`, a `deployarr_core::save::CheckInputs`. The save route, the planning of a deployment, and `GET /api/v1/admin/check-inputs` all read it, so the web UI's editor checks with the same inputs. The server stores no images, add-ons, or readiness settings yet, so the source holds an empty `Catalog`, no images, and `ReadinessDefaults::default()`. The tickets that store them fill the source. A finding of error severity refuses the save, and the server stores nothing. With no images, a sequence with an enabled `apply_os_image` step fails `UnknownImage` until a later ticket stores images.
+- A save parses the JSON with `TaskSequence::from_json`, and checks it with `plan::validate` with the save check's inputs: the catalog, the images, and the readiness defaults. Those come from one source in the server, `AppState`'s `check_inputs`, a `deployarr_core::save::CheckInputs`. The save route, the planning of a deployment, and `GET /api/v1/admin/check-inputs` all read it, so the web UI's editor checks with the same inputs. The readiness defaults come from the `readiness` tables of the [config file](#config-file). The server stores no images or add-ons yet, so the source holds an empty `Catalog` and no images. The tickets that store them fill the source. A finding of error severity refuses the save, and the server stores nothing. With no images, a sequence with an enabled `apply_os_image` step fails `UnknownImage` until a later ticket stores images.
 - From M4 on, a save also warns when the sequence needs a WinPE optional component that the active boot image lacks. The save succeeds. [Boot image](boot-image.md#boot-image) gives the rule.
 - Each save that passes stores a new version, and no version ever changes. A trigger in the database refuses an update.
 - The versions of each sequence ID count from 1, and each save takes the sequence's latest version plus 1 (design decision). The server ignores the `version` that the saved JSON holds, and writes its own number into the stored JSON. So the stored JSON of version 3 says `"version": 3`, and every version from 1 to the latest is stored.
@@ -87,7 +100,7 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
   "mac": "00:15:5D:01:02:03",
   "task_sequence": "W11-PRO-STD",
   "variables": [
-    { "name": "ComputerName", "value": { "scalar": "PC-042" } },
+    { "name": "OSDComputerName", "value": { "scalar": "PC-042" } },
     { "name": "Applications", "value": { "list": ["7zip", "Firefox"] } }
   ]
 }
@@ -101,16 +114,55 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
 - A refusal names the field, such as `mac`, `task_sequence`, or `variables[1].name`, and the server stores nothing.
 - A record is not edited in place. An admin deletes it and creates it again.
 
+### PXE settings
+
+The admin API reads and replaces the PXE settings. This is what a new server holds:
+
+```json
+{
+  "interfaces": [],
+  "skip_port_67": false,
+  "uefi_boot_manager": "signed_2023",
+  "bcd_block_size": 1456,
+  "bcd_window_size": 8,
+  "tftp_retransmit_secs": 5,
+  "tftp_retries": 5
+}
+```
+
+| Setting | Value | Default |
+| --- | --- | --- |
+| `interfaces` | The interfaces that the PXE services listen on, by MAC address, in either form that a [pre-staged record](#pre-staged-records) takes | none |
+| `skip_port_67` | `true` leaves UDP port 67 to another DHCP server on the host, as [DHCP](pxe.md#dhcp) says | `false` |
+| `uefi_boot_manager` | `"signed_2023"` or `"signed_2011"`, the copy of `bootmgfw.efi` that UEFI PCs get, as [Boot chain](pxe.md#boot-chain) says | `"signed_2023"` |
+| `bcd_block_size` | `ramdisktftpblocksize` in the [BCD](pxe.md#bcd) templates, 512 to 32768 bytes | 1456 |
+| `bcd_window_size` | `ramdisktftpwindowsize` in the BCD templates, 1 to 32 blocks | 8 |
+| `tftp_retransmit_secs` | The [TFTP](pxe.md#tftp) retransmit timer, 1 to 60 seconds | 5 |
+| `tftp_retries` | How many times the TFTP server sends again before it ends the transfer, 1 to 20 | 5 |
+
+- The settings live in SQLite and not in the config file (design decision). An admin changes them on the [web UI](web-ui.md#screens) while the server runs, and the server never writes its config file.
+- A new server names no interface, so it answers no PXE request until an admin chooses one.
+- The top of each BCD size's range is the largest value that the TFTP server takes, as [TFTP](pxe.md#tftp) says. The lowest block size is the 512 bytes that TFTP uses without options. The ranges of the timer and the retries are design decisions that keep a lost client from holding a transfer open for hours.
+- A change gives every setting and replaces them all in one statement, so a crash leaves the old settings or the new ones.
+- A refusal names the field, such as `bcd_block_size` or `interfaces[1]`, and the server stores nothing. For a setting that the change leaves out, the message names it.
+- The server writes the interfaces in the order of their addresses, each address once. It takes the MAC address of an interface that the host does not have at that moment, such as an unplugged USB adapter.
+- Each saved change wakes the receivers of `AppState`'s `pxe_changed` channel, and a refused change does not. The PXE services will listen on it and read the settings again.
+- `deployarr_core::pxe` holds the types of the settings and the answer, so the web UI reads what the server writes.
+
 ### Deployments
 
 The admin API shows each deployment and the events that its agent sent ([#769](https://github.com/Tsukidy/deployarr/issues/769)). Live progress reaches the web UI on two server-sent event streams. `deployarr_core::monitor` holds the types of a deployment in the list and a stored event, `DeploymentSummary` and `StoredEvent`, so the web UI reads what the server writes ([Deployments screen](web-ui.md#deployments-screen)).
 
 - A deployment in the list gives its `state`, which is `running`, `succeeded`, or `failed`, the `error` of a failed one, the `task_sequence` and the pinned `version`, the `current_step`, and `last_heartbeat_at`. `mac` is the MAC address of the record that matched. Times are whole seconds since the Unix epoch, as the database stores them.
-- `current_step` is `{"node", "kind"}` from the step start event of the step that runs, such as `{"node": "...", "kind": "run_powershell"}`. It is the step of the agent's latest step event, by the agent's number, when that event is a step start ([Owner input on #769](https://github.com/Tsukidy/deployarr/issues/769#issuecomment-8037597345)). It is `null` before the first step starts, and after a step ends until the next one starts, so a deployment that ended shows none.
+- `current_step` is `{"node", "kind"}` from the step start event of the step that runs, such as `{"node": "...", "kind": "run_powershell"}`. It is the step of the agent's latest step event, by the agent's number, when that event is a step start ([Owner input on #769](https://github.com/Tsukidy/deployarr/issues/769#issuecomment-8037597345)). It is `null` before the first step starts, and after a step ends until the next one starts. A deployment that ended shows none, also when an admin ended it in the middle of a step.
 - An event is `{"seq", "number", "received_at", "event"}`. `number` is the agent's number, and `event` is the event as [Reports](#reports) describes it. `seq` is the event's place in the server's store. It grows with each event that the server stores, for every deployment, and never goes back, because `seq` is the table's `INTEGER PRIMARY KEY` and the server deletes no event. SQLite runs one write transaction at a time, so an event that a read has not seen always gets a larger `seq` than one it has seen.
 - The list stream first sends each deployment, newest first. After each change it sends each new deployment and each one whose list entry changed. Its events carry no ID, so a client that reconnects gets the whole list again.
 - The event stream of one deployment first sends each stored event, then each new one, by `seq`. A client that reconnects with `Last-Event-ID` gets only the events after that `seq`, so it gets each missed event once and none twice. A browser's `EventSource` sends that header when it reconnects. The stream stays open after the deployment ends, because the agent can still send events.
-- The agent API wakes the streams after each write that they show: a registration, an event batch, a heartbeat, and a result that ends a deployment. Each stream then reads the database again, so it sends nothing that the database does not hold.
+- An admin ends a running deployment whose agent is gone with `PUT /api/v1/admin/deployments/{id}/end`. The deployment is then Failed, and its error says that an admin ended it. [Registration](#registration) gives the owner's decision. In the same write, the server replaces the stored credential hash with the hash of a random credential that nobody gets (design decision). So the deployment's credential stops working at the moment that the state changes. Each write of a report matches the credential again, so a report that the server still reads when the admin ends the deployment also gets 401 and changes nothing.
+- When the agent's result and the admin's end arrive at the same time, the first write decides. After the result, the admin's call changes nothing and answers the result. After the admin's end, the result gets 401.
+- The end route answers with the result in the form that the agent sends, `deployarr_core::agent_api::DeploymentResult` (design decision). Ending a deployment twice answers the same, so a client can send the call again. A deployment that its agent's result ended keeps its credential, because the agent uploads its log after its result.
+- The end route does not stop the agent. An agent that still runs learns that its deployment ended when its next report gets 401.
+- The agent API wakes the streams after each write that they show: a registration, an event batch, a heartbeat, and a result that ends a deployment. The end route wakes them too. Each stream then reads the database again, so it sends nothing that the database does not hold.
 - A stream sends a comment every 15 seconds while it has nothing else to send, so a proxy keeps the connection open. A stop ends every stream first and then closes the listeners, so an open stream does not hold a stop for its 10 seconds.
 - The routes follow the admin loopback rule above.
 
@@ -124,7 +176,7 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/v1/agent/registrations` | Registers the PC whose identity facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}]}`, which the request marks `Content-Type: application/json`. 415 when it does not. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 200 with the same shape and no new deployment when the plan failed as the PC's latest deployment did, as [Registration](#registration) says. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
+| `POST /api/v1/agent/registrations` | Registers the PC whose facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}], "facts": {...}, "environment": "win_pe"}`, which the request marks `Content-Type: application/json`. `facts` and `environment` are optional, as [Registration](#registration) says. 415 when the body is not marked JSON. 413 when it is larger than 2 MiB. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "credential"}}` for a new deployment. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 200 with the same shape and no new deployment when the plan failed as the PC's latest deployment did, as [Registration](#registration) says. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
 | `GET /api/v1/agent/deployments/{id}/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 401 without the credential of deployment `{id}`, whether or not the server holds that deployment. 404 when the deployment's manifest holds no blob with that SHA-256, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
 | `POST /api/v1/agent/deployments/{id}/events` | Stores the batch of events in the body, as `{"events": [{"number", "event"}]}`, which the request marks `Content-Type: application/json`. 204. 401 without the credential of deployment `{id}`, as on the blob route. 413 when the body is larger than 2 MiB. 415 when the body is not marked JSON. 422 with `{"unreadable": {"path", "message"}}` when it does not parse or a number is above 2^63 - 1, and the server stores none of the batch. |
 | `POST /api/v1/agent/deployments/{id}/heartbeat` | Records the time of the deployment's last heartbeat. The body is empty. 204, or 401 without the credential. |
@@ -133,10 +185,46 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 ### Registration
 
+A registration holds the PC's identity facts, and optionally its other facts and the environment that the agent runs in:
+
+```json
+{
+  "identity": [{ "kind": "mac", "value": "00:15:5D:01:02:03" }],
+  "environment": "win_pe",
+  "facts": {
+    "make": "Contoso",
+    "model": "Latitude 7440",
+    "sku": "0C0A",
+    "baseboard_manufacturer": "Contoso",
+    "baseboard_product": "0X9XYZ",
+    "chassis_type": { "type": 10 },
+    "is_laptop": true,
+    "is_desktop": false,
+    "is_server": false,
+    "is_vm": false,
+    "hypervisor_vendor": "",
+    "firmware_type": "uefi",
+    "secure_boot": true,
+    "tpm_version": "2.0",
+    "memory_mib": 16384,
+    "processor_cores": 10,
+    "adapters": [{ "description": "Contoso Gigabit", "mac": "00:15:5D:01:02:03" }],
+    "disks": [{ "size_bytes": 512110190592, "bus_type": 17, "removable": false }],
+    "devices": [{ "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] }]
+  }
+}
+```
+
+- `environment` is `"win_pe"` or `"full_os"`, a running Windows. The agent of M2 sends neither `environment` nor `facts`, and its registration gets the same answer as before.
+- Each fact can be unknown. An unknown fact is `null` or left out. It differs from `false`, from empty text, and from an empty list. Each value of an adapter and of a disk can be unknown too.
+- `chassis_type` is `{"type": <number>}`, or `"absent"` when the SMBIOS table holds no type 3 structure for the PC itself. `firmware_type` is `"bios"` or `"uefi"`, `tpm_version` is `"1.2"` or `"2.0"`, and `secure_boot` is `true` when Secure Boot is on. `bus_type` is the number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB.
+- The body is at most 2 MiB, the limit of an event batch too (design decision). A larger one gets 413. A value of the wrong type or an unknown key gets 422 with the path of the value, such as `facts.disks[0].size_bytes`. Neither creates a deployment.
+- The server sets a variable for each fact that is one value, as [Fact variables](task-sequence-engine.md#fact-variables) says.
+- The deployment stores the facts and the environment as the registration that created it sent them, in the same transaction as the deployment. A registration that answers a running deployment, or an earlier Failed one, changes neither.
 - The server keeps the usable facts with `UsableIdentity::from_gathered`, so a blank MAC address or a placeholder, such as `00:00:00:00:00:00`, never matches. It reads each usable `mac` fact as a MAC address and finds the record for it. A fact of another kind matches nothing in M2.
 - No record answers `"no_match"`. Records for more than one of the PC's MAC addresses answer `{"ambiguous": {"macs"}}`, so a PC never gets a sequence that one of two records picked ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). The admin deletes a record to fix it.
 - One record gives the wipe authority through `WipeAuthority::from_pre_staged_match`, with the usable identity and the kind `mac`, as [Wipe safety](order-lookup.md#wipe-safety) says. The deployment stores it.
-- The server creates the deployment with its own ID, a random version 4 UUID, and pins the latest version of the record's task sequence. It applies the record's variables, then the sequence's `default_vars` with `DefaultVars::apply`, as [Variables](task-sequence-engine.md#variables) says. So a record's variable keeps its value over a default for the same name. It plans the program with `plan::plan` with no expansions, and with the images and readiness defaults of the save check's inputs, as [Task sequence versions](#task-sequence-versions) says. Then it freezes the [content manifest](#content-store).
+- The server creates the deployment with its own ID, a random version 4 UUID, and pins the latest version of the record's task sequence. It sets the variables of the facts, applies the record's variables, then the sequence's `default_vars` with `DefaultVars::apply`, as [Variables](task-sequence-engine.md#variables) says. So a fact's variable keeps its value over a record's variable and a default, and a record's variable keeps its value over a default for the same name. It plans the program with `plan::plan` with no expansions, and with the images and readiness defaults of the save check's inputs, as [Task sequence versions](#task-sequence-versions) says. Then it freezes the [content manifest](#content-store).
 - A default that fails stores the deployment as Failed, with the error that names the `default_vars` entry, and the answer holds the error. A plan that fails, or a `ContentRef` that the content library does not hold, does the same ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). The PC's disk has not changed at that point.
 - From M4 on, a program that needs a WinPE optional component that the PC's boot image lacks also stores the deployment as Failed. [Boot image](boot-image.md#boot-image) gives the rule.
 - The server stores the deployment and its manifest in one transaction, so a crash leaves the whole deployment or none.
@@ -145,7 +233,8 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 - A unique index on the record's MAC address for running deployments keeps two registrations at the same time that match the same record from creating two deployments.
 - A registration repeated after a crash, before the agent has made a call with its credential, answers the PC's running deployment: its ID, the program, the variables, and the manifest that the server stored, with status 200 and a new credential. The server keeps only the credential's hash and cannot send the old one again, so the new credential replaces it, and the old one stops working. The agent keeps the credential beside its state file before its first call ([Owner input on #7, Q5](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)), so a crash before that call is the only case that needs a new one.
 - The first call that a credential authorizes marks it used. After that, a repeated registration answers 409 with `{"running": {"deployment_id"}}` and no credential, and the agent's credential keeps working. So a host that sends a pre-staged MAC address cannot take a credential from a deployment whose agent has started ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). MAC addresses are not secret, because ARP and DHCP broadcasts show them. The pinned version and the frozen manifest stay, so a later save or upload does not change them.
-- A Failed deployment is not running, so the next registration of that PC plans again, with the latest sequence version, the record's variables, and the content library as they are then. When that plan fails, the server reads the latest deployment of the record's MAC address. When it is Failed, failed before the server planned it, and has the same task sequence, the same pinned version, the same variables, and the same error, the server stores nothing and answers that deployment's ID and error with status 200 (design decision). Otherwise it stores a new Failed deployment and answers 201. So a host that sends a pre-staged MAC address again and again adds no rows while the record's inputs stay broken. A new sequence version, another sequence on the record, a changed variable, or another error records a new failure. The content library is an input that a deployment does not store, so the server plans every time, and an upload of the missing content takes effect at the next registration. A latest deployment that is not Failed never answers in place of a new one, and neither does one that failed while it ran, even when the agent's reason is the same text. The server tells the two kinds of failure apart by the stored program, which a deployment that failed before the server planned it lacks. Deployments store `created_at` in whole seconds, so the row ID, which grows with each insert, decides which of two is the latest.
+- A deployment whose agent is gone stays running, such as one on a PC whose disk was replaced in the middle of a run. When its agent has made a call, each later registration of that PC answers 409 with `{"running": {"deployment_id"}}`. An admin ends the deployment from the admin API, as [Deployments](#deployments) says ([Owner input on #8, M3 Q3](https://github.com/Tsukidy/deployarr/issues/8#issuecomment-8044630714)). It is then Failed, its credential stops working, and the PC's next registration plans a new deployment with a new credential. The server never ends a deployment on its own because heartbeats stop.
+- A Failed deployment is not running, so the next registration of that PC plans again, with the latest sequence version, the new registration's facts, the record's variables, and the content library as they are then. When that plan fails, the server reads the latest deployment of the record's MAC address. When it is Failed, failed before the server planned it, and has the same task sequence, the same pinned version, the same variables, and the same error, the server stores nothing and answers that deployment's ID and error with status 200 (design decision). Otherwise it stores a new Failed deployment and answers 201. So a host that sends the same registration again and again adds no rows while the record's inputs stay broken. A new sequence version, another sequence on the record, a changed variable, such as one of a changed fact, or another error records a new failure. The content library is an input that a deployment does not store, so the server plans every time, and an upload of the missing content takes effect at the next registration. A latest deployment that is not Failed never answers in place of a new one, and neither does one that failed while it ran, even when the agent's reason is the same text. The server tells the two kinds of failure apart by the stored program, which a deployment that failed before the server planned it lacks. Deployments store `created_at` in whole seconds, so the row ID, which grows with each insert, decides which of two is the latest.
 
 ### Reports
 
@@ -155,9 +244,9 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 - Each event carries a number that the agent gives it. No two events of one deployment have the same number. The server stores a batch in one transaction, and keeps the first event that it stores under each number (design decision). So a batch that the agent sends again after a lost answer stores each event once.
 - A batch is at most 2 MiB, the server's `EVENTS_LIMIT` ([Owner input on #886](https://github.com/Tsukidy/deployarr/issues/886#issuecomment-8043421454)). The agent keeps each batch at or under 1 MiB, so it shortens an event that is larger alone, as [Agent](agent.md#agent) says. It marks that event with `"truncated": true` beside the text that it cut: a log line's `text`, a step start's `templates`, or a failed step's `reason`. The server stores the mark with the event, and the admin API shows it. An event without the mark is whole.
 - The agent sends a heartbeat every 60 seconds while it runs a deployment, `deployarr_core::agent_api::HEARTBEAT_INTERVAL_SECS` (design decision). The server records the time of the last one in the deployment's `last_heartbeat_at`.
-- The result moves a running deployment to Succeeded or Failed. A failed result's `reason` becomes the deployment's error. Both states are final. The server keeps the first result that it records, and a later result, event, heartbeat, or log leaves the state as it is. The PC then has no running deployment, so its next registration creates a new one.
+- The result moves a running deployment to Succeeded or Failed. A failed result's `reason` becomes the deployment's error. Both states are final. The server keeps the first result that it records, and a later result, event, heartbeat, or log leaves the state as it is. An admin can also end a running deployment, as [Deployments](#deployments) says. The PC then has no running deployment, so its next registration creates a new one.
 - A result is at most 2 MiB, the server's `RESULT_LIMIT`. The agent keeps the result's JSON at or under 1 MiB, so it shortens a longer `reason` and ends it with a note that says so, as [Agent](agent.md#agent) says. The limit and the shortening follow the rule for an event ([Owner input on #886](https://github.com/Tsukidy/deployarr/issues/886#issuecomment-8043421454)). The note is part of the reason's text, so the deployment's error shows it, and the result has no mark of its own.
-- The server stores events, heartbeats, and the log in every state. The agent uploads its log after it reports its result, as [Deployment flow](deployment-flow.md#deployment-flow) says, and a batch that the agent sends late still adds to the record.
+- The server stores events, heartbeats, and the log in every state, except for a deployment that an admin ended. Its credential no longer works, so each report gets 401. The agent uploads its log after it reports its result, as [Deployment flow](deployment-flow.md#deployment-flow) says, and a batch that the agent sends late still adds to the record.
 - The log is the bytes that the agent sends, at most 32 MiB (design decision). An upload replaces the stored log, so an upload that the agent sends again stores the log once.
 
 ### The M2 check's test
