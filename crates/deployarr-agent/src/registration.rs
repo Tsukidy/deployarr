@@ -20,7 +20,7 @@ use deployarr_core::lookup::{IdentityFact, IdentityKind};
 use deployarr_engine::DeploymentId;
 use serde::{Deserialize, Serialize};
 
-use crate::server::{CaError, ServerClient};
+use crate::server::{CaError, ServerClient, explain};
 
 #[cfg(test)]
 mod tests;
@@ -158,7 +158,11 @@ impl fmt::Display for RegisterError {
                 "no network adapter has a MAC address, so the agent has nothing to register with",
             ),
             Self::Encode => f.write_str("cannot write the registration as JSON"),
-            Self::Send(error) => write!(f, "the registration with the server failed: {error}"),
+            Self::Send(error) => write!(
+                f,
+                "the registration with the server failed: {}",
+                explain(error)
+            ),
             Self::Status(status) => write!(
                 f,
                 "the server answered the registration with status {status} and no answer that the agent reads"

@@ -10,8 +10,8 @@ use std::io;
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_FRIENDLY_NAME,
-    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses,
-    IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GET_ADAPTERS_ADDRESSES_FLAGS,
+    GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
 
@@ -35,13 +35,38 @@ const FIRST_BUFFER: usize = 15 * 1024;
 /// Any error from `GetAdaptersAddresses` other than `ERROR_NO_DATA`, which
 /// means the PC has no adapter.
 pub fn mac_addresses() -> io::Result<Vec<String>> {
+    let mut macs = Vec::new();
+    for_each_adapter(
+        GAA_FLAG_SKIP_UNICAST
+            | GAA_FLAG_SKIP_ANYCAST
+            | GAA_FLAG_SKIP_MULTICAST
+            | GAA_FLAG_SKIP_DNS_SERVER
+            | GAA_FLAG_SKIP_FRIENDLY_NAME,
+        |adapter| {
+            if let Some(mac) = adapter_mac(adapter)
+                && !macs.contains(&mac)
+            {
+                macs.push(mac);
+            }
+        },
+    )?;
+    Ok(macs)
+}
+
+/// Calls `visit` with each entry of `GetAdaptersAddresses`, for IPv4 and
+/// IPv6, with `flags`. The entry and what it points to are valid only during
+/// the call.
+///
+/// # Errors
+///
+/// Any error from `GetAdaptersAddresses` other than `ERROR_NO_DATA`, which
+/// means the PC has no adapter.
+pub(crate) fn for_each_adapter(
+    flags: GET_ADAPTERS_ADDRESSES_FLAGS,
+    mut visit: impl FnMut(&IP_ADAPTER_ADDRESSES_LH),
+) -> io::Result<()> {
     // `u64` units keep the buffer aligned for `IP_ADAPTER_ADDRESSES_LH`.
     let mut buffer = vec![0_u64; FIRST_BUFFER.div_ceil(8)];
-    let flags = GAA_FLAG_SKIP_UNICAST
-        | GAA_FLAG_SKIP_ANYCAST
-        | GAA_FLAG_SKIP_MULTICAST
-        | GAA_FLAG_SKIP_DNS_SERVER
-        | GAA_FLAG_SKIP_FRIENDLY_NAME;
     loop {
         let mut size = u32::try_from(buffer.len() * 8).unwrap_or(u32::MAX);
         let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
@@ -58,7 +83,7 @@ pub fn mac_addresses() -> io::Result<Vec<String>> {
         };
         match result {
             code if code == NO_ERROR.0 => break,
-            code if code == ERROR_NO_DATA.0 => return Ok(Vec::new()),
+            code if code == ERROR_NO_DATA.0 => return Ok(()),
             // `size` now holds the size that the list needs.
             code if code == ERROR_BUFFER_OVERFLOW.0 => {
                 buffer.resize((size as usize).div_ceil(8), 0);
@@ -66,23 +91,23 @@ pub fn mac_addresses() -> io::Result<Vec<String>> {
             code => return Err(io::Error::from_raw_os_error(code as i32)),
         }
     }
-    let mut macs = Vec::new();
     let mut next = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !next.is_null() {
         // SAFETY: `next` is the buffer's first entry or the `Next` of an
         // entry, which `GetAdaptersAddresses` set to another entry in the
         // buffer or to null.
         let adapter = unsafe { &*next };
-        let length = adapter.PhysicalAddressLength as usize;
-        let address = adapter.PhysicalAddress.get(..length).unwrap_or_default();
-        if let Some(mac) = mac_of(adapter.IfType, address)
-            && !macs.contains(&mac)
-        {
-            macs.push(mac);
-        }
+        visit(adapter);
         next = adapter.Next;
     }
-    Ok(macs)
+    Ok(())
+}
+
+/// The MAC address of `adapter`, or `None` when it has none.
+pub(crate) fn adapter_mac(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<String> {
+    let length = adapter.PhysicalAddressLength as usize;
+    let address = adapter.PhysicalAddress.get(..length).unwrap_or_default();
+    mac_of(adapter.IfType, address)
 }
 
 /// The MAC address of an adapter of type `if_type` whose physical address is

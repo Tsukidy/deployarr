@@ -599,7 +599,7 @@ impl fmt::Display for DownloadError {
             Self::Status(status) => {
                 write!(f, "the server answered status {status} to the download")
             }
-            Self::Download(error) => write!(f, "the download failed: {error}"),
+            Self::Download(error) => write!(f, "the download failed: {}", explain(error)),
             Self::Retries { attempts, last } => write!(
                 f,
                 "the download timed out or lost its connection {attempts} times, \
@@ -822,7 +822,7 @@ impl fmt::Display for ContentError {
                 "the server answered status {status} to the download of `{content}`"
             ),
             ContentFailure::Download(error) => {
-                write!(f, "the download of `{content}` failed: {error}")
+                write!(f, "the download of `{content}` failed: {}", explain(error))
             }
             ContentFailure::Retries { attempts, last } => write!(
                 f,
@@ -868,6 +868,9 @@ fn is_transient(error: &ureq::Error) -> bool {
         _ => false,
     }
 }
+
+mod clock;
+pub(crate) use clock::explain;
 
 #[cfg(test)]
 mod tests;

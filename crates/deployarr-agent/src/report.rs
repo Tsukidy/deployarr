@@ -32,7 +32,7 @@ use deployarr_engine::{DeploymentId, Event, EventSink, Severity, StepEnd};
 use serde::Serialize;
 
 use crate::registration::write_replacing;
-use crate::server::{ReportBody, ReportMethod, Retry, ServerClient};
+use crate::server::{ReportBody, ReportMethod, Retry, ServerClient, explain};
 
 #[cfg(test)]
 mod tests;
@@ -193,7 +193,7 @@ impl fmt::Display for ReportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status(status) => write!(f, "the server answered status {status}"),
-            Self::Send(error) => write!(f, "{error}"),
+            Self::Send(error) => f.write_str(&explain(error)),
             Self::Queue(error) => write!(f, "cannot flush the event queue file: {error}"),
         }
     }

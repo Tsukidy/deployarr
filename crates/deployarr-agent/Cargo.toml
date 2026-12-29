@@ -51,6 +51,7 @@ uuid = { version = "1", default-features = false }
 # at run time instead.
 windows = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_NetManagement",

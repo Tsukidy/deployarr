@@ -131,15 +131,22 @@ pub struct MessageView {
     pub text: String,
 }
 
-impl View for MessageView {
-    fn draw(&self, size: Size) -> Frame {
+impl MessageView {
+    /// The message with `footer` at the bottom of the screen.
+    fn draw_with(&self, size: Size, footer: &str) -> Frame {
         let style = match self.kind {
             MessageKind::Notice => Style::Plain,
             MessageKind::Error => Style::Error,
         };
-        let footer = vec![plain("Press Enter to go on.")];
+        let footer = wrap(footer, size.columns, Style::Plain);
         let body = wrap(&self.text, size.columns, style);
         layout(size, &self.title, body, 0..0, footer, None)
+    }
+}
+
+impl View for MessageView {
+    fn draw(&self, size: Size) -> Frame {
+        self.draw_with(size, "Press Enter to go on.")
     }
 }
 
@@ -148,6 +155,51 @@ impl Ask for MessageView {
 
     fn key(&mut self, _key: Key) -> Option<()> {
         Some(())
+    }
+}
+
+/// The message at which the agent stops, such as a fatal error. It stays
+/// until the technician asks for a restart with the R key. No other key ends
+/// it, so an Enter that comes too late does not restart the PC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopView(pub MessageView);
+
+impl View for StopView {
+    fn draw(&self, size: Size) -> Frame {
+        self.0.draw_with(size, "Press R to restart the PC.")
+    }
+}
+
+impl Ask for StopView {
+    type Answer = ();
+
+    fn key(&mut self, key: Key) -> Option<()> {
+        matches!(key, Key::Char('r' | 'R')).then_some(())
+    }
+}
+
+/// What the agent does while no sequence runs, such as when WinPE starts,
+/// with the problems that it met so far. The step comes first, so a long list
+/// of problems cannot push it off the screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusView {
+    pub title: String,
+    pub step: String,
+    /// More about the step, such as the network adapters.
+    pub details: String,
+    pub problems: Vec<String>,
+}
+
+impl View for StatusView {
+    fn draw(&self, size: Size) -> Frame {
+        let mut body = wrap(&self.step, size.columns, Style::Plain);
+        body.push(blank());
+        body.extend(wrap(&self.details, size.columns, Style::Plain));
+        for problem in &self.problems {
+            body.push(blank());
+            body.extend(wrap(problem, size.columns, Style::Error));
+        }
+        layout(size, &self.title, body, 0..0, Vec::new(), None)
     }
 }
 

@@ -49,9 +49,18 @@ impl TestCa {
         }
     }
 
-    /// A certificate for `127.0.0.1` that this CA signs, and its key.
-    fn server_cert(&self) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-        let params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("params");
+    /// A certificate for `127.0.0.1` that this CA signs, and its key. With
+    /// `valid`, it is valid only from the start of the first year to the
+    /// start of the second.
+    fn server_cert(
+        &self,
+        valid: Option<(i32, i32)>,
+    ) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("params");
+        if let Some((from, to)) = valid {
+            params.not_before = rcgen::date_time_ymd(from, 1, 1);
+            params.not_after = rcgen::date_time_ymd(to, 1, 1);
+        }
         let key = KeyPair::generate().expect("a server key");
         let cert = params
             .signed_by(&key, &self.issuer)
@@ -63,7 +72,12 @@ impl TestCa {
 
 /// A TLS server config with a certificate for `127.0.0.1` that `ca` signs.
 fn tls_config(ca: &TestCa) -> Arc<rustls::ServerConfig> {
-    let (cert, key) = ca.server_cert();
+    tls_config_with(ca.server_cert(None))
+}
+
+fn tls_config_with(
+    (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
+) -> Arc<rustls::ServerConfig> {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -114,7 +128,13 @@ fn answer_one(
 /// the whole HTTP response. Its thread returns the request's head, or the
 /// error that ended the connection, such as a refused handshake.
 fn serve_once(ca: &TestCa, answer: Vec<u8>) -> (SocketAddr, JoinHandle<io::Result<String>>) {
-    let config = tls_config(ca);
+    serve_once_with(tls_config(ca), answer)
+}
+
+fn serve_once_with(
+    config: Arc<rustls::ServerConfig>,
+    answer: Vec<u8>,
+) -> (SocketAddr, JoinHandle<io::Result<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let addr = listener.local_addr().expect("the bound address");
     let thread = std::thread::spawn(move || {
@@ -350,6 +370,34 @@ fn a_server_with_a_certificate_from_another_ca_is_refused() {
     assert!(error.to_string().contains("`data.bin`"), "{error}");
     // The server never got a request.
     assert!(server.join().unwrap().is_err());
+}
+
+/// The error text shows the PC's clock when the server's certificate is not
+/// valid at that time, and not when the certificate is wrong in another way.
+#[test]
+fn a_certificate_outside_its_validity_period_shows_the_pcs_clock() {
+    const CLOCK: &str = "The PC's clock shows 20";
+    let dir = TestDir::create("server-clock");
+    let ca = TestCa::new("deployarr test CA");
+    let register_with = |cert| {
+        let (addr, server) = serve_once_with(tls_config_with(cert), ok(b"{}"));
+        let client = client_from_file(&dir, &ca, addr);
+        let error = register(&client, &["00:15:5D:01:02:03".to_owned()]).unwrap_err();
+        assert!(server.join().unwrap().is_err(), "the handshake succeeded");
+        assert!(matches!(error, RegisterError::Send(_)), "{error}");
+        error.to_string()
+    };
+
+    let early = register_with(ca.server_cert(Some((2200, 2201))));
+    assert!(early.contains("not valid yet"), "{early}");
+    assert!(early.contains(CLOCK), "{early}");
+
+    let late = register_with(ca.server_cert(Some((2000, 2001))));
+    assert!(late.contains("expired"), "{late}");
+    assert!(late.contains(CLOCK), "{late}");
+
+    let foreign = register_with(TestCa::new("another CA").server_cert(None));
+    assert!(!foreign.contains(CLOCK), "{foreign}");
 }
 
 #[test]

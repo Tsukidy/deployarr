@@ -24,6 +24,8 @@
 //!   <value>` read and set a task sequence variable. A step's process runs
 //!   them. `var set [--secret] <name> -` reads the value from standard
 //!   input.
+//! - `deployarr-agent winpe` is WinPE's shell, which the boot image's
+//!   `winpeshl.ini` starts. It prepares WinPE and never ends on its own.
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -58,7 +60,8 @@ mod windows_main {
   deployarr-agent service --server
   deployarr-agent var get <name>
   deployarr-agent var set [--secret] <name> <value>
-  deployarr-agent var set [--secret] <name> -";
+  deployarr-agent var set [--secret] <name> -
+  deployarr-agent winpe";
 
     pub fn main() -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -66,6 +69,7 @@ mod windows_main {
             // `deployarr-agent var get` and `var set`, which a step's process
             // runs.
             [command, rest @ ..] if command == "var" => return deployarr_agent::var::run_cli(rest),
+            [command] if command == "winpe" => return deployarr_agent::winpe::shell::run(),
             [command, flag, path] if command == "install" && flag == "--config" => {
                 install_from_server(Path::new(path))
             }

@@ -1,8 +1,9 @@
 //! The deployarr agent's code, which the `deployarr-agent` binary runs.
 //!
 //! The agent runs only on `x86_64-pc-windows-msvc`. On every other target this
-//! library holds only the model of the console screen, and the binary is a
-//! stub that exits with code 1, so `cargo build --workspace` works on Linux.
+//! library holds only the model of the console screen and the text work of
+//! [`winpe`], and the binary is a stub that exits with code 1, so `cargo build
+//! --workspace` works on Linux.
 
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod administrator;
@@ -44,3 +45,4 @@ pub mod setup;
 mod testing;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod var;
+pub mod winpe;

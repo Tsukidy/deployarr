@@ -5,7 +5,7 @@ use deployarr_core::prompt::PromptSpec;
 
 use super::{
     Answers, Ask, Frame, Key, ListView, MessageKind, MessageView, ProgressView, PromptView, Size,
-    Style, View,
+    StatusView, StopView, Style, View,
 };
 
 const SIZE: Size = Size {
@@ -278,7 +278,7 @@ fn the_progress_view_shows_the_sequence_the_step_and_the_bar() {
 fn every_view_stays_inside_a_screen_of_any_size() {
     let mut prompt = two_fields();
     assert!(press(&mut prompt, keys("a value that is too long\n")).is_none());
-    let views: [&dyn View; 4] = [
+    let views: [&dyn View; 5] = [
         &prompt,
         &ListView::new(
             "Pick one of these".to_owned(),
@@ -297,6 +297,12 @@ fn every_view_stays_inside_a_screen_of_any_size() {
             done: 7,
             total: 9,
         },
+        &StatusView {
+            title: "Start".to_owned(),
+            step: "Waiting for something".to_owned(),
+            details: "One\r\nTwo".to_owned(),
+            problems: vec!["A long problem. ".repeat(20)],
+        },
     ];
     for columns in 0..30 {
         for rows in 0..15 {
@@ -313,4 +319,38 @@ fn every_view_stays_inside_a_screen_of_any_size() {
             }
         }
     }
+}
+
+#[test]
+fn a_stop_message_ends_only_on_r() {
+    let message = MessageView {
+        kind: MessageKind::Error,
+        title: "Stopped".to_owned(),
+        text: "It failed.".to_owned(),
+    };
+    for restart in ['r', 'R'] {
+        let mut view = StopView(message.clone());
+        assert!(text(&view.draw(SIZE)).contains("Press R to restart the PC."));
+        let ignored = [Key::Enter, Key::Char('x'), Key::Tab, Key::Up];
+        assert_eq!(press(&mut view, ignored), None);
+        assert_eq!(press(&mut view, [Key::Char(restart)]), Some(()));
+    }
+}
+
+#[test]
+fn the_status_keeps_its_step_in_view_above_many_problems() {
+    let view = StatusView {
+        title: "Start".to_owned(),
+        step: "Waiting".to_owned(),
+        details: "Adapter one\nAdapter two".to_owned(),
+        problems: (0..30).map(|n| format!("Problem {n}")).collect(),
+    };
+    let frame = view.draw(SIZE);
+    let shown = text(&frame);
+    for part in ["Start", "Waiting", "Adapter one", "Adapter two"] {
+        assert!(shown.contains(part), "{shown}");
+    }
+    let problem = frame.lines.iter().find(|line| line.text == "Problem 0");
+    assert!(problem.is_some_and(|line| line.style == Style::Error));
+    assert!(frame.lines.len() <= SIZE.rows);
 }
