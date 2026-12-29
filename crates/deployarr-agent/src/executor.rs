@@ -3,7 +3,8 @@
 //!
 //! Both run `RunCommand` and `RunPowerShell` steps with the process runner,
 //! through [`Commands`]. On the running Windows, a `Restart` into the
-//! installed OS asks the agent to restart Windows. Each `RunCommand` and
+//! installed OS asks the agent to restart Windows, and an `ActivateWindows`
+//! step runs `slmgr.vbs`. Each `RunCommand` and
 //! `RunPowerShell` step gets a variable channel, which [`var::serve`] opens
 //! before the step's process starts and closes when it exits, so the step's
 //! processes can run `deployarr-agent var get` and `var set`. Every other
@@ -35,6 +36,9 @@ use windows::core::WIN32_ERROR;
 use crate::process::{self, AgentDir, Exit, RunError};
 use crate::var::{self, Address, ChannelError};
 
+use self::activation::Slmgr;
+
+mod activation;
 #[cfg(test)]
 mod tests;
 
@@ -49,7 +53,12 @@ pub const WIN_PE_RESTART: &str = "WinPE restarts are not supported yet";
 
 /// The [`Executor`] that runs steps on the running Windows.
 #[derive(Debug)]
-pub struct WindowsExecutor<C>(Commands<C>);
+pub struct WindowsExecutor<C> {
+    commands: Commands<C>,
+    /// What `ActivateWindows` runs, or the error that kept the agent from
+    /// finding it. Tests put a stand-in here.
+    slmgr: Result<Slmgr, RunError>,
+}
 
 impl<C: ContentSource> WindowsExecutor<C> {
     /// An executor that reads a `RunPowerShell` step's script from `content`,
@@ -57,7 +66,10 @@ impl<C: ContentSource> WindowsExecutor<C> {
     /// executor creates `scripts` when it needs it. It gives the process
     /// runner the folder of the running exe as the agent's folder.
     pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
-        Self(Commands::new(content, scripts))
+        Self {
+            commands: Commands::new(content, scripts),
+            slmgr: Slmgr::system(),
+        }
     }
 }
 
@@ -291,7 +303,11 @@ impl<C: ContentSource> Executor for WindowsExecutor<C> {
                     code: NOT_SUPPORTED,
                 }
             }
-            other => self.0.execute(node, other, vars),
+            ExecAction::ActivateWindows { online } => match &self.slmgr {
+                Ok(slmgr) => slmgr.activate(online, vars),
+                Err(error) => vars.fail(error.code(), error.to_string()),
+            },
+            other => self.commands.execute(node, other, vars),
         }
     }
 }

@@ -168,6 +168,7 @@ pub struct StepVars<'a> {
     run_in: RunIn,
     sink: &'a mut dyn EventSink,
     save_failed: Option<SaveError>,
+    fail_reason: Option<String>,
 }
 
 impl<'a> StepVars<'a> {
@@ -188,6 +189,7 @@ impl<'a> StepVars<'a> {
             run_in,
             sink,
             save_failed: None,
+            fail_reason: None,
         }
     }
 
@@ -262,6 +264,22 @@ impl<'a> StepVars<'a> {
                 text: text.into(),
             },
         );
+    }
+
+    /// The outcome of a step that fails with `code`, and with a reason that
+    /// the step's result, its end event, and the deployment's failure hold,
+    /// such as what a program printed. The reason is redacted now, as
+    /// [`StepVars::log`] redacts a line.
+    #[must_use]
+    pub fn fail(&mut self, code: i32, reason: impl AsRef<str>) -> ExecOutcome {
+        let redactor = self.state.vars.redactor();
+        self.fail_reason = Some(redactor.redact(reason.as_ref()).into_owned());
+        ExecOutcome::Failed { code }
+    }
+
+    /// The reason that [`StepVars::fail`] gave.
+    pub(crate) fn fail_reason(self) -> Option<String> {
+        self.fail_reason
     }
 
     /// The step's own progress, as an earlier run of the step or this run
