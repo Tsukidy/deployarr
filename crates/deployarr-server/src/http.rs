@@ -1797,13 +1797,13 @@ mod tests {
     }
 
     const RECORD: &str = r#"{"mac": "00-15-5d-01-02-03", "task_sequence": "W11",
-        "variables": [{"name": "ComputerName", "value": {"scalar": "PC-042"}}]}"#;
+        "variables": [{"name": "OSDComputerName", "value": {"scalar": "PC-042"}}]}"#;
 
     fn stored_record() -> Value {
         json!({
             "mac": "00:15:5D:01:02:03",
             "task_sequence": "W11",
-            "variables": [{ "name": "ComputerName", "value": { "scalar": "PC-042" } }],
+            "variables": [{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }],
         })
     }
 
@@ -2141,7 +2141,7 @@ mod tests {
         let api = Api::with_record(
             "http-register",
             r#"[{"name": "TimeZone", "value": "UTC"}]"#,
-            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+            json!([{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }]),
         )
         .await;
         // A second save makes version 2, which the deployment pins.
@@ -2161,7 +2161,7 @@ mod tests {
         assert_eq!(registered["program"]["sequence_id"], "W11");
         assert_eq!(registered["program"]["sequence_version"], 2);
         assert_eq!(
-            var(&registered, "ComputerName"),
+            var(&registered, "OSDComputerName"),
             (
                 &json!({ "scalar": "PC-042" }),
                 &json!({ "lookup": "pre_staged" })
@@ -2266,16 +2266,16 @@ mod tests {
     async fn a_records_variable_keeps_its_value_over_a_sequence_default() {
         let api = Api::with_record(
             "http-register-record-wins",
-            r#"[{"name": "ComputerName", "value": "DEFAULT-PC"},
-                {"name": "Label", "value": "%ComputerName%-x"}]"#,
-            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+            r#"[{"name": "OSDComputerName", "value": "DEFAULT-PC"},
+                {"name": "Label", "value": "%OSDComputerName%-x"}]"#,
+            json!([{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }]),
         )
         .await;
 
         let registered = api.registered(&[PC_MAC]).await;
 
         assert_eq!(
-            var(&registered, "ComputerName"),
+            var(&registered, "OSDComputerName"),
             (
                 &json!({ "scalar": "PC-042" }),
                 &json!({ "lookup": "pre_staged" })
@@ -2320,7 +2320,7 @@ mod tests {
         let api = Api::with_record(
             "http-register-failed",
             r#"[{"name": "Label", "value": "%Undefined%"}]"#,
-            json!([{ "name": "ComputerName", "value": { "scalar": "PC-042" } }]),
+            json!([{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }]),
         )
         .await;
 
@@ -2478,7 +2478,7 @@ mod tests {
             json!({
                 "mac": PC_MAC,
                 "task_sequence": sequence,
-                "variables": [{ "name": "ComputerName", "value": { "scalar": name } }],
+                "variables": [{ "name": "OSDComputerName", "value": { "scalar": name } }],
             })
             .to_string()
         };
@@ -2780,7 +2780,7 @@ mod tests {
             r#"[{"name": "Model", "value": "Default"},
                 {"name": "HypervisorVendor", "value": "Default"},
                 {"name": "TpmVersion", "value": "2.0"},
-                {"name": "ComputerName", "value": "%Make%-%IsLaptop%"}]"#,
+                {"name": "OSDComputerName", "value": "%Make%-%IsLaptop%"}]"#,
             json!([
                 { "name": "make", "value": { "scalar": "Record" } },
                 { "name": "IsVM", "value": { "list": ["Record"] } },
@@ -2822,7 +2822,7 @@ mod tests {
             (&json!({ "scalar": "2.0" }), &default)
         );
         assert_eq!(
-            var(&registered, "ComputerName"),
+            var(&registered, "OSDComputerName"),
             (&json!({ "scalar": "Contoso-true" }), &default)
         );
     }
