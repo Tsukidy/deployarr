@@ -762,6 +762,7 @@ dependencies = [
  "axum-server",
  "clap",
  "deployarr-core",
+ "deployarr-inf",
  "deployarr-ui",
  "futures-util",
  "http-body-util",
