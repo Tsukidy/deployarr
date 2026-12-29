@@ -943,11 +943,53 @@ fn a_long_log_is_sent_as_its_last_bytes() {
     let dir = TestDir::create("report-log");
     let file = dir.file("deployarr-agent.log");
     std::fs::write(&file, b"short").expect("write the log");
-    assert_eq!(read_log(&file).expect("read the log"), b"short");
+    assert_eq!(read_log(&file, None).expect("read the log"), b"short");
     let mut long = vec![b'a'; 10];
     long.resize(usize::try_from(super::LOG_LIMIT).expect("fits") + 10, b'b');
     std::fs::write(&file, &long).expect("write the log");
-    let read = read_log(&file).expect("read the log");
+    let read = read_log(&file, None).expect("read the log");
     assert_eq!(read.len() as u64, super::LOG_LIMIT);
     assert!(read.iter().all(|byte| *byte == b'b'));
+}
+
+#[test]
+fn a_log_is_sent_from_the_deployments_start() {
+    let dir = TestDir::create("report-log");
+    let file = dir.file("deployarr-agent.log");
+    std::fs::write(&file, b"earlier|this one").expect("write the log");
+    for (start, sent) in [
+        (0, &b"earlier|this one"[..]),
+        (8, b"this one"),
+        (16, b""),
+        // The file is shorter than the start, so it is another file.
+        (17, b"earlier|this one"),
+    ] {
+        assert_eq!(
+            read_log(&file, Some(start)).expect("read the log"),
+            sent,
+            "from {start}"
+        );
+    }
+}
+
+/// The limit counts the deployment's part of the log, and not the file.
+#[test]
+fn a_long_part_of_a_log_is_sent_as_its_last_bytes_and_a_short_part_whole() {
+    let dir = TestDir::create("report-log");
+    let file = dir.file("deployarr-agent.log");
+    let limit = usize::try_from(super::LOG_LIMIT).expect("fits");
+    let mut log = vec![b'a'; 10];
+    log.resize(limit + 20, b'b');
+    log.extend(b"end");
+    std::fs::write(&file, &log).expect("write the log");
+    let read = |start: usize| {
+        read_log(&file, Some(u64::try_from(start).expect("fits"))).expect("read the log")
+    };
+    // A failed `assert_eq` would print 32 MiB.
+    assert!(read(10) == log[log.len() - limit..], "a long part");
+    assert!(
+        read(log.len() - limit) == log[log.len() - limit..],
+        "a part at the limit"
+    );
+    assert_eq!(read(limit + 18), b"bbend");
 }

@@ -137,7 +137,7 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
     let mut variables = Vars::new();
     variables
         .set(
-            "ComputerName".parse().unwrap(),
+            "OSDComputerName".parse().unwrap(),
             "PC-042",
             Sensitivity::Plain,
             SetSource::Lookup(Resolver::PreStaged),
@@ -222,7 +222,7 @@ fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
         { "number": 0, "event": { "step_start": {
             "node": "00000000-0000-0000-0000-000000000002",
             "kind": "run_powershell",
-            "templates": ["%ComputerName%"],
+            "templates": ["%OSDComputerName%"],
         } } },
         { "number": 1, "event": { "log": {
             "node": "00000000-0000-0000-0000-000000000002",
@@ -249,7 +249,7 @@ fn an_event_batch_numbers_each_step_start_step_end_and_log_line() {
                 event: Event::StepStart {
                     node,
                     kind: ActionKind::RunPowerShell,
-                    templates: vec!["%ComputerName%".into()],
+                    templates: vec!["%OSDComputerName%".into()],
                     truncated: false,
                 },
             },

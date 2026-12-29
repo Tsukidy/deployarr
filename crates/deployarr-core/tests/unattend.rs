@@ -4,7 +4,9 @@
 use deployarr_core::action::UnattendTemplateId;
 use deployarr_core::end_state::EndState;
 use deployarr_core::store::{Sensitivity, SetSource, Value, Vars};
-use deployarr_core::unattend::{LocalAdmin, UnattendError, check_oobe_vars, render};
+use deployarr_core::unattend::{
+    LocalAdmin, UnattendError, check_deployment_vars, check_oobe_vars, render,
+};
 
 const ADMIN: LocalAdmin = LocalAdmin {
     name: "deployarr",
@@ -267,6 +269,30 @@ fn a_list_fails() {
     );
 }
 
+/// The server's tests cover the rest of this check through a registration.
+#[test]
+fn an_end_state_or_join_profile_that_is_a_list_or_a_secret_fails_and_is_named() {
+    for name in ["EndState", "JoinProfile"] {
+        let mut vars = Vars::new();
+        set(
+            &mut vars,
+            name,
+            vec!["Workgroup".to_owned()],
+            Sensitivity::Plain,
+        );
+        assert_eq!(
+            check_deployment_vars(&vars, None).unwrap_err().to_string(),
+            format!("`{name}` holds a list, and the unattend file needs one text")
+        );
+
+        let mut vars = Vars::new();
+        set(&mut vars, name, "hunter2", Sensitivity::Secret);
+        let error = check_deployment_vars(&vars, None).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("hunter2"));
+        assert!(error.to_string().contains(name));
+    }
+}
+
 #[test]
 fn an_error_leaves_out_a_secret_value() {
     let mut vars = Vars::new();
@@ -275,6 +301,21 @@ fn an_error_leaves_out_a_secret_value() {
 
     assert!(!format!("{error} {error:?}").contains("hunter2"));
     assert!(error.to_string().contains("ProtectYourPC"));
+}
+
+/// A sequence default can copy a secret into a plain variable through
+/// `%Name%`. The quote is a character that the error text would escape.
+#[test]
+fn an_error_leaves_out_a_plain_value_that_holds_a_secret() {
+    for name in ["EndState", "JoinProfile", "HideEULAPage", "ProtectYourPC"] {
+        let mut vars = Vars::new();
+        set(&mut vars, "AdminPassword", "hunter\"2", Sensitivity::Secret);
+        set(&mut vars, name, "a hunter\"2 copy", Sensitivity::Plain);
+        let error = check_deployment_vars(&vars, None).unwrap_err();
+
+        assert!(!format!("{error} {error:?}").contains("hunter"), "{error}");
+        assert!(error.to_string().contains(name));
+    }
 }
 
 #[test]
