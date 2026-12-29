@@ -22,6 +22,7 @@ use deployarr_core::agent_api::AgentConfig;
 use deployarr_core::save::CheckInputs;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
@@ -33,6 +34,7 @@ pub mod http;
 pub mod monitor;
 pub mod pki;
 pub mod pre_staged;
+pub mod pxe_settings;
 pub mod reports;
 pub mod sequences;
 #[cfg(windows)]
@@ -91,6 +93,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         content,
         check_inputs: Arc::new(check_inputs(config)),
         live: monitor::Live::default(),
+        pxe_changed: watch::Sender::default(),
     };
     let live = state.live.clone();
     let tls = http::tls_config(&pki)?;

@@ -72,6 +72,8 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
+| `GET /api/v1/admin/pxe/settings` | Every PXE setting, as [PXE settings](#pxe-settings) shows. |
+| `PUT /api/v1/admin/pxe/settings` | Replaces every PXE setting with the ones in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 200 with `{"saved": {...}}`, which holds the settings as stored. 422 with `{"refused": {"path", "message"}}` when a value does not parse or is out of its range. See [PXE settings](#pxe-settings). |
 | `GET /api/v1/admin/deployments` | Each deployment as `{"id", "mac", "state", "error", "task_sequence", "version", "current_step", "last_heartbeat_at", "created_at"}`, newest first. See [Deployments](#deployments). |
 | `GET /api/v1/admin/deployments/stream` | A server-sent event stream of the deployment list. Each event's data is one deployment, written as the list writes it. See [Deployments](#deployments). |
 | `GET /api/v1/admin/deployments/{id}/events` | The deployment's stored events, each as `{"seq", "number", "received_at", "event"}`, in the order that the server stored them. 404 when the server holds no such deployment. |
@@ -110,6 +112,41 @@ A pre-staged record names one PC by one MAC address, and gives the task sequence
 - A record's variables reach the deployment with `{"lookup": "pre_staged"}` as their source, as [Variables](task-sequence-engine.md#variables) describes. Each one is plain, not secret (design decision), so a record holds no secret.
 - A refusal names the field, such as `mac`, `task_sequence`, or `variables[1].name`, and the server stores nothing.
 - A record is not edited in place. An admin deletes it and creates it again.
+
+### PXE settings
+
+The admin API reads and replaces the PXE settings. This is what a new server holds:
+
+```json
+{
+  "interfaces": [],
+  "skip_port_67": false,
+  "uefi_boot_manager": "signed_2023",
+  "bcd_block_size": 1456,
+  "bcd_window_size": 8,
+  "tftp_retransmit_secs": 5,
+  "tftp_retries": 5
+}
+```
+
+| Setting | Value | Default |
+| --- | --- | --- |
+| `interfaces` | The interfaces that the PXE services listen on, by MAC address, in either form that a [pre-staged record](#pre-staged-records) takes | none |
+| `skip_port_67` | `true` leaves UDP port 67 to another DHCP server on the host, as [DHCP](pxe.md#dhcp) says | `false` |
+| `uefi_boot_manager` | `"signed_2023"` or `"signed_2011"`, the copy of `bootmgfw.efi` that UEFI PCs get, as [Boot chain](pxe.md#boot-chain) says | `"signed_2023"` |
+| `bcd_block_size` | `ramdisktftpblocksize` in the [BCD](pxe.md#bcd) templates, 512 to 32768 bytes | 1456 |
+| `bcd_window_size` | `ramdisktftpwindowsize` in the BCD templates, 1 to 32 blocks | 8 |
+| `tftp_retransmit_secs` | The [TFTP](pxe.md#tftp) retransmit timer, 1 to 60 seconds | 5 |
+| `tftp_retries` | How many times the TFTP server sends again before it ends the transfer, 1 to 20 | 5 |
+
+- The settings live in SQLite and not in the config file (design decision). An admin changes them on the [web UI](web-ui.md#screens) while the server runs, and the server never writes its config file.
+- A new server names no interface, so it answers no PXE request until an admin chooses one.
+- The top of each BCD size's range is the largest value that the TFTP server takes, as [TFTP](pxe.md#tftp) says. The lowest block size is the 512 bytes that TFTP uses without options. The ranges of the timer and the retries are design decisions that keep a lost client from holding a transfer open for hours.
+- A change gives every setting and replaces them all in one statement, so a crash leaves the old settings or the new ones.
+- A refusal names the field, such as `bcd_block_size` or `interfaces[1]`, and the server stores nothing. For a setting that the change leaves out, the message names it.
+- The server writes the interfaces in the order of their addresses, each address once. It takes the MAC address of an interface that the host does not have at that moment, such as an unplugged USB adapter.
+- Each saved change wakes the receivers of `AppState`'s `pxe_changed` channel, and a refused change does not. The PXE services will listen on it and read the settings again.
+- `deployarr_core::pxe` holds the types of the settings and the answer, so the web UI reads what the server writes.
 
 ### Deployments
 

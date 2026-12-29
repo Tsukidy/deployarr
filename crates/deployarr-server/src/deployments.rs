@@ -34,6 +34,7 @@ use anyhow::{Context, bail};
 use deployarr_core::agent_api::{Credential, FailedDeployment, ManifestEntry, Registered, Sha256};
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::lookup::{IdentityFact, IdentityKind, UsableIdentity, WipeAuthority};
+use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::Program;
 use deployarr_core::save::CheckInputs;
@@ -47,7 +48,7 @@ use uuid::Uuid;
 use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
 use crate::pki;
-use crate::pre_staged::{self, MacAddress, Record};
+use crate::pre_staged::{self, Record};
 use crate::sequences;
 
 /// How many times a registration looks for a running deployment again when
