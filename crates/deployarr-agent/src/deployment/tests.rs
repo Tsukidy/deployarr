@@ -1158,6 +1158,73 @@ fn install_beside_a_deployment_from_the_server_changes_none_of_its_files() {
     );
 }
 
+/// A deployment from the server whose state file is a symbolic link to
+/// itself, so the check for the state file fails.
+fn uncheckable_deployment(dir: &TestDir) -> Paths {
+    let server = TestServer::start();
+    let (paths, _) = server_deployment(dir, &server, vec![], Vars::new());
+    let state_file = paths.state.join(FileStorage::STATE);
+    std::fs::remove_file(&state_file).expect("delete the state file");
+    std::os::windows::fs::symlink_file(&state_file, &state_file).expect("link the state file");
+    state_file
+        .try_exists()
+        .expect_err("the check for the state file fails");
+    paths
+}
+
+/// The names in the Deployarr folder and the state folder, the bytes of the
+/// agent config file and the server file, and the target of the state file's
+/// link. [`snapshot`] cannot read a link to itself.
+fn uncheckable_files(paths: &Paths) -> (Vec<String>, Vec<String>, Vec<u8>, Vec<u8>, PathBuf) {
+    (
+        names(&paths.root),
+        names(&paths.state),
+        std::fs::read(paths.config_file()).expect("read the config file"),
+        std::fs::read(paths.server_file()).expect("read the server file"),
+        std::fs::read_link(paths.state.join(FileStorage::STATE)).expect("read the link"),
+    )
+}
+
+/// Asserts that `error` says that the check for the state file failed, and
+/// names the file.
+fn assert_cannot_check(error: &CreateError, paths: &Paths) {
+    let state_file = paths.state.join(FileStorage::STATE);
+    assert!(
+        matches!(error, CreateError::FindStateFile(path, _) if *path == state_file),
+        "{error:?}"
+    );
+    let text = error.to_string();
+    assert!(text.contains(&*state_file.to_string_lossy()), "{text}");
+}
+
+#[test]
+fn install_changes_nothing_when_it_cannot_check_for_a_state_file() {
+    let dir = TestDir::create("deployment-paths");
+    let steps = deployment(vec![set_variable(2, "A", "b")]);
+    let paths = uncheckable_deployment(&dir);
+    let before = uncheckable_files(&paths);
+
+    let error = create(&steps.file("sequence.json"), &paths).expect_err("the install fails");
+    assert_cannot_check(&error, &paths);
+    assert_eq!(uncheckable_files(&paths), before);
+}
+
+#[test]
+fn install_from_the_server_does_not_register_when_it_cannot_check_for_a_state_file() {
+    let dir = TestDir::create("deployment-paths");
+    let paths = uncheckable_deployment(&dir);
+    let config = dir.file("agent.toml");
+    std::fs::copy(paths.config_file(), &config).expect("write the agent config file");
+    let before = uncheckable_files(&paths);
+
+    let error = super::create_from_server(&config, &paths, |_| {
+        panic!("the agent registered without a check for a state file")
+    })
+    .expect_err("the install fails");
+    assert_cannot_check(&error, &paths);
+    assert_eq!(uncheckable_files(&paths), before);
+}
+
 /// A technician can keep the sequence file and its content folder in the
 /// Deployarr folder.
 #[test]
