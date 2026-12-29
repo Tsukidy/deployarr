@@ -236,7 +236,7 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
         "version": 1,
         "name": "M2 check",
         "default_vars": [
-            { "name": "ComputerName", "value": "from-the-default" },
+            { "name": "OSDComputerName", "value": "from-the-default" },
             { "name": "TimeZone", "value": "UTC" },
         ],
         "root": {
@@ -256,7 +256,7 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
                 "run_in": "full_os",
                 "action": { "run_powershell": {
                     "script": "scripts/name.ps1",
-                    "args": ["%ComputerName%"],
+                    "args": ["%OSDComputerName%"],
                 } },
             } }],
         },
@@ -279,7 +279,7 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
     let record = json!({
         "mac": MAC,
         "task_sequence": "M2-CHECK",
-        "variables": [{ "name": "ComputerName", "value": { "scalar": "PC-042" } }],
+        "variables": [{ "name": "OSDComputerName", "value": { "scalar": "PC-042" } }],
     });
     client.expect(
         201,
@@ -351,7 +351,7 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
         { "step_start": {
             "node": STEP,
             "kind": "run_powershell",
-            "templates": ["%ComputerName%"],
+            "templates": ["%OSDComputerName%"],
         } },
         { "log": { "node": STEP, "severity": "info", "text": "PC-042" } },
         { "step_end": { "node": STEP, "end": "succeeded" } },

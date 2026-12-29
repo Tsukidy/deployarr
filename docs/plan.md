@@ -27,11 +27,13 @@ In a session whose prompt names no label, when no ticket of the current focus is
 
 ## Move the focus
 
-The tickets of a [second epic](agents/issue-tracker.md#when-an-epic-is-full) count as tickets of the focus's epic here. The focus does not move while either epic has an open ticket.
+This section covers every milestone, both the current focus and one that finishes while another milestone is the focus. The tickets of a [second epic](agents/issue-tracker.md#when-an-epic-is-full) count as tickets of the milestone's epic here. A milestone is not done while either epic has an open ticket.
 
-The pull request that closes the last open ticket of the focus's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed, or to the ticket this pull request closes. If every bullet does, it marks the milestone done here and makes the next milestone in roadmap order the focus. If one does not, the session tells the owner which bullet has no completed ticket.
+The pull request that closes the last open ticket of a milestone's epic first confirms that each bullet of the milestone's check in the roadmap maps to a ticket closed as completed, or to the ticket this pull request closes. If every bullet does, it marks the milestone done here. If one does not, the session tells the owner which bullet has no completed ticket.
 
-When the last open ticket of the focus's epic closes with no pull request, such as a question that the owner answers, the next docs pull request that a ticket allows makes the same check and the same move. If no open ticket allows it, the session that finds the stale focus files a ticket for the move.
+The focus moves only when the milestone that is done is the focus. The pull request that marks it done also makes the next milestone in roadmap order that is not done the focus. A milestone that finishes while another one is the focus leaves [Current focus](#current-focus) as it is, and the focus later skips it. For example, when M5 finishes before M4, the focus stays on M4 and never goes to M5.
+
+When the last open ticket of a milestone's epic closes with no pull request, such as a question that the owner answers, the next docs pull request that a ticket allows makes the same check and marks the milestone done. It also moves the focus if that milestone is the focus. If no open ticket allows it, the session that finds the milestone still unmarked files a ticket for this work.
 
 The pull request that marks the milestone done also closes the milestone's epic, with its own `Closes #<number>` line. This holds for the pull request that closes the last open ticket and for the later docs pull request. Tickets of later milestones list the epic under `## Blocked by`, so they stay blocked until it closes.
 

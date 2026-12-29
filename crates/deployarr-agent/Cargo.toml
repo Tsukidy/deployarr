@@ -9,13 +9,16 @@ publish.workspace = true
 # The model of the console screen draws a `PromptSpec`, and its tests run on
 # every platform.
 deployarr-core = { path = "../deployarr-core" }
+# The gathered facts read the SMBIOS table, and their tests run on every
+# platform.
+deployarr-smbios = { path = "../deployarr-smbios" }
 
 [dev-dependencies]
 serde_json = "1"
 
 # The rest of the agent's code runs only on x86_64-pc-windows-msvc. On other
-# targets the crate builds a stub `main` and only the model of the console
-# screen.
+# targets the crate builds a stub `main`, the model of the console screen, and
+# the part of `gather` that calls no Windows function.
 [target.'cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))'.dependencies]
 # The process runner returns the engine's `ExecOutcome`.
 deployarr-engine = { path = "../deployarr-engine" }

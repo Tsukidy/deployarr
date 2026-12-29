@@ -142,15 +142,15 @@ impl Smbios {
     /// The type of the first chassis that is not a docking station or a
     /// peripheral chassis.
     pub fn chassis_type(&self) -> Option<u8> {
-        self.pc_chassis_types().next()
+        self.pc_chassis().next().map(|chassis| chassis.chassis_type)
     }
 
     /// The flags that the chassis types set, by MDT's lists. A docking
     /// station and a peripheral chassis set none.
     pub fn form_factor(&self) -> FormFactor {
         let mut flags = FormFactor::default();
-        for chassis_type in self.pc_chassis_types() {
-            match chassis_type {
+        for chassis in self.pc_chassis() {
+            match chassis.chassis_type {
                 8..=11 | 14 | 18 | 30..=32 => flags.laptop = true,
                 3..=7 | 13 | 15 | 16 | 35 | 36 => flags.desktop = true,
                 23 | 28 => flags.server = true,
@@ -160,13 +160,12 @@ impl Smbios {
         flags
     }
 
-    /// Each chassis type except 12 (Docking Station) and 21 (Peripheral
+    /// Each chassis whose type is not 12 (Docking Station) or 21 (Peripheral
     /// Chassis).
-    fn pc_chassis_types(&self) -> impl Iterator<Item = u8> {
+    pub fn pc_chassis(&self) -> impl Iterator<Item = &Chassis> {
         self.chassis
             .iter()
-            .map(|chassis| chassis.chassis_type)
-            .filter(|chassis_type| !matches!(chassis_type, 12 | 21))
+            .filter(|chassis| !matches!(chassis.chassis_type, 12 | 21))
     }
 }
 
