@@ -21,6 +21,8 @@ pub mod gather;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod mac;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+mod privilege;
+#[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod probe;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod process;
