@@ -1,10 +1,13 @@
 //! The proxyDHCP rules: which PXE requests get a reply, and what it holds.
 //!
-//! The module opens no socket. [`Request::parse`] reads a datagram into a
-//! typed request, and [`reply`] builds the OFFER or the ACK for it, or gives
-//! the reason that the PC gets none.
+//! [`Request::parse`] reads a datagram into a typed request, and [`reply`]
+//! builds the OFFER or the ACK for it, or gives the reason that the PC gets
+//! none. They open no socket. [`server`] binds the sockets and answers the
+//! datagrams that arrive.
 //!
 //! `docs/architecture/pxe.md#dhcp` holds the rules.
+
+pub mod server;
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddrV4};
