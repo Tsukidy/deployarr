@@ -109,7 +109,7 @@ Scope:
 - Windows service and systemd packaging, minimal versions.
 
 Check:
-- The M1 VM's agent registers with the server, receives its sequence, and its progress shows live in the UI.
+- The M1 VM's agent registers with the server, receives its sequence, and its progress shows live in the UI. The [lab run of #779](research/m2-check-windows-11-26300.9457.md#result) passed it on 2026-12-29, with the server, the UI, and the agent built from `73d33f3`.
 - The same integration test passes with the server on Linux and on Windows.
 
 ### M3. Bare-metal deployment from boot media
