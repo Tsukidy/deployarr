@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - tools/bcd/**
+      - crates/deployarr-pxe/bcd/**
       - .github/workflows/bcd.yml
   workflow_dispatch:
 
@@ -26,11 +27,14 @@ jobs:
       - name: Create the stores with the largest TFTP block and window sizes
         shell: pwsh
         run: ./tools/bcd/New-BcdStores.ps1 -OutputDir out/tftp -RamdiskTftpBlockSize 32768 -RamdiskTftpWindowSize 32
+      - name: Create the templates that deployarr-pxe embeds
+        shell: pwsh
+        run: ./tools/bcd/New-BcdStores.ps1 -OutputDir out/template -RamdiskTftpBlockSize 1456 -RamdiskTftpWindowSize 8
       - name: Print every store
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path evidence | Out-Null
-          foreach ($dir in 'default', 'no-path', 'tftp') {
+          foreach ($dir in 'default', 'no-path', 'tftp', 'template') {
             foreach ($name in 'uefi', 'bios') {
               $store = "out/$dir/$name.bcd"
               Write-Host "::group::bcdedit /enum all /v /store $store"
@@ -139,6 +143,7 @@ jobs:
             Assert-Store "$name default" "evidence/default-$name.txt" $name $true '' ''
             Assert-Store "$name no-path" "evidence/no-path-$name.txt" $name $false '' ''
             Assert-Store "$name tftp" "evidence/tftp-$name.txt" $name $true '32768' '32'
+            Assert-Store "$name template" "evidence/template-$name.txt" $name $true '1456' '8'
             Assert-Store "$name default again" "evidence/default-again-$name.txt" $name $true '' ''
             $before = Get-Content "evidence/default-$name.txt" -Raw
             $after = Get-Content "evidence/default-again-$name.txt" -Raw
@@ -152,3 +157,29 @@ jobs:
             out/
             evidence/
           if-no-files-found: error
+      # After the upload, so a failure here still gives the fresh templates to
+      # commit in place of the old ones.
+      - name: Compare the committed templates with the fresh ones
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path committed | Out-Null
+          $differ = @()
+          foreach ($name in 'uefi', 'bios') {
+            # bcdedit may write log files next to the store it opens, so it opens a copy.
+            $store = "committed/$name.bcd"
+            Copy-Item "crates/deployarr-pxe/bcd/$name.bcd" $store
+            $committed = bcdedit /enum all /v /store $store
+            if ($LASTEXITCODE -ne 0) { throw "bcdedit /enum failed for the committed $name template" }
+            $fresh = Get-Content "evidence/template-$name.txt"
+            $difference = Compare-Object $fresh $committed -CaseSensitive
+            if ($difference) {
+              $difference | ForEach-Object {
+                $side = if ($_.SideIndicator -eq '<=') { 'fresh    ' } else { 'committed' }
+                Write-Host "$name ${side}: $($_.InputObject)"
+              }
+              $differ += $name
+            } else {
+              Write-Host "The committed $name template has the elements of a fresh one"
+            }
+          }
+          if ($differ) { throw "the committed template differs from a fresh build: $($differ -join ', ')" }
