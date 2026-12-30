@@ -153,7 +153,7 @@ From ci. The hello component has 194,281 bytes. The runners share their hardware
 
 `ResourceLimiter` "does not limit 100% of memory" that a store uses (crates `wasmtime-52.0.1/src/runtime/limits.rs:21`).
 
-- A guest that leaks handles makes the host's `ResourceTable` grow. A hello component changed to leak 100,000 timer handles held 25,713 KiB in the host for each call, and the budget still counted 1089 KiB (manual). The table stops at 1,000,000 entries by default (crates `wasmtime-52.0.1/src/runtime/component/resource_table.rs:93`), so one call could hold about 250 MiB (inferred). `ResourceTable::set_max_capacity` lowers the cap.
+- A guest that leaks handles makes the host's `ResourceTable` grow. A hello component changed to leak 100,000 timer handles held 25,713 KiB in the host for each call, and the budget still counted 1089 KiB (manual). A store allows at most 100,000 component handles by default (crates `wasmtime-52.0.1/src/runtime/component/store.rs:37`), so that run was at the cap. A guest that leaks more timer handles traps. A later run on Linux, in a debug build, kept leaking timer handles. It trapped at that cap with 200,002 table entries and about 18 MiB in the host ([triage comment on #1386](https://github.com/Tsukidy/deployarr/issues/1386#issuecomment-8200644616)). The table has its own default cap of 1,000,000 entries (crates `wasmtime-52.0.1/src/runtime/component/resource_table.rs:93`), which leaked timer handles do not reach. `ResourceTable::set_max_capacity` lowers the table's cap.
 - One call from the guest to the host may copy 128 MiB into host memory by default (crates `wasmtime-52.0.1/src/runtime/component/store.rs:31`). `Store::set_hostcall_fuel` lowers that.
 
 ## Not tested

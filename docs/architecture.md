@@ -4,7 +4,7 @@ deployarr installs Windows on bare-metal PCs from one central server. A technici
 
 ## Pages
 
-Each page holds one part of the design. Read a page by outline first and then by section.
+Each page holds one part of the design. Read a page by outline first and then by section. A statement marked "(design decision)" records a choice, not a finding from a source. It is not an open question.
 
 - [Requirements](architecture/requirements.md) lists the product owner's requirements, which drive every decision.
 - [Components](architecture/components.md) shows the two programs, the server and the agent, and how they connect.
@@ -13,12 +13,12 @@ Each page holds one part of the design. Read a page by outline first and then by
 - [Task sequence engine](architecture/task-sequence-engine.md) covers how a task sequence compiles to a program, its conditions, its state on disk, and its variables.
 - [MDT importer](architecture/mdt-importer.md) covers how the MDT importer turns MDT's steps and conditions into deployarr's.
 - [Order lookup](architecture/order-lookup.md) covers the identity facts, the lookup chain, the data sources, and wipe safety.
-- [Agent](architecture/agent.md) covers the agent program, the facts it gathers, and its handoff from WinPE to the new OS.
+- [Agent](architecture/agent.md) covers the agent program, the facts it gathers, its variable channel, its server and local-file modes, its start in WinPE, and its handoff from WinPE to the new OS.
 - [End state](architecture/end-state.md) covers the two end states, their OOBE settings, the built-in Administrator account, and the answer files.
 - [Activation](architecture/activation.md) covers the product key that a technician types and the `ActivateWindows` step.
 - [Directory join](architecture/directory-join.md) covers workgroup and domain join, join profiles, and the Entra ID join and Autopilot add-ons.
 - [Readiness check](architecture/readiness-check.md) covers the `CheckReadiness` action's hardware checks.
-- [Drivers](architecture/drivers.md) covers the driver library, driver selection, and injection and verification.
+- [Drivers](architecture/drivers.md) covers the driver library, driver selection, the driver folder that M3 uses, and injection and verification.
 - [Supported Windows releases](architecture/supported-windows-releases.md) lists the Windows releases that deployarr installs and the WinPE bases it accepts.
 - [OS images](architecture/os-images.md) covers how the server imports an ISO, WIM, or ESD and exports its editions.
 - [Disk layout and boot files](architecture/disk-layout-and-boot-files.md) covers the built-in disk layouts and the boot files.
@@ -27,7 +27,7 @@ Each page holds one part of the design. Read a page by outline first and then by
 - [Windows Update](architecture/windows-update.md) covers the `InstallUpdates` action, its settings, sources, passes, and reboots.
 - [Boot image](architecture/boot-image.md) covers how the server builds the WinPE boot image.
 - [PXE](architecture/pxe.md) covers the boot chain, DHCP, BCD, and TFTP of the PXE responder.
-- [Server](architecture/server.md) covers the server binary, its APIs, its deployment records, and its certificates.
+- [Server](architecture/server.md) covers the server binary, its config file, its APIs, its deployment records, its content store, its certificates, its stop, and its log.
 - [Add-ons](architecture/add-ons.md) covers the add-on runtime, packages and signing, capabilities, extension points, and the one-way doors.
 - [Web UI](architecture/web-ui.md) covers the Leptos web UI.
 - [Crate layout](architecture/crate-layout.md) lists the workspace's crates and folders.
