@@ -6,6 +6,8 @@
 //! - `start` runs `wpeinit`, loads the boot image's drivers with `drvload`,
 //!   reads the agent config file, and waits for the network.
 //! - `network` lists the network adapters with their addresses.
+//! - [`boot_server`] gives the log line about the PXE server that booted
+//!   WinPE.
 //!
 //! This module itself holds the text work of the report on a driver that did
 //! not load. It calls no Windows function, so its tests run on every
@@ -13,6 +15,7 @@
 
 use std::collections::BTreeSet;
 
+pub mod boot_server;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod network;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]

@@ -1,0 +1,54 @@
+// Outbound HTTPS to a connection that the admin configured or approved. The
+// host resolves the name, applies its block list and proxy setting, verifies
+// TLS, and adds the connection's credentials. The guest gives path segments and
+// query pairs. The host never parses guest text as a URL.
+package deployarr:http@1.0.0;
+
+interface http {
+    enum method {
+        get,
+        post,
+        put,
+        patch,
+        delete,
+    }
+
+    record request {
+        connection: string,
+        method: method,
+        /// Appended to the base URL's path, one segment each. The host
+        /// percent-encodes every segment, so `@`, `/`, `\`, `?`, and `#` stay
+        /// inside it. It refuses an empty segment, `.`, and `..`.
+        path: list<string>,
+        /// The host encodes each name and value.
+        query: list<tuple<string, string>>,
+        /// The host refuses `Authorization`, `Host`, and `Cookie`.
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    variant error {
+        /// The call's scope allows no HTTP, or this add-on has no connection
+        /// with that name.
+        denied,
+        /// The host cannot serve this interface now.
+        unavailable(string),
+        /// The connection is declared, and the admin has not filled it in.
+        not-configured,
+        /// The host refuses a path segment or a header.
+        bad-request(string),
+        unreachable(string),
+        tls(string),
+        timeout,
+        too-large,
+        auth-failed(string),
+    }
+
+    send: func(req: request) -> result<response, error>;
+}

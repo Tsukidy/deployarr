@@ -17,7 +17,7 @@ from pathlib import Path
 
 # name: (MAC address, SMBIOS UUID, option 93 value) of the three VMs that a
 # check booted before check.sh wrote vms.tsv, as lab.conf gives them for the
-# default lab network. A check of the fourth VM, uefi2, always has vms.tsv.
+# default lab network. A check of any other VM always has vms.tsv.
 VMS = {
     "uefi": ("52:54:00:41:00:11", "4c414200-0000-4000-8000-000000000011", "7"),
     "uefi2023": ("52:54:00:41:00:12", "4c414200-0000-4000-8000-000000000012", "7"),

@@ -107,6 +107,20 @@ class CheckScriptTest(unittest.TestCase):
     def first(self, predicate):
         return next(i for i, line in enumerate(self.lines) if predicate(line.strip()))
 
+    def test_the_usage_and_the_vm_pattern_name_every_vm(self):
+        vms = bash('echo "${VMS[*]}"').stdout.split()
+        self.assertEqual(len(vms), 6)
+        names = " ".join(f"[{vm}]" for vm in vms)
+        self.assertIn(f"# Usage: sudo [env LAB_NET=<n>] tools/lab/check.sh {names}", self.lines)
+        self.assertIn(f'usage="Usage: sudo [env LAB_NET=<n>] $0 {names}"', self.lines)
+        pattern = self.lines[self.first(lambda line: line.startswith("own_vms="))]
+        script = pattern + '\nprintf "%s\\n" "$@" | grep -E "$own_vms" || true'
+        ours = [f"qemu-system-x86_64 -accel kvm -name deployarr-lab-{vm} -smp 1" for vm in vms]
+        others = ["qemu-system-x86_64 -name deployarr-lab-uefi4", "qemu-system-x86_64 -name deployarr-lab1-bios2",
+                  "qemu-system-x86_64 -name deployarr-lab-bios20"]
+        result = bash(script, *ours, *others)
+        self.assertEqual((result.returncode, result.stdout.splitlines(), result.stderr), (0, ours, ""))
+
     def test_the_path_rule_comes_before_the_check_starts_anything(self):
         rule = self.first(lambda line: line == "out_dir=$(lab_check_out) || exit 2")
         self.assertLess(rule, self.first(lambda line: line.startswith("lab_check_hold")))

@@ -1,0 +1,56 @@
+// The types that the other packages share.
+package deployarr:types@1.0.0;
+
+interface types {
+    /// A JSON document as text. The host checks it against its schema before
+    /// the guest sees it and after the guest returns it.
+    type json = string;
+
+    enum severity {
+        error,
+        warning,
+        info,
+    }
+
+    /// `path` is a JSON pointer into the document that the message is about.
+    record diagnostic {
+        severity: severity,
+        path: string,
+        message: string,
+    }
+
+    variant var-value {
+        scalar(string),
+        items(list<string>),
+    }
+
+    /// A variable that the host sends. The host sends no secret one.
+    record assignment {
+        name: string,
+        value: var-value,
+    }
+
+    enum sensitivity {
+        plain,
+        /// The redactor masks the value in every log and event.
+        secret,
+    }
+
+    /// A variable that the add-on returns. One that is already secret stays
+    /// secret, whatever `sensitivity` says.
+    record marked-assignment {
+        name: string,
+        value: var-value,
+        sensitivity: sensitivity,
+    }
+
+    /// Why an export did not do its work.
+    variant export-error {
+        /// The component does not implement the kind that it was called for.
+        /// The SDK returns it before the author's code runs, from the same list
+        /// that `describe` returns.
+        unknown-kind,
+        failed(string),
+        rejected(list<diagnostic>),
+    }
+}
