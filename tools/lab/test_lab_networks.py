@@ -39,20 +39,28 @@ DEFAULT = {
     "VM_TAP[uefi2023]": "tap-uefi2023",
     "VM_TAP[bios]": "tap-bios",
     "VM_TAP[uefi2]": "tap-uefi2",
+    "VM_TAP[uefi3]": "tap-uefi3",
+    "VM_TAP[bios2]": "tap-bios2",
     "VM_MAC[uefi]": "52:54:00:41:00:11",
     "VM_MAC[uefi2023]": "52:54:00:41:00:12",
     "VM_MAC[bios]": "52:54:00:41:00:21",
     "VM_MAC[uefi2]": "52:54:00:41:00:13",
+    "VM_MAC[uefi3]": "52:54:00:41:00:14",
+    "VM_MAC[bios2]": "52:54:00:41:00:22",
     "VM_UUID[uefi]": "4c414200-0000-4000-8000-000000000011",
     "VM_UUID[uefi2023]": "4c414200-0000-4000-8000-000000000012",
     "VM_UUID[bios]": "4c414200-0000-4000-8000-000000000021",
     "VM_UUID[uefi2]": "4c414200-0000-4000-8000-000000000013",
+    "VM_UUID[uefi3]": "4c414200-0000-4000-8000-000000000014",
+    "VM_UUID[bios2]": "4c414200-0000-4000-8000-000000000022",
     "VM_VNC[uefi]": "1",
     "VM_VNC[uefi2023]": "2",
     "VM_VNC[bios]": "3",
     "VM_VNC[uefi2]": "4",
+    "VM_VNC[uefi3]": "5",
+    "VM_VNC[bios2]": "6",
 }
-LAB_VMS = ("uefi", "uefi2023", "bios", "uefi2")
+LAB_VMS = ("uefi", "uefi2023", "bios", "uefi2", "uefi3", "bios2")
 # Every value that must differ between two lab networks.
 UNIQUE = [
     "BRIDGE", "SERVER_IP", "SUBNET", "RUN_DIR", "DHCP_NETNS", "DHCP_VETH", "DHCP_IP",
@@ -114,6 +122,10 @@ class LabNetworkNamesTest(unittest.TestCase):
             "VM_UUID[uefi]": "4c414200-0000-4000-8000-000000010011", "VM_VNC[bios]": "13",
             "VM_TAP[uefi2]": "tap1-uefi2", "VM_MAC[uefi2]": "52:54:00:42:00:13",
             "VM_UUID[uefi2]": "4c414200-0000-4000-8000-000000010013", "VM_VNC[uefi2]": "14",
+            "VM_TAP[uefi3]": "tap1-uefi3", "VM_MAC[uefi3]": "52:54:00:42:00:14",
+            "VM_UUID[uefi3]": "4c414200-0000-4000-8000-000000010014", "VM_VNC[uefi3]": "15",
+            "VM_TAP[bios2]": "tap1-bios2", "VM_MAC[bios2]": "52:54:00:42:00:22",
+            "VM_UUID[bios2]": "4c414200-0000-4000-8000-000000010022", "VM_VNC[bios2]": "16",
         }
         for name, value in want.items():
             self.assertEqual(got[name], value, name)
@@ -126,11 +138,17 @@ class LabNetworkNamesTest(unittest.TestCase):
                 seen = [re.sub(r"^.*/deployarr-lab", "", nets[n][name]) if name == "VM_HOME" else nets[n][name]
                         for n in range(9)]
                 self.assertEqual(len(set(seen)), 9, seen)
+        # No VM repeats a value of another VM, on its own lab network or on
+        # another one.
+        for kind in ("TAP", "MAC", "UUID", "VNC"):
+            with self.subTest(kind=kind):
+                seen = [got[f"VM_{kind}[{vm}]"] for got in nets.values() for vm in LAB_VMS]
+                self.assertEqual(len(set(seen)), 9 * len(LAB_VMS), sorted(seen))
         for n, got in nets.items():
             for name in INTERFACES:
                 self.assertLessEqual(len(got[name].encode()), 15, (n, name, got[name]))
             for vm in LAB_VMS:
-                self.assertRegex(got[f"VM_MAC[{vm}]"], r"^52:54:00:4[1-9]:00:(11|12|13|21)$")
+                self.assertRegex(got[f"VM_MAC[{vm}]"], r"^52:54:00:4[1-9]:00:(11|12|13|14|21|22)$")
                 self.assertRegex(got[f"VM_UUID[{vm}]"], r"^4c414200-0000-4000-8000-[0-9a-f]{12}$")
             self.assertTrue(got["SUBNET"].startswith(f"10.{41 + n}."))
 
@@ -140,16 +158,18 @@ class LabNetworkNamesTest(unittest.TestCase):
             'for vm in "${VMS[@]}"; do '
             'echo "$vm ${VM_FIRMWARE[$vm]} ${VM_TAP[$vm]:+tap} ${VM_MAC[$vm]:+mac} ${VM_UUID[$vm]:+uuid} '
             '${VM_VNC[$vm]:+vnc}"; done; '
-            '[[ ${VM_VARS[uefi2]} == "${VM_VARS[uefi]}" ]] && echo same-vars'
+            '[[ ${VM_VARS[uefi2]} == "${VM_VARS[uefi]}" && ${VM_VARS[uefi3]} == "${VM_VARS[uefi]}" ]] && echo same-vars'
         )
         result, _ = bash(script)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "uefi uefi2023 bios uefi2",
+            "uefi uefi2023 bios uefi2 uefi3 bios2",
             "uefi uefi tap mac uuid vnc",
             "uefi2023 uefi tap mac uuid vnc",
             "bios bios tap mac uuid vnc",
             "uefi2 uefi tap mac uuid vnc",
+            "uefi3 uefi tap mac uuid vnc",
+            "bios2 bios tap mac uuid vnc",
             "same-vars",
         ])
 
@@ -178,6 +198,9 @@ PGREP = """\
 113 qemu-system-x86_64 -name deployarr-lab4-bios -smp cpus=3,cores=3 -m size=3G
 114 qemu-system-x86_64 -name deployarr-lab-uefi20 -m 1024
 115 qemu-system-x86_64 -name deployarr-lab-uefi -smp cores=2 -m 1T
+116 qemu-system-x86_64 -name deployarr-lab-uefi3 -smp 1 -m 1024 -uuid x
+117 qemu-system-x86_64 -name deployarr-lab5-bios2 -smp 1 -m 1024 -uuid x
+118 qemu-system-x86_64 -name deployarr-lab-bios20 -m 1024
 """
 
 
@@ -199,6 +222,8 @@ class LabVmsTest(unittest.TestCase):
             "4 bios 113 3072 3",
             # Values that it cannot read count as VM_MEM_MIB and VM_CORES.
             "0 uefi 115 4096 2",
+            "0 uefi3 116 1024 1",
+            "5 bios2 117 1024 1",
         ])
 
 
@@ -242,6 +267,21 @@ class LabRoomTest(unittest.TestCase):
     def test_the_check_of_four_winpe_vms_fits(self):
         result = self.room(15428, 6, "", 4 * 2048, 4 * 1)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_the_vms_fill_the_lab_host_at_the_winpe_size(self):
+        n = len(LAB_VMS)
+        result = self.room(15428, 6, "", n * 1024, n)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        # One VM more does not fit, and neither does the check of all the VMs
+        # beside a VM that runs.
+        result = self.room(15428, 6, sized(n, 1024, 1), 1024, 1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("6 lab VMs run, so 7236 MiB and 0 cores are free, and the start needs 1024 MiB and 1 core.",
+                      result.stderr)
+        result = self.room(15428, 6, sized(1, 1024, 1), n * 1024, n)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("1 lab VM runs, so 12356 MiB and 5 cores are free, and the start needs 6144 MiB and 6 cores.",
+                      result.stderr)
 
     def test_a_deployment_vm_fits_beside_four_winpe_vms(self):
         result = self.room(15428, 6, sized(4, 2048, 1), 4096, 2)
@@ -299,7 +339,7 @@ class LabRoomTest(unittest.TestCase):
             env={**{k: v for k, v in os.environ.items() if k != "LAB_NET"}, "HOME": "/nonexistent"},
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("7 lab VMs run", result.stderr)
+        self.assertIn("9 lab VMs run", result.stderr)
 
 
 class LabSizeCheckTest(unittest.TestCase):

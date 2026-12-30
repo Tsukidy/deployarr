@@ -16,7 +16,7 @@
 # VM_MEM_MIB or VM_CORES.
 lab_vms() {
     local pid rest net vm word prev mem cores n
-    local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2|uefi2023|bios)( |$)'
+    local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2|uefi3|uefi2023|bios|bios2)( |$)'
     local mem_re='^(size=)?([0-9]+)([MmGg]?)(,|$)'
     local cores_re='^(cpus=)?([0-9]+)(,|$)'
     local -a words
