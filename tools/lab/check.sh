@@ -17,9 +17,9 @@
 # - the PXE prototype answers it on port 4011
 # - a UEFI VM refuses an unsigned boot program, so Secure Boot is on
 #
-# Usage: sudo [env LAB_NET=<n>] tools/lab/check.sh [uefi] [uefi2023] [bios] [uefi2]
+# Usage: sudo [env LAB_NET=<n>] tools/lab/check.sh [uefi] [uefi2023] [bios] [uefi2] [uefi3] [bios2]
 # Run "sudo tools/lab/network.sh up" first. LAB_CHECK_SECONDS sets how long
-# each VM runs, 60 by default. With no VM names, the check boots all four
+# each VM runs, 60 by default. With no VM names, the check boots all six
 # VMs. Each VM gets the memory and cores that WINPE_MEM_MIB and WINPE_CORES in
 # lab.conf set, because it only network-boots. LAB_MEM_MIB and LAB_CORES, given
 # through sudo env, set another size for every VM. The check stops on a value
@@ -53,7 +53,7 @@ source "$here/lib.sh"
 unset LAB_DISK_FIRST
 unset LAB_BOOT_ISO
 # The check starts each VM without a balloon device, so a caller's LAB_BALLOON
-# never reaches vm.sh. With LAB_BALLOON=1, vm.sh refuses to start the bios VM.
+# never reaches vm.sh. With LAB_BALLOON=1, vm.sh refuses to start a BIOS VM.
 unset LAB_BALLOON
 
 die() {
@@ -61,7 +61,7 @@ die() {
     exit 1
 }
 
-usage="Usage: sudo [env LAB_NET=<n>] $0 [uefi] [uefi2023] [bios] [uefi2]"
+usage="Usage: sudo [env LAB_NET=<n>] $0 [uefi] [uefi2023] [bios] [uefi2] [uefi3] [bios2]"
 checked=()
 for vm in "$@"; do
     [[ -n ${VM_FIRMWARE[$vm]:-} ]] || { echo "$usage" >&2; exit 2; }
@@ -82,7 +82,7 @@ out_dir=$(lab_check_out) || exit 2
 
 # This lab network's VMs, and no other network's. Every UEFI VM's swtpm
 # socket path holds its QEMU name, so the pattern starts at QEMU's own name.
-own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2|uefi2023|bios)( |\$)"
+own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2|uefi3|uefi2023|bios|bios2)( |\$)"
 
 # A hold by another lab network also keeps this network down, so its message
 # comes before the ones that say to run network.sh up. The check under the

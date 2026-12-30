@@ -11,12 +11,12 @@ import unittest
 from unittest import mock
 
 import test_vm
-from test_vm import HELD, HERE, VMS, devices
+from test_vm import BIOS_VMS, HELD, HERE, VMS, devices, net_device
 
-UEFI = ("uefi", "uefi2023", "uefi2")
+UEFI = ("uefi", "uefi2023", "uefi2", "uefi3")
 ON = "LAB_BALLOON=1, so {} runs with a virtio-balloon-pci device."
 BAD = "LAB_BALLOON must be 1 or empty, not '{}'."
-BIOS = "LAB_BALLOON=1 works only for the UEFI VMs, not for bios."
+BIOS = "LAB_BALLOON=1 works only for the UEFI VMs, not for {}."
 TMP = re.escape(tempfile.gettempdir()) + r"/[^/,]+"
 
 
@@ -66,7 +66,7 @@ class VmBalloonTest(unittest.TestCase):
 
     def test_unset_or_empty_adds_nothing(self):
         for vm in VMS:
-            net = "e1000" if vm == "bios" else "virtio-net-pci"
+            net = net_device(vm)
             for value in (None, ""):
                 with self.subTest(vm=vm, value=value):
                     result, args, _ = run_vm(vm, value)
@@ -75,13 +75,15 @@ class VmBalloonTest(unittest.TestCase):
                     self.assertEqual(balloon_lines(result.stderr), [])
 
     def test_bios_stops_before_it_starts_anything(self):
-        result, args, ran = run_vm("bios", "1", prepare=False)
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stderr.splitlines(), [BIOS])
-        self.assertEqual(result.stdout, "")
-        self.assertIsNone(args)
-        self.assertEqual(ran, set())
-        self.assertFalse(result.lab_exists)
+        for vm in BIOS_VMS:
+            with self.subTest(vm=vm):
+                result, args, ran = run_vm(vm, "1", prepare=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr.splitlines(), [BIOS.format(vm)])
+                self.assertEqual(result.stdout, "")
+                self.assertIsNone(args)
+                self.assertEqual(ran, set())
+                self.assertFalse(result.lab_exists)
 
     def test_a_bad_value_starts_nothing(self):
         for vm in VMS:
