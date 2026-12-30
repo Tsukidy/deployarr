@@ -16,14 +16,6 @@ use crate::variable::VarName;
 /// The variable that names the PC, as in MDT.
 pub const COMPUTER_NAME_VAR: &str = "OSDComputerName";
 
-/// The variable that names the local admin account of a `ReadyToUse`
-/// deployment. Only the server sets it.
-pub const LOCAL_ADMIN_NAME_VAR: &str = "LocalAdminName";
-
-/// The secret variable that holds the local admin account's password. Only
-/// the server sets it.
-pub const LOCAL_ADMIN_PASSWORD_VAR: &str = "LocalAdminPassword";
-
 /// The variable that holds a deployment's [`EndState`].
 const END_STATE_VAR: &str = "EndState";
 
@@ -43,6 +35,14 @@ const WORKGROUP: &str = "WORKGROUP";
 
 /// The name of Windows' built-in Administrator account on an English image.
 const BUILT_IN_ADMINISTRATOR: &str = "Administrator";
+
+/// The variable that names the local admin account of a `ReadyToUse`
+/// deployment. Only the server sets it.
+pub const LOCAL_ADMIN_NAME_VAR: &str = "LocalAdminName";
+
+/// The secret variable that holds the local admin account's password. Only
+/// the server sets it.
+pub const LOCAL_ADMIN_PASSWORD_VAR: &str = "LocalAdminPassword";
 
 /// The local admin account that a `ReadyToUse` deployment creates. It has no
 /// `Debug`, because it holds the PC's password.
@@ -147,6 +147,26 @@ fn ready_to_use(xml: &mut Xml, vars: &Vars, admin: LocalAdmin<'_>) -> Result<(),
     Ok(())
 }
 
+/// The end state that the `EndState` variable holds, or `None` when it is
+/// unset or empty. Pure.
+///
+/// # Errors
+///
+/// An [`UnattendError`] when it holds anything but `ReadyToUse` or
+/// `CustomerOobe`.
+pub fn end_state(vars: &Vars) -> Result<Option<EndState>, UnattendError> {
+    if text(vars, END_STATE_VAR)?.is_none() {
+        return Ok(None);
+    }
+    let allowed = &["ReadyToUse", "CustomerOobe"];
+    Ok(Some(
+        match one_of(vars, END_STATE_VAR, allowed, "ReadyToUse")? {
+            "CustomerOobe" => EndState::CustomerOobe,
+            _ => EndState::ReadyToUse,
+        },
+    ))
+}
+
 /// Checks the variables that decide the unattend file and the end of a
 /// deployment. Pure. The server calls it with the deployment's variables,
 /// after the sequence's defaults and before the disk changes.
@@ -172,26 +192,6 @@ pub fn check_deployment_vars(
     }
     one_of(vars, JOIN_PROFILE_VAR, &["Workgroup"], "Workgroup")?;
     check_oobe_vars(vars)
-}
-
-/// The end state that the `EndState` variable holds, or `None` when it is
-/// unset or empty. Pure.
-///
-/// # Errors
-///
-/// An [`UnattendError`] when it holds anything but `ReadyToUse` or
-/// `CustomerOobe`.
-pub fn end_state(vars: &Vars) -> Result<Option<EndState>, UnattendError> {
-    if text(vars, END_STATE_VAR)?.is_none() {
-        return Ok(None);
-    }
-    let allowed = &["ReadyToUse", "CustomerOobe"];
-    Ok(Some(
-        match one_of(vars, END_STATE_VAR, allowed, "ReadyToUse")? {
-            "CustomerOobe" => EndState::CustomerOobe,
-            _ => EndState::ReadyToUse,
-        },
-    ))
 }
 
 /// Checks the variables that take only fixed values: `true` or `false` for
