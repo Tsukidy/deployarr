@@ -4,9 +4,9 @@ This page records whether a Windows 11 24H2 image has inbox drivers for virtio d
 
 ## The lab's image was not read
 
-- The ESD stands in for the lab's Windows 11 ISO, `Windows11_Client_x64_en-us_26300_9457.iso`, which this page did not read. [6. Get the Windows files](../lab-setup.md#6-get-the-windows-files) gives that ISO's builds. Its `install.wim` is build 26300.9457, and index 1 of its `boot.wim` is build 26100.9457.
+- The ESD stands in for the lab's Windows 11 ISO, `Windows11_Client_x64_en-us_26300_9457.iso`, which this page did not read. [6. Get the Windows files](../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) gives that ISO's builds. Its `install.wim` is build 26300.9457, and index 1 of its `boot.wim` is build 26100.9457.
 - The ESD's images are build 26100.4349. So the stand-in's WinPE is the same build, 26100, as the lab's WinPE, at an earlier service build, 4349 against 9457. Its Home and Pro are an earlier build than the lab's, 26100 against 26300.
-- An agent fetches the lab's ISO only from a link that a person gives it ([6. Get the Windows files](../lab-setup.md#6-get-the-windows-files)). The owner chose this ESD as a same-release stand-in in the [Owner input comment on #615](https://github.com/Tsukidy/deployarr/issues/615#issuecomment-7578252119).
+- An agent fetches the lab's ISO only from a link that a person gives it ([6. Get the Windows files](../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders)). The owner chose this ESD as a same-release stand-in in the [Owner input comment on #615](https://github.com/Tsukidy/deployarr/issues/615#issuecomment-7578252119).
 - Any claim about the lab's own Windows 11 ISO that rests on this page is inferred.
 
 ## Sources

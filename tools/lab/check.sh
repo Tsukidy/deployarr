@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
 # Checks the PXE lab and collects the evidence in one zip.
-# See docs/lab-setup.md.
+# See docs/lab/setup.md.
 #
 # It checks that the host's CPU has the processor features that Windows 11
 # needs, because the VMs run with -cpu host under KVM. It checks under TCG
 # too, where the VMs do not see the host's CPU.
 #
-# It checks that every package that step 1 of docs/lab-setup.md installs is
+# It checks that every package that step 1 of docs/lab/setup.md installs is
 # installed. tools/lab/packages.txt lists them.
 #
 # It boots each lab VM to its network boot while the PXE prototype runs, and
@@ -32,7 +32,7 @@
 # LAB_NET=<n> checks lab network <n>, whose PXE prototype runs in that
 # network's namespace. The check refuses to start when the host has no room
 # for its VMs, or while another lab network holds the host for a timing run.
-# See "Run several lab networks" in docs/lab-setup.md.
+# See "Run several lab networks" in docs/lab/networks.md.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -89,7 +89,7 @@ own_vms="^qemu-system-x86_64 (.* )?-name $VM_PREFIX-(uefi|uefi2|uefi3|uefi2023|b
 # lock below still decides.
 lab_check_hold || exit 1
 for tool in dumpcap tshark qemu-system-x86_64 swtpm python3; do
-    command -v "$tool" >/dev/null || die "Missing $tool. Install the packages in docs/lab-setup.md."
+    command -v "$tool" >/dev/null || die "Missing $tool. Install the packages in docs/lab/setup.md."
 done
 for vm in "${checked[@]}"; do
     ip link show "${VM_TAP[$vm]}" >/dev/null 2>&1 || die "Run $LAB_SUDO tools/lab/network.sh up first."
@@ -109,7 +109,7 @@ fi
 # which is uefi2023, so the check requires the file only when it boots one.
 for vm in "${checked[@]}"; do
     if [[ ${VM_VARS[$vm]:-} == "$OVMF_VARS_WIN23" && ! -f $OVMF_VARS_WIN23 ]]; then
-        die "Missing $OVMF_VARS_WIN23. docs/lab-setup.md says how to create it."
+        die "Missing $OVMF_VARS_WIN23. docs/lab/setup.md says how to create it."
     fi
 done
 if pgrep -f "$own_vms" >/dev/null; then
@@ -245,7 +245,7 @@ read_capture -Y dhcp -T fields -E separator=/t -E occurrence=f \
     echo "os=$(. /etc/os-release && echo "$PRETTY_NAME")"
     echo "cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
     echo "kvm=$([[ -e /dev/kvm ]] && echo yes || echo no)"
-    # packages.txt lists the packages of step 1 in docs/lab-setup.md, and
+    # packages.txt lists the packages of step 1 in docs/lab/setup.md, and
     # check_summary.py fails for each one written as missing. dpkg-query also
     # finds a package that was removed and kept its configuration, so only the
     # status "installed" counts.

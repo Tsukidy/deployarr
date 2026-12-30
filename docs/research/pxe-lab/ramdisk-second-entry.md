@@ -264,7 +264,7 @@ Each capture has a `tshark -V` decode of its DHCP packets next to it, with `-dhc
 The counts and hashes come from each run's `derived/capture-checks.txt` and `derived/summary.txt`.
 
 - The `dumpcap` logs report no dropped packets.
-- The TFTP data check from [Run an experiment](../../lab-setup.md#run-an-experiment) prints nothing for the full and the committed captures. The raw payload filter `udp.payload[0:2] == 00:03` and the IPv6 fragment filter also match no packet (`data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The data check printed nothing again for each repository copy on 2026-12-17.
+- The TFTP data check from [Run an experiment](../../lab/pxe-experiment.md#check-and-commit-a-capture) prints nothing for the full and the committed captures. The raw payload filter `udp.payload[0:2] == 00:03` and the IPv6 fragment filter also match no packet (`data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The data check printed nothing again for each repository copy on 2026-12-17.
 - The RRQs in the committed captures of runs 3 and 4 name `\boot\boot2.sdi` twice, between the first and the second `\boot\x64\boot.wim`, and never `\boot\boot.sdi`.
 - No committed file's SHA-256 is in `tftp/manifest.txt`, `runs/571/stores/stores.sha256`, or any root's build file. `derived/commit-checks.txt` and `copy.sh` cover the 20 files that `copy.sh` copied, and `runs/571/last-frames/checks.txt` covers the four last frames. No store is committed.
 

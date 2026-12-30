@@ -136,7 +136,7 @@ The times are UTC and come from each run's `times.txt`. `loader+30` stops a run 
 - `tools/lab/lab.conf` adds the table's name, `ISOLATE_TABLE`.
 - `tools/lab/vm.sh` changes a comment.
 
-The prototype is not in the diff. The table drops no packet between the ports of `br-lab` ([4. Start the lab network](../../lab-setup.md#4-start-the-lab-network)), and every run made the same requests in the same order as #346's run of its source store ([The uefi2023 VM](#the-uefi2023-vm)).
+The prototype is not in the diff. The table drops no packet between the ports of `br-lab` ([4. Start the lab network](../../lab/setup.md#4-start-the-lab-network)), and every run made the same requests in the same order as #346's run of its source store ([The uefi2023 VM](#the-uefi2023-vm)).
 
 ### The TFTP roots
 
@@ -353,7 +353,7 @@ bash $R/tools/host.sh after
 bash $R/tools/baseline.sh $R/host/baseline-after.txt ~/deployarr-lab/runs/349/host/baseline-3-ce47620.txt
 ```
 
-`host.sh after` wrote the same network status, versions, firmware, TFTP manifest check, lab VM folder listing, and tool check as `host.sh before`. `run.sh` starts the prototype, the capture, and the VM as #346's does, in the order that [Run an experiment](../../lab-setup.md#run-an-experiment) gives.
+`host.sh after` wrote the same network status, versions, firmware, TFTP manifest check, lab VM folder listing, and tool check as `host.sh before`. `run.sh` starts the prototype, the capture, and the VM as #346's does, in the order that [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) gives.
 
 ## What is inferred
 

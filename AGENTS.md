@@ -19,7 +19,7 @@ The repository holds the design documents and the Cargo workspace. The server an
 | `wit/` | The add-on API, and the breaking changes that wait for its next level |
 | `xtask/` | Build tooling, run as `cargo xtask` |
 | `docs/research/`, `tools/re/` | What MDT, ConfigMgr, WinPE, Windows images, and other products' add-on systems do, and what the lab runs showed. [Research index](docs/research/README.md) lists each page with the question it answers. Read `tools/re/README.md` before you use `rea`, `ilspycmd`, or the other research tools. |
-| `docs/lab-setup.md`, `tools/lab/` | How to build the PXE lab, and the scripts that run its network and VMs and check it |
+| `docs/lab-setup.md`, `tools/lab/` | The index of the PXE lab guide in `docs/lab/`, and the scripts that run the lab and check it |
 | `docs/agents/` | The issue workflow: the tracker operations, how to take a ticket, the labels and triage, the agent brief and ticket layouts, how to write tickets, and the CI checks |
 | `docs/agents/context-map.md` | Which doc sections to read for each crate and kind of work |
 | `.out-of-scope/` | One page per rejected enhancement, with the reason. Its README gives the format. |
@@ -72,12 +72,12 @@ Several agents can work in this repository at once. Each one delivers its work t
 
 - Do not commit to `main` directly. Work on your own branch, made from the latest `main`.
 - Open your pull request into `main` as a draft. Keep each pull request to one change. CI runs on drafts, and GitHub does not merge a draft.
-- Mark the pull request ready for review as your last step. Before that, run every review you planned and push its fixes, fill in the template for the final diff, and wait for CI to pass on the last commit. The owner reads ready for review as ready to merge.
+- Mark the pull request ready for review and merge it as your last step. Before that, run every review you planned and push its fixes, fill in the template for the final diff, and wait for CI to pass on the last commit.
 - Read [Reviews and agents](docs/agents/reviews-and-agents.md) before you plan a pull request review or start a subagent or a workflow agent.
 - To change a pull request after you mark it ready, convert it back to a draft first. Mark it ready again when you finish.
 - If your session ends before the work is done, leave the pull request as a draft and say in its body what remains.
 - Fill in the [pull request template](.github/pull_request_template.md). Open it first, because its comments say what each section holds. Removed text lists each line of `main` that the diff deletes, shortens, or rewrites.
-- The repository owner merges pull requests with squash and merge. The repository setting "Automatically delete head branches" is on, so GitHub deletes a pull request's branch when it is merged. Do not delete branches yourself. An agent's GitHub access may not allow it anyway. If a merged branch is still there, tell the owner.
+- Merge your own pull request with squash and merge, as [Merge a pull request](docs/agents/issue-tracker.md#merge-a-pull-request) says. Do not stop at ready for review to ask the owner to merge it. Merge another session's pull request only when the owner asks. A session that works tickets also merges the green Dependabot pull requests. The repository setting "Automatically delete head branches" is on, so GitHub deletes a pull request's branch when it is merged. Do not delete branches yourself. An agent's GitHub access may not allow it anyway. If a merged branch is still there, tell the owner.
 - After your pull request is merged, start any follow-up work on a new branch from the latest `main`. If your session can push only to one branch, merge the latest `main` into that branch first, then open a new pull request. Do not rebase or force-push a branch that others may have fetched.
 - A closed pull request that was not merged leaves its branch behind. Tell the owner about it.
 

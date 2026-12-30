@@ -8,7 +8,7 @@ from pathlib import Path
 
 import check_summary
 
-LAB_SETUP = Path(__file__).resolve().parents[2] / "docs" / "lab-setup.md"
+LAB_SETUP = Path(__file__).resolve().parents[2] / "docs" / "lab" / "setup.md"
 
 UEFI = ("52:54:00:41:00:11", "4c414200-0000-4000-8000-000000000011")
 UEFI2023 = ("52:54:00:41:00:12", "4c414200-0000-4000-8000-000000000012")
@@ -67,7 +67,7 @@ def versions(missing=()):
 
 
 def step_1_packages():
-    """The packages of the apt-get install command in step 1 of docs/lab-setup.md."""
+    """The packages of the apt-get install command in step 1 of docs/lab/setup.md."""
     text = LAB_SETUP.read_text()
     section = text.split("\n## 1. Install the packages\n", 1)[1].split("\n## ", 1)[0]
     commands = re.findall(r"^sudo .*apt-get install -y (.+)$", section, re.MULTILINE)
@@ -211,7 +211,7 @@ class CheckSummaryTest(unittest.TestCase):
 class PackageListTest(unittest.TestCase):
     def test_the_check_lists_the_packages_of_step_1(self):
         # check.sh and check_summary.py read packages.txt. A package added to
-        # step 1 of docs/lab-setup.md and not to packages.txt, or the other
+        # step 1 of docs/lab/setup.md and not to packages.txt, or the other
         # way round, fails here.
         self.assertEqual(check_summary.packages(), step_1_packages())
 
