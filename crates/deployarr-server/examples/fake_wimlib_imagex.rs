@@ -7,12 +7,15 @@
 //!
 //! - `info <file> --extract-xml=<file> --quiet`
 //! - `export <file> <index> <new file> --compress=LZX --quiet`
+//! - the same `export` with `--boot` before `--compress=LZX`
+//! - `update <file> 1 "--command=add --no-acls \"<folder>\" /" --quiet`
 //! - `verify <file> --quiet`
 //! - `dir <file> 1 --path=<path>`, with `--one-file-only`, or with
 //!   `--one-file-only --detailed`
 //!
 //! An export of an image whose XML holds `<FAIL/>` writes part of the new
-//! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
+//! file and fails. An `update` of an image whose XML holds `<FULL/>` fails. A
+//! `verify` of a file that holds `<DAMAGED/>` fails, and one
 //! of a file that holds `<HANG/>` runs for 10 minutes. With `<CRASH/>` it ends
 //! with no exit code of its own, and with `<NOMEMORY/>` with the code that
 //! wimlib has for that. An image holds the files that its XML lists as
@@ -21,6 +24,7 @@
 //! serve the tests of the module that runs a tool.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -35,6 +39,16 @@ fn main() -> ExitCode {
         ["export", image, index, output, "--compress=LZX", "--quiet"] => {
             export(image, index, output)
         }
+        [
+            "export",
+            image,
+            index,
+            output,
+            "--boot",
+            "--compress=LZX",
+            "--quiet",
+        ] => export(image, index, output),
+        ["update", image, "1", command, "--quiet"] => update(image, command),
         ["verify", image, "--quiet"] => verify(image),
         ["dir", image, "1", path, options @ ..] => {
             match path.strip_prefix("--path=").map(|path| find(image, path)) {
@@ -118,6 +132,38 @@ fn export(image: &str, index: &str, output: &str) -> Result<(), String> {
     )?;
     if edition.contains("<FAIL/>") {
         return Err("the export of a broken image failed".to_owned());
+    }
+    Ok(())
+}
+
+/// Adds the path and the size of each file below the folder that `command`
+/// names.
+fn update(image: &str, command: &str) -> Result<(), String> {
+    let xml = read(image)?;
+    if xml.contains("<FULL/>") {
+        return Err("the update of a full disk failed".to_owned());
+    }
+    let folder = command
+        .strip_prefix("--command=add --no-acls \"")
+        .and_then(|rest| rest.strip_suffix("\" /"))
+        .ok_or_else(|| format!("unknown option {command}"))?;
+    let mut files = String::new();
+    add(Path::new(folder), "", &mut files).map_err(|error| format!("{folder}: {error}"))?;
+    let (edition, rest) = xml.split_once("</IMAGE>").ok_or("no image")?;
+    std::fs::remove_file(image).map_err(|error| format!("{image}: {error}"))?;
+    write(image, &format!("{edition}{files}</IMAGE>{rest}"))
+}
+
+fn add(folder: &Path, prefix: &str, files: &mut String) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let path = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            add(&entry.path(), &path, files)?;
+        } else {
+            let size = entry.metadata()?.len();
+            *files += &format!("<FILE PATH=\"{path}\" SIZE=\"{size}\"/>");
+        }
     }
     Ok(())
 }

@@ -49,6 +49,11 @@ pub struct Config {
     /// When the file leaves it out, it is the bare name `wimlib-imagex`,
     /// which the operating system looks up.
     pub wimlib_imagex: PathBuf,
+    /// The agent's executable, which a boot image build adds to the image. A
+    /// relative path in the file is relative to the folder of the file. When
+    /// the file leaves it out, it is `deployarr-agent.exe` beside the server's
+    /// executable.
+    pub agent_exe: PathBuf,
     /// The local admin account of each `ReadyToUse` deployment from WinPE.
     pub local_admin: LocalAdmin,
     /// Whether every user of the host can read the file that [`Config::load`]
@@ -117,6 +122,7 @@ struct File {
     #[serde(default)]
     readiness: ReadinessTables,
     wimlib_imagex: Option<PathBuf>,
+    agent_exe: Option<PathBuf>,
     local_admin_name: Option<String>,
     local_admin_password: Option<Password>,
 }
@@ -145,8 +151,8 @@ impl Config {
         })
     }
 
-    /// Parses config text. A relative `data_dir`, `ui_dir`, `driver_dir`, or
-    /// `wimlib_imagex` is joined to `base`.
+    /// Parses config text. A relative `data_dir`, `ui_dir`, `driver_dir`,
+    /// `wimlib_imagex`, or `agent_exe` is joined to `base`.
     pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
         let file: File = toml::from_str(text).map_err(|error| parse_error(error, text))?;
         if file.listen.is_empty() {
@@ -172,7 +178,7 @@ impl Config {
             admin_allow_remote: file.admin_allow_remote,
             ui_dir: match file.ui_dir {
                 Some(dir) => base.join(dir),
-                None => default_ui_dir()?,
+                None => beside_the_server("ui")?,
             },
             driver_dir: file.driver_dir.map(|dir| base.join(dir)),
             server_url,
@@ -182,6 +188,10 @@ impl Config {
                 // as a bare name when `base` is empty.
                 Some(path) => Path::new(".").join(base).join(path),
                 None => PathBuf::from("wimlib-imagex"),
+            },
+            agent_exe: match file.agent_exe {
+                Some(path) => base.join(path),
+                None => beside_the_server("deployarr-agent.exe")?,
             },
             local_admin: check_local_admin(file.local_admin_name, file.local_admin_password)?,
             readable_by_all: false,
@@ -332,11 +342,11 @@ fn same_name(a: &ServerName<'_>, b: &ServerName<'_>) -> bool {
     }
 }
 
-/// The folder `ui` beside the server's executable.
-fn default_ui_dir() -> anyhow::Result<PathBuf> {
+/// The path of `name` in the folder of the server's executable.
+fn beside_the_server(name: &str) -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe().context("find the server's executable")?;
     let folder = exe.parent().context("find the executable's folder")?;
-    Ok(folder.join("ui"))
+    Ok(folder.join(name))
 }
 
 #[cfg(test)]
@@ -509,6 +519,16 @@ mod tests {
         assert_eq!(default.ui_dir, exe.parent().unwrap().join("ui"));
         let named = Config::parse(&format!("{base}ui_dir = \"web\"\n"), Path::new("etc")).unwrap();
         assert_eq!(named.ui_dir, Path::new("etc").join("web"));
+    }
+
+    #[test]
+    fn the_agent_s_executable_is_beside_the_server_s_unless_the_file_names_one() {
+        let default = Config::parse(REQUIRED, Path::new("etc")).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(default.agent_exe, exe.with_file_name("deployarr-agent.exe"));
+        let text = format!("{REQUIRED}agent_exe = \"bin/agent.exe\"\n");
+        let named = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(named.agent_exe, Path::new("etc").join("bin/agent.exe"));
     }
 
     #[test]

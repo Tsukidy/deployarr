@@ -142,7 +142,7 @@ pub(crate) fn failed(error: ImportError) -> Response {
         // answer holds the message.
         ImportError::Failed(error) => {
             let message = format!("{error:#}");
-            error!(error = message, "an image import failed");
+            error!(error = message, "an image import or build failed");
             json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &Answer::Failed { message },

@@ -10,7 +10,7 @@ crates/
 	deployarr-inf      INF parser and hardware ID index
 	deployarr-smbios   SMBIOS table parser
 	deployarr-pxe      proxyDHCP and TFTP
-	deployarr-server   server binary
+	deployarr-server   server binary, which also builds the boot images
 	deployarr-agent    Windows agent binary
 	deployarr-ui       Leptos web UI
 	deployarr-addons   the add-on host. Its public items are `AddOnHost`, and the `Deps`
@@ -20,7 +20,7 @@ crates/
 wit/                 the add-on API: one WIT package per capability, levels.toml,
                      and PENDING_CHANGES.md
 addons/              the in-tree add-ons, each a crate built for wasm32-wasip2
-xtask/               boot image builds, packaging, and the
+xtask/               packaging, and the
                      `addon new`, `addon pack`, and `addon sign` commands
 ```
 

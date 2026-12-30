@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::*;
+use crate::boot_images::AgentFiles;
 use crate::config::LocalAdmin;
 use crate::content;
 use crate::drivers::DriverFolder;
@@ -149,7 +150,7 @@ impl Tool {
 
     /// Writes an image file with `editions` at `file`. A `.esd` file from
     /// the real tool is solid and LZMS.
-    fn write_image(self, file: &Path, editions: &[Edition]) {
+    pub(crate) fn write_image(self, file: &Path, editions: &[Edition]) {
         match self {
             Self::Fake => write_xml(file, editions, ""),
             #[cfg(target_os = "linux")]
@@ -186,7 +187,7 @@ impl Tool {
 /// edition holds what `fill` leaves in the folder that it gets, which is the
 /// same one for each edition.
 #[cfg(target_os = "linux")]
-fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
+pub(crate) fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
     let dir = file.with_extension("files");
     std::fs::create_dir(&dir).unwrap();
     let captured = file.with_extension("captured");
@@ -241,7 +242,7 @@ pub(crate) fn write_xml(file: &Path, editions: &[Edition], first: &str) {
 
 /// Runs the real `wimlib-imagex`, and returns what it wrote.
 #[cfg(target_os = "linux")]
-fn wimlib(args: &[impl AsRef<std::ffi::OsStr>]) -> String {
+pub(crate) fn wimlib(args: &[impl AsRef<std::ffi::OsStr>]) -> String {
     let output = std::process::Command::new("wimlib-imagex")
         .args(args)
         .output()
@@ -295,6 +296,15 @@ pub(crate) struct Api {
 
 impl Api {
     pub(crate) async fn new(program: PathBuf) -> Self {
+        Self::with_agent(program, |_| AgentFiles::default()).await
+    }
+
+    /// [`Api::new`] whose boot image builds take what `agent_files` gives for
+    /// the server's folder.
+    pub(crate) async fn with_agent(
+        program: PathBuf,
+        agent_files: impl FnOnce(&Path) -> AgentFiles,
+    ) -> Self {
         let dir = TestDir::create("os-images");
         let pool = db::open(dir.path()).await.unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -309,6 +319,7 @@ impl Api {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: program.clone(),
+            agent_files: agent_files(dir.path()),
             local_admin: LocalAdmin::default(),
         });
         Self {
