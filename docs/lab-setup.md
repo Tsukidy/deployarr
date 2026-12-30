@@ -1,6 +1,6 @@
 # Set up the PXE lab
 
-This page builds the lab that the PXE experiments in issues #27 to #32 run in. It is a how-to for the lab host. The [Test lab](roadmap.md#test-lab) section of the roadmap says what the lab must provide. Every step is safe to run again.
+This page builds the lab that every lab run and PXE experiment uses, and says how to run the M1 and M2 checks in it. It is a how-to for the lab host. The [Test lab](roadmap.md#test-lab) section of the roadmap says what the lab must provide. Every step is safe to run again.
 
 The lab has six VMs on an isolated bridge:
 
@@ -662,7 +662,7 @@ The lab tried 2048, 1536, 1024, and 768 MiB, from large to small, and booted the
 | `uefi2023` | WinPE shell | WinPE shell | WinPE shell | The same as `uefi` |
 | `bios` | WinPE shell | WinPE shell | WinPE shell | `boot.wim` loads, then WinPE stops with the stop code `WIN32K_CRITICAL_FAILURE (0x164)`. The VM restarts and boots from the network again, in a loop. |
 
-The smallest size that reached the WinPE shell is 1024 MiB for each type, so `lab.conf` sets `WINPE_MEM_MIB=1024`. No size below 768 MiB was tried. Then the four VMs PXE-booted at once, each with 1024 MiB and 1 core, and all four showed the WinPE shell at the same time. The lab host ran the measurement on 2026-12-22, with 6 CPUs, 15428 MiB of `MemTotal`, and QEMU 10.2.1. The UEFI error names the RAM disk that holds `boot.wim`, so measure again after a change to `boot.wim`.
+The smallest size that reached the WinPE shell is 1024 MiB for each type, so `lab.conf` sets `WINPE_MEM_MIB=1024`. No size below 768 MiB was tried. Then four lab VMs PXE-booted at once, each with 1024 MiB and 1 core, and all four showed the WinPE shell at the same time. The lab host ran the measurement on 2026-12-22, with 6 CPUs, 15428 MiB of `MemTotal`, and QEMU 10.2.1. The UEFI error names the RAM disk that holds `boot.wim`, so measure again after a change to `boot.wim`.
 
 ## Turn on the uplink
 
@@ -1247,7 +1247,13 @@ These commands call the [admin API](architecture/server.md#admin-api) from the l
 
 	The error `the server has no pre-staged record for the MAC addresses that the agent sent` names those addresses. Compare them with the record.
 
-[Carry files out of the M1 VM](#carry-files-out-of-the-m1-vm) says how to bring the agent's log to the host. The agent also sends the server its log at the end of the run, but the admin API has no route that reads it yet.
+The agent sends the server its log at the end of the run. Read it on the lab host through the [admin API](architecture/server.md#admin-api), with the deployment's ID in place of `<id>` (inferred, not run):
+
+```bash
+curl --cacert ~/deployarr-m2-server/ca.pem 'https://127.0.0.1:8443/api/v1/admin/deployments/<id>/log'
+```
+
+The answer is 404 until the agent has sent its log. [Carry files out of the M1 VM](#carry-files-out-of-the-m1-vm) says how to bring other files to the host, or the agent's log from a run that sent none.
 
 ## Carry files out of the M1 VM
 

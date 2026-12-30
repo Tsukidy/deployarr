@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::content::Store;
 use crate::os_images::tests::{
-    ADMIN, ARM64, Api, Edition, LOOPBACK, PRO, REMOTE, Tool, WINPE, with_each_tool, write_xml,
+    ADMIN, ARM64, Api, Edition, FAILED_INFOS, LOOPBACK, PRO, REMOTE, Tool, WINPE,
+    assert_failed_info, with_each_tool, write_xml,
 };
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
 
@@ -254,6 +255,22 @@ async fn a_base_that_the_tool_cannot_check_or_list_is_not_stored() {
         let message = answer["failed"]["message"].as_str().unwrap();
         assert!(message.contains(found), "{message}");
         assert!(!message.contains("damaged"), "{message}");
+        assert_eq!(bases(&api).await, [] as [Value; 0]);
+        assert_eq!(api.blobs(), 0);
+        assert_eq!(api.temporary_files(), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_info_that_found_no_fault_with_the_file_answers_500() {
+    for (marker, output) in FAILED_INFOS {
+        let api = Api::new(fake_wimlib_imagex()).await;
+        let file = api.dir.path().join("winpe.wim");
+        write_xml(&file, &[WINPE], marker);
+
+        let (status, answer) = import_base(&api, &file, "base").await;
+
+        assert_failed_info(status, &answer, output);
         assert_eq!(bases(&api).await, [] as [Value; 0]);
         assert_eq!(api.blobs(), 0);
         assert_eq!(api.temporary_files(), 0);

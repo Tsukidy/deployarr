@@ -17,7 +17,7 @@ fn bind_with_reuse(address: Ipv4Addr) -> io::Result<()> {
 
 #[test]
 fn port_67_binds_on_the_interface_address_and_refuses_a_second_bind() {
-    let address = Ipv4Addr::new(127, 0, 0, 5);
+    let address = loopback_address();
     let server = Server::bind(&[interface("lo", &[address])], true).unwrap();
     for endpoint in &server.endpoints {
         assert!(endpoint.broadcasts.is_none());
@@ -36,21 +36,21 @@ fn port_67_binds_on_the_interface_address_and_refuses_a_second_bind() {
 
 #[test]
 fn a_held_port_67_fails_the_bind_with_the_address_the_port_and_the_system_error() {
-    let address = Ipv4Addr::new(127, 0, 0, 6);
+    let address = loopback_address();
     let _held = UdpSocket::bind((address, 67)).unwrap();
     assert_bind_fails("lo", address, 67);
 }
 
 #[test]
 fn the_setting_that_skips_port_67_binds_no_port_67_socket() {
-    let address = Ipv4Addr::new(127, 0, 0, 7);
+    let address = loopback_address();
     let _server = Server::bind(&[interface("lo", &[address])], false).unwrap();
     UdpSocket::bind((address, 67)).unwrap();
 }
 
 #[test]
 fn a_unicast_to_port_67_gets_the_offer() {
-    let address = Ipv4Addr::new(127, 0, 0, 8);
+    let address = loopback_address();
     start(
         Server::bind(&[interface("lo", &[address])], true).unwrap(),
         |_| ready(Decision::Boot),

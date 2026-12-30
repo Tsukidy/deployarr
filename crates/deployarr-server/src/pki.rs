@@ -343,7 +343,7 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn create_private_dir_all(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .mode(0o700)
@@ -352,8 +352,43 @@ fn create_private_dir_all(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir_all(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir_all(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)
+}
+
+/// Whether the mode of `path` gives the group or other users any right.
+/// Always `false` on Windows, where the server does not check.
+#[cfg(unix)]
+pub(crate) fn others_have_rights(path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(fs::metadata(path)?.permissions().mode() & 0o077 != 0)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn others_have_rights(_path: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// Gives `path` the mode `mode` when its own mode gives the group or other
+/// users any right. The error names `path`.
+#[cfg(unix)]
+pub(crate) fn make_private(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if others_have_rights(path)? {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("set the mode of {} to {mode:o}: {error}", path.display()),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// On Windows the files inherit the data folder's permissions.
+#[cfg(not(unix))]
+pub(crate) fn make_private(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
 }
 
 fn create_file(path: &Path, secret: bool) -> io::Result<fs::File> {

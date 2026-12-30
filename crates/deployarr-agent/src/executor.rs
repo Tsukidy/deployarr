@@ -23,6 +23,7 @@
 //! text can hold a secret.
 
 use std::io;
+use std::iter;
 use std::path::PathBuf;
 
 use deployarr_core::action::{ExitCodes, ReadinessChecks, RestartTarget, SecretRef};
@@ -347,8 +348,9 @@ impl<C: ContentSource> Executor for WinPeExecutor<C> {
 }
 
 /// Compares the PC's facts with the checks of a `CheckReadiness` step, logs
-/// each check, and sets its variables. The step runs every check before it
-/// fails, so its log shows all that is wrong with the PC.
+/// each check, and sets its variables. When the disk check found several
+/// possible targets, a line for each one follows. The step runs every check
+/// before it fails, so its log shows all that is wrong with the PC.
 fn check_readiness(
     checks: &ReadinessChecks,
     gathered: &Gathered,
@@ -364,15 +366,16 @@ fn check_readiness(
     };
     let mut failed = Vec::new();
     for check in &checked {
-        let line = check.line();
         let severity = match check.result {
             CheckResult::Passed | CheckResult::Off => Severity::Info,
             CheckResult::Warned => Severity::Warning,
             CheckResult::Failed => Severity::Error,
         };
-        vars.log(severity, &*line);
-        if check.result == CheckResult::Failed {
-            failed.push(line);
+        for line in iter::once(check.line()).chain(check.targets.iter().cloned()) {
+            vars.log(severity, &*line);
+            if check.result == CheckResult::Failed {
+                failed.push(line);
+            }
         }
         for (name, value) in check.variables() {
             vars.set_by_agent(name, value);

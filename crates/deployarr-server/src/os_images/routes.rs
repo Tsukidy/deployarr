@@ -67,7 +67,7 @@ struct Import {
 /// absolute `path` on the server host, as `{"editions": [...]}`, each a
 /// [`SourceEdition`]. Answers 422 when the body does not parse or the file is
 /// no readable image, and 500 with `{"failed": {"message"}}` when the server
-/// cannot run `wimlib-imagex`.
+/// cannot run `wimlib-imagex` or its run does not reach its end.
 ///
 /// It is a `POST` with a JSON body, for the reason that `save_sequence`
 /// gives, so a web page on another origin cannot make the server open a file.

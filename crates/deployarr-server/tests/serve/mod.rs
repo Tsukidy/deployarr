@@ -23,10 +23,20 @@ impl Drop for Server {
 
 /// Runs the server with the config file `config`. Returns the server, and a
 /// receiver of each line of its log. The receiver disconnects when the server
-/// exits.
+/// exits. On Unix the server has the usual umask of 022, whatever the umask
+/// of the test is.
 pub fn spawn(config: &Path) -> (Server, mpsc::Receiver<String>) {
+    const PROGRAM: &str = env!("CARGO_BIN_EXE_deployarr-server");
+    #[cfg(unix)]
+    let mut command = {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "umask 022 && exec \"$0\" \"$@\"", PROGRAM]);
+        shell
+    };
+    #[cfg(not(unix))]
+    let mut command = Command::new(PROGRAM);
     let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_deployarr-server"))
+        command
             .arg("--config")
             .arg(config)
             .arg("serve")

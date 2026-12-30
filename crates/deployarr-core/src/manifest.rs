@@ -9,7 +9,8 @@
 //! The crate reads no files and no TOML. The caller parses the manifest with
 //! `toml`, then parses each file that [`Manifest::schema_paths`] names into a
 //! [`FormSchema`], and passes them to [`Manifest::contributions`] and
-//! [`Manifest::features`].
+//! [`Manifest::features`]. [`Manifest::check_schemas`] checks them against the
+//! manifest where a package enters.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -208,6 +209,53 @@ impl Manifest {
             .collect()
     }
 
+    /// Checks every form that the manifest names against the manifest. Pure.
+    ///
+    /// A form may name only a connection that the manifest declares. The
+    /// answer holds every problem, in the order of the schema paths and then
+    /// of each form's fields.
+    pub fn check_schemas(&self, schemas: &Schemas) -> Result<(), SchemaProblems> {
+        let mut problems = Vec::new();
+        for path in self.schema_paths() {
+            match find(schemas, path) {
+                Ok(schema) => self.check_fields(path, schema, "", &mut problems),
+                Err(missing) => problems.push(SchemaProblem::Missing(missing)),
+            }
+        }
+        match NonEmpty::try_from(problems) {
+            Ok(problems) => Err(SchemaProblems(problems)),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Checks the fields of one form or of one list's items. `lists` holds the
+    /// key of each list around them, each with a `/` after it.
+    fn check_fields(
+        &self,
+        path: &SchemaPath,
+        schema: &FormSchema,
+        lists: &str,
+        problems: &mut Vec<SchemaProblem>,
+    ) {
+        for field in schema.fields() {
+            match &field.kind {
+                FieldKind::ConnectionRef { connection }
+                    if !self.connections.contains_key(connection) =>
+                {
+                    problems.push(SchemaProblem::UnknownConnection {
+                        schema: path.clone(),
+                        field: format!("{lists}{}", field.key),
+                        connection: connection.clone(),
+                    });
+                }
+                FieldKind::List { item } => {
+                    self.check_fields(path, item, &format!("{lists}{}/", field.key), problems);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// What the add-on contributes to the [`crate::catalog::Catalog`], each
     /// entry with the availability that the host computed. Pure.
     ///
@@ -380,6 +428,63 @@ impl fmt::Display for MissingSchema {
 }
 
 impl core::error::Error for MissingSchema {}
+
+/// Why the forms of a package do not fit its manifest, at least one problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaProblems(NonEmpty<SchemaProblem>);
+
+impl SchemaProblems {
+    pub fn as_slice(&self) -> &[SchemaProblem] {
+        &self.0
+    }
+}
+
+impl fmt::Display for SchemaProblems {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, problem) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str("\n")?;
+            }
+            write!(f, "{problem}")?;
+        }
+        Ok(())
+    }
+}
+
+impl core::error::Error for SchemaProblems {}
+
+/// One problem that [`Manifest::check_schemas`] finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchemaProblem {
+    Missing(MissingSchema),
+    /// A `connection_ref` field names a connection that the manifest does not
+    /// declare.
+    UnknownConnection {
+        schema: SchemaPath,
+        /// The field's key, after the key of each list around it, such as
+        /// `rules/connection`.
+        field: String,
+        connection: KindId,
+    },
+}
+
+impl fmt::Display for SchemaProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(missing) => write!(f, "{missing}"),
+            Self::UnknownConnection {
+                schema,
+                field,
+                connection,
+            } => write!(
+                f,
+                "the field `{field}` of the schema file `{schema}` names the connection `{connection}`, which the manifest does not declare"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for SchemaProblem {}
 
 /// Something that the admin approves when they install an add-on.
 ///

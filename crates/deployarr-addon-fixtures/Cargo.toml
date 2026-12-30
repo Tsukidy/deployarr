@@ -1,0 +1,11 @@
+[package]
+name = "deployarr-addon-fixtures"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+# `decoding` reads the WIT of a built component. It is the version that
+# `wasmtime` 52.0.1 uses.
+wit-parser = { version = "0.264", default-features = false, features = ["decoding", "std"] }

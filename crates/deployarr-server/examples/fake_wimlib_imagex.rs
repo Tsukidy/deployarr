@@ -15,7 +15,9 @@
 //! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
 //! of a file that holds `<HANG/>` runs for 10 minutes. With `<CRASH/>` it ends
 //! with no exit code of its own, and with `<NOMEMORY/>` with the code that
-//! wimlib has for that. An image holds the files that its XML lists as
+//! wimlib has for that. An `info` of a file that holds `<INFO-CRASH/>` ends with
+//! no exit code of its own, and one of a file that holds
+//! `<INFO-EXIT CODE="<code>"/>` with that code. An image holds the files that its XML lists as
 //! `<FILE PATH="<path>" SIZE="<bytes>"/>`, and a `dir` of an image whose XML
 //! holds `<UNREADABLE/>` fails. The commands `fail`, `flood`, and `sleep`
 //! serve the tests of the module that runs a tool.
@@ -101,7 +103,18 @@ fn write(output: &str, xml: &str) -> Result<(), String> {
 }
 
 fn info(image: &str, output: &str) -> Result<(), String> {
-    write(output, &read(image)?)
+    let xml = read(image)?;
+    if xml.contains("<INFO-CRASH/>") {
+        eprintln!("[ERROR] the fake info crashes");
+        std::process::abort();
+    }
+    if let Some((_, rest)) = xml.split_once("<INFO-EXIT CODE=\"") {
+        let code = rest.split_once('"').ok_or("a code with no end")?.0;
+        let code = code.parse().map_err(|error| format!("{code}: {error}"))?;
+        eprintln!("[ERROR] the fake info ends with code {code}");
+        std::process::exit(code);
+    }
+    write(output, &xml)
 }
 
 fn export(image: &str, index: &str, output: &str) -> Result<(), String> {
