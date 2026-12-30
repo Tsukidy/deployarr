@@ -9,7 +9,7 @@ use deployarr_core::lookup::IdentityKind;
 use deployarr_core::sequence::SCHEMA_VERSION;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
-use wit_parser::{Function, Interface, Resolve, Type, TypeDefKind, WorldItem};
+use wit_parser::{Function, Interface, Resolve, Type, TypeDefKind, World, WorldItem};
 
 fn wit_folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../wit")
@@ -105,11 +105,11 @@ fn the_level_0_row_names_every_package_and_its_version() {
     );
 }
 
-#[test]
-fn the_level_0_world_exports_the_eight_interfaces() {
-    let resolve = parse();
+/// The export world that the level 0 row names.
+fn level_0_world(resolve: &Resolve) -> &World {
     let level = level_0();
     let (package, name) = level.world.split_once('/').expect("<package>/<world>");
+    assert_eq!(name, "addon-level-0");
     let (_, world) = resolve
         .worlds
         .iter()
@@ -117,22 +117,33 @@ fn the_level_0_world_exports_the_eight_interfaces() {
         .unwrap_or_else(|| panic!("no world {name}"));
     let owner = &resolve.packages[world.package.expect("a world has a package")].name;
     assert_eq!(package, format!("{}:{}", owner.namespace, owner.name));
-    assert_eq!(name, "addon-level-0");
+    world
+}
 
-    let exports: BTreeSet<&str> = world
-        .exports
-        .values()
-        .map(|item| match item {
-            WorldItem::Interface { id, .. } => resolve.interfaces[*id]
-                .name
-                .as_deref()
-                .expect("each export has a name"),
-            _ => panic!("the world exports something that is not an interface"),
+/// The names of a world's imports or exports, as `<package>/<interface>`.
+fn interface_names<'a>(
+    resolve: &Resolve,
+    items: impl Iterator<Item = &'a WorldItem>,
+) -> BTreeSet<String> {
+    items
+        .map(|item| {
+            let WorldItem::Interface { id, .. } = item else {
+                panic!("the world holds something that is not an interface: {item:?}");
+            };
+            let interface = &resolve.interfaces[*id];
+            let package = &resolve.packages[interface.package.expect("a package")].name;
+            let name = interface.name.as_deref().expect("a name");
+            format!("{}:{}/{name}", package.namespace, package.name)
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_level_0_world_exports_the_eight_interfaces() {
+    let resolve = parse();
     assert_eq!(
-        exports,
-        BTreeSet::from([
+        interface_names(&resolve, level_0_world(&resolve).exports.values()),
+        [
             "actions",
             "describe",
             "events",
@@ -141,8 +152,24 @@ fn the_level_0_world_exports_the_eight_interfaces() {
             "migrate",
             "resolver",
             "steps",
-        ])
+        ]
+        .map(|name| format!("deployarr:addon/{name}"))
+        .into()
     );
+}
+
+/// The six host interfaces are the only ways out of the sandbox. The exports
+/// use `types`, which holds no function.
+#[test]
+fn the_level_0_world_imports_the_six_host_interfaces_and_the_types() {
+    let resolve = parse();
+    assert_eq!(
+        interface_names(&resolve, level_0_world(&resolve).imports.values()),
+        ["http", "jobs", "log", "settings", "sql", "store", "types"]
+            .map(|name| format!("deployarr:{name}/{name}"))
+            .into()
+    );
+    assert!(interface(&resolve, "types", "types").functions.is_empty());
 }
 
 #[test]

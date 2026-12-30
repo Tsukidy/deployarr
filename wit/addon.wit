@@ -96,7 +96,8 @@ interface resolver {
 interface steps {
     use deployarr:types/types@1.0.0.{json, assignment, marked-assignment, export-error};
 
-    /// Where the step runs, as the step kind's manifest table says.
+    /// Where the step or the join slot that the host expands runs. A join slot
+    /// is never `either`, although its step kind can be.
     enum run-in {
         win-pe,
         full-os,
@@ -110,15 +111,17 @@ interface steps {
         variables: list<assignment>,
     }
 
-    /// Turns one stored add-on step into built-in steps. It runs on the server
-    /// when a deployment is planned, never on the PC. Its answer depends only
-    /// on its arguments and the add-on's settings.
+    /// Turns one stored add-on step, or one join slot, into built-in steps. For
+    /// a join slot, `kind` is the step kind that the join kind names for the
+    /// slot's stage. It runs on the server when a deployment is planned, never
+    /// on the PC. Its answer depends only on its arguments and the add-on's
+    /// settings.
     ///
     /// The result is a JSON array of step nodes in the task sequence JSON
     /// format, at a schema version of this API level. The host parses it with
     /// `deployarr-core` and accepts only `RunCommand`, `RunPowerShell`,
     /// `SetVariable`, `Restart`, `ServerCall`, and `AddProvisioningPackage`,
-    /// each with the step's own `run-in`. No command gets a secret file or a
+    /// each with the `run-in` of `ctx`. No command gets a secret file or a
     /// secret variable. A secret goes only to `AddProvisioningPackage`, which
     /// the agent runs with its own command line.
     expand: func(kind: string, config: json, ctx: expand-context) -> result<json, export-error>;
