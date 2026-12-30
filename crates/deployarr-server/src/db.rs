@@ -31,9 +31,13 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 pub static MIGRATOR: Migrator = sqlx::migrate!();
 
 /// Opens the database in `data_dir`, creates it if it is missing, and runs
-/// every migration that it has not run yet.
+/// every migration that it has not run yet. On Linux only the server's own
+/// user can read the database files.
 pub async fn open(data_dir: &Path) -> anyhow::Result<SqlitePool> {
     let path = data_dir.join(FILE);
+    #[cfg(unix)]
+    make_files_private(&path)
+        .with_context(|| format!("make the database {} private", path.display()))?;
     let options = SqliteConnectOptions::new()
         .filename(&path)
         .create_if_missing(true)
@@ -48,6 +52,35 @@ pub async fn open(data_dir: &Path) -> anyhow::Result<SqlitePool> {
         .await
         .with_context(|| format!("migrate the database {}", path.display()))?;
     Ok(pool)
+}
+
+/// Creates the database file at `path` with mode 0600 if it is missing, and
+/// gives that mode to each database file that an earlier start left open to
+/// other users. SQLite gives a new `-wal` or `-shm` file the mode of the
+/// database file, but it reuses one that a crash left as it is.
+#[cfg(unix)]
+fn make_files_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Only a missing file is opened here. Closing a file drops every lock
+    // that SQLite holds on it in this process.
+    if !path.try_exists()? {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = Path::new(&file);
+        if file.try_exists()? {
+            crate::pki::make_private(file, 0o600)?;
+        }
+    }
+    Ok(())
 }
 
 /// The error of a write that failed. When the write lock stayed held past
@@ -91,6 +124,64 @@ mod tests {
         let second = open(dir.path()).await.unwrap();
         assert_eq!(applied(&second).await, expected);
         second.close().await;
+    }
+
+    /// The three files as a crash leaves them: the `-wal` file holds a row
+    /// that the database file does not hold yet.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_makes_the_files_that_a_crash_left_private_and_keeps_the_data() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const FILES: [&str; 3] = ["deployarr.db", "deployarr.db-wal", "deployarr.db-shm"];
+        let running = TestDir::create("db-mode-running");
+        let pool = open(running.path()).await.unwrap();
+        sqlx::query("CREATE TABLE kept (value TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO kept VALUES ('a row')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let crashed = TestDir::create("db-mode-crashed");
+        for file in FILES {
+            let copy = crashed.path().join(file);
+            std::fs::copy(running.path().join(file), &copy).unwrap();
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        pool.close().await;
+
+        let pool = open(crashed.path()).await.unwrap();
+
+        for file in FILES {
+            let mode = std::fs::metadata(crashed.path().join(file))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{file}");
+        }
+        let kept: String = sqlx::query_scalar("SELECT value FROM kept")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, "a row");
+        pool.close().await;
+    }
+
+    /// Linux refuses a change of the mode of a file in `/proc/self`, for
+    /// `root` too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_open_that_cannot_make_a_file_private_names_the_file() {
+        for name in ["deployarr.db", "deployarr.db-wal"] {
+            let dir = TestDir::create("db-mode-refused");
+            let file = dir.path().join(name);
+            std::os::unix::fs::symlink("/proc/self/status", &file).unwrap();
+            let error = format!("{:#}", open(dir.path()).await.unwrap_err());
+            let expected = format!("set the mode of {} to 600", file.display());
+            assert!(error.contains(&expected), "{error}");
+        }
     }
 
     #[tokio::test]

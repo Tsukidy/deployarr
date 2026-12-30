@@ -92,6 +92,12 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
             "the config file holds `local_admin_password`, and every user of this host can read the file. Remove the read permission of other users"
         );
     }
+    if pki::others_have_rights(&config.data_dir).context("read the mode of the data folder")? {
+        warn!(
+            folder = %config.data_dir.display(),
+            "other users of this host have rights on the data folder. Remove those rights"
+        );
+    }
     if !config.ui_dir.join("index.html").is_file() {
         warn!(
             folder = %config.ui_dir.display(),
@@ -376,6 +382,35 @@ mod tests {
             assert_eq!(warnings.contains("local_admin_password"), warns, "{case}");
             assert_eq!(warnings.lines().count(), usize::from(warns), "{case}");
             assert!(!warnings.contains(PASSWORD), "{case}");
+            server.shutdown().await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_start_warns_when_other_users_have_rights_on_the_data_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (mode, warns) in [(0o755, true), (0o750, true), (0o701, true), (0o700, false)] {
+            let dir = TestDir::create("server-data-mode");
+            let config = dir.config();
+            std::fs::create_dir(&config.data_dir).unwrap();
+            std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(mode))
+                .unwrap();
+
+            let (server, warnings) = start_warnings_of(&config).await;
+
+            let case = format!("{mode:o}: {warnings}");
+            assert_eq!(warnings.lines().count(), usize::from(warns), "{case}");
+            let folder = config.data_dir.display().to_string();
+            assert_eq!(warnings.contains(&folder), warns, "{case}");
+            assert_eq!(
+                warnings.contains("rights on the data folder"),
+                warns,
+                "{case}"
+            );
+            let after = std::fs::metadata(&config.data_dir).unwrap().permissions();
+            assert_eq!(after.mode() & 0o777, mode, "{case}");
             server.shutdown().await;
         }
     }
