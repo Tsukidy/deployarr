@@ -27,7 +27,7 @@
         <LocalAccounts>
           <LocalAccount wcm:action="add">
             <Password>
-              <Value>p&lt;4&amp;&gt;"'%x</Value>
+              <Value></Value>
               <PlainText>true</PlainText>
             </Password>
             <Group>Administrators</Group>

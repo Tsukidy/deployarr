@@ -1,6 +1,6 @@
-//! The whole server with a local admin password in its config file: the
-//! deployment and the secrets route hold the password, and no log line and no
-//! error does.
+//! The whole server and the local admin password of earlier builds: a
+//! deployment that one stored still answers it, no log line holds it, and a
+//! config file that holds it stops the start.
 
 mod common;
 
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use common::{TestDir, connect, get_health};
 use serde_json::{Value, json};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::{ConnectOptions, Connection};
 
 const PASSWORD: &str = "hunter2-Sw0rdfish";
 const MAC: &str = "00:15:5D:01:02:03";
@@ -86,13 +88,36 @@ fn json_of(answer: &str) -> Value {
     serde_json::from_str(body).unwrap_or_else(|error| panic!("{answer}: {error}"))
 }
 
-#[test]
-fn a_deployment_gets_the_password_and_no_log_line_holds_it() {
+/// Adds the password to the variables of the one stored deployment, in the
+/// form that an earlier build stored.
+async fn store_password(db: &Path) {
+    let mut db: SqliteConnection = SqliteConnectOptions::new()
+        .filename(db)
+        .busy_timeout(Duration::from_secs(30))
+        .connect()
+        .await
+        .expect("open the database");
+    let variables: String = sqlx::query_scalar("SELECT variables FROM deployments")
+        .fetch_one(&mut db)
+        .await
+        .expect("read the variables");
+    let mut variables: Value = serde_json::from_str(&variables).unwrap();
+    variables["vars"].as_array_mut().unwrap().push(json!({
+        "name": "LocalAdminPassword", "value": { "scalar": PASSWORD },
+        "sensitivity": "secret", "source": "server",
+    }));
+    sqlx::query("UPDATE deployments SET variables = ?")
+        .bind(variables.to_string())
+        .execute(&mut db)
+        .await
+        .expect("store the variables");
+    db.close().await.expect("close the database");
+}
+
+#[tokio::test]
+async fn a_deployment_of_an_earlier_build_answers_its_password_and_no_log_line_holds_it() {
     let dir = TestDir::create("local-admin");
     let config = dir.write_config("127.0.0.1:0");
-    let mut text = std::fs::read_to_string(&config).unwrap();
-    text.push_str(&format!("local_admin_password = \"{PASSWORD}\"\n"));
-    std::fs::write(&config, text).unwrap();
     let log = config.with_extension("log");
     let child = server(&config, "serve")
         .stdout(Stdio::null())
@@ -124,6 +149,10 @@ fn a_deployment_gets_the_password_and_no_log_line_holds_it() {
     let registration = json!({
         "identity": [{ "kind": "mac", "value": MAC }], "environment": "win_pe",
     });
+    let answer = send(&dir, addr, "POST", "agent/registrations", &registration);
+    assert!(answer.contains("LocalAdminName"), "{answer}");
+    assert!(!answer.contains("LocalAdminPassword"), "{answer}");
+    store_password(&config.with_file_name("data").join("deployarr.db")).await;
     let answer = send(&dir, addr, "POST", "agent/registrations", &registration);
     assert!(answer.contains(PASSWORD), "{answer}");
     let id = json_of(&answer)["registered"]["deployment_id"].clone();
@@ -159,18 +188,18 @@ fn a_deployment_gets_the_password_and_no_log_line_holds_it() {
 }
 
 #[test]
-fn a_misspelled_key_stops_every_command_with_an_error_that_leaves_the_password_out() {
-    let dir = TestDir::create("local-admin-misspelled");
+fn a_password_in_the_config_file_stops_every_command_with_an_error_that_leaves_it_out() {
+    let dir = TestDir::create("local-admin-key");
     let config = dir.write_config("127.0.0.1:0");
     let mut text = std::fs::read_to_string(&config).unwrap();
-    text.push_str(&format!("local_admin_pasword = \"{PASSWORD}\"\n"));
+    text.push_str(&format!("local_admin_password = \"{PASSWORD}\"\n"));
     std::fs::write(&config, text).unwrap();
     for command in ["serve", "ca-cert"] {
         let output = server(&config, command).output().expect("run the server");
         assert!(!output.status.success(), "{command}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
-            error.contains("line 4: unknown field `local_admin_pasword`"),
+            error.contains("line 4: unknown field `local_admin_password`"),
             "{error}"
         );
         assert!(!error.contains(PASSWORD), "{error}");

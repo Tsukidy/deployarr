@@ -48,16 +48,11 @@ const BUILT_IN_ADMINISTRATOR: &str = "Administrator";
 /// that names it.
 pub const LOCAL_ADMIN_NAME_VAR: &str = "LocalAdminName";
 
-/// The secret variable that holds the local admin account's password. The
-/// server sets it, by the rule of [`LOCAL_ADMIN_NAME_VAR`].
-pub const LOCAL_ADMIN_PASSWORD_VAR: &str = "LocalAdminPassword";
-
-/// The local admin account that a `ReadyToUse` deployment creates. It has no
-/// `Debug`, because it holds the PC's password.
-#[derive(Clone, Copy)]
+/// The local admin account that a `ReadyToUse` deployment creates. Its
+/// password is blank.
+#[derive(Debug, Clone, Copy)]
 pub struct LocalAdmin<'a> {
     pub name: &'a str,
-    pub password: &'a str,
 }
 
 /// Renders the built-in unattend template for x64 Windows. Pure.
@@ -66,11 +61,9 @@ pub struct LocalAdmin<'a> {
 /// time zone, when `TimeZoneName` is set, and joins the built-in `Workgroup`
 /// profile. It does not check that Windows knows the zone. The oobeSystem pass follows `end_state`.
 /// For `ReadyToUse` it holds the Ready-to-use OOBE settings and creates
-/// `admin`. For `CustomerOobe` it only starts audit mode, and the file does
-/// not hold `admin`. An empty variable counts as unset, so its setting takes
-/// the default.
-///
-/// The text holds the admin password in `ReadyToUse`, so it is a secret.
+/// `admin` with a blank password. For `CustomerOobe` it only starts audit
+/// mode, and the file does not hold `admin`. An empty variable counts as
+/// unset, so its setting takes the default.
 ///
 /// # Errors
 ///
@@ -150,7 +143,7 @@ fn ready_to_use(xml: &mut Xml, vars: &Vars, admin: LocalAdmin<'_>) -> Result<(),
     xml.open("LocalAccounts");
     xml.open("LocalAccount wcm:action=\"add\"");
     xml.open("Password");
-    xml.element("Value", "the local admin password", admin.password)?;
+    xml.element("Value", "the local admin password", "")?;
     xml.element("PlainText", "the password format", "true")?;
     xml.close("Password");
     // Setup reads this English name on an image of any language.

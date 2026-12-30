@@ -136,8 +136,7 @@ pub struct AppState {
     pub pxe_changed: watch::Sender<()>,
     /// The `wimlib-imagex` program, from the config file.
     pub wimlib_imagex: PathBuf,
-    /// The local admin account from the config file. It holds a secret, so it
-    /// is not part of `check_inputs`, which `GET /check-inputs` answers.
+    /// The local admin account from the config file.
     pub local_admin: LocalAdmin,
 }
 
@@ -1187,7 +1186,7 @@ mod tests {
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
                 wimlib_imagex: "wimlib-imagex".into(),
-                local_admin: testing::local_admin("local_admin_password = \"0ne-For-All\""),
+                local_admin: LocalAdmin::default(),
             };
             Self {
                 _dir: dir,
