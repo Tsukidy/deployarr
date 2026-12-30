@@ -58,8 +58,9 @@ pub struct Store {
 impl Store {
     /// Opens the store in `data_dir`, and creates its folders if they are
     /// missing. On Linux only the server's own user can enter the `content`
-    /// folder, so the modes of the files below it do not matter. Deletes each temporary file that a crash during an upload
-    /// left, so call it before the server takes uploads.
+    /// folder, so the modes of the files below it do not matter. Deletes each
+    /// temporary file that a crash during an upload left, so call it before
+    /// the server takes uploads.
     pub fn open(data_dir: &Path) -> io::Result<Self> {
         let root = data_dir.join(DIR);
         let blobs = root.join(BLOBS);
