@@ -27,7 +27,8 @@ use crate::os_images::{
     Choice, ImportError, Imported, Importer, Outcome, SourceEdition, check_choices, check_source,
     refuse,
 };
-use crate::tool::{ToolError, seven_zip};
+use crate::tool::ToolError;
+use crate::tool::seven_zip::{self, Entry};
 use crate::winpe_bases::{self, WinPeBase};
 
 /// Where an ISO holds its editions. An ISO has one of them.
@@ -101,25 +102,45 @@ struct Files {
     boot_wim: Option<String>,
     /// By the path that [`Iso::boot_files`] uses.
     boot_files: BTreeMap<String, String>,
+    /// The size of all of them in bytes.
+    size: u64,
 }
 
 impl Files {
-    /// Finds the files among the paths in an ISO, in any letter case.
-    fn find(paths: Vec<String>) -> Option<Self> {
-        let mut by_path: BTreeMap<String, String> = paths
-            .into_iter()
-            .map(|path| (path.replace('\\', "/").to_ascii_lowercase(), path))
-            .collect();
+    /// Finds the files among the entries of an ISO, in any letter case. A
+    /// folder or a link at the path of a file does not count as the file.
+    fn find(entries: Vec<Entry>) -> Option<Self> {
+        let mut by_path: BTreeMap<String, Entry> = BTreeMap::new();
+        for mut entry in entries {
+            let path = entry.path.replace('\\', "/").to_ascii_lowercase();
+            // 7-Zip can extract each of two entries with one path.
+            if let Some(other) = by_path.get(&path) {
+                entry.size = entry.size.saturating_add(other.size);
+                entry.is_file &= other.is_file;
+            }
+            by_path.insert(path, entry);
+        }
+        by_path.retain(|_, entry| entry.is_file);
+        let mut size: u64 = 0;
+        let mut take = |entry: Entry| {
+            size = size.saturating_add(entry.size);
+            entry.path
+        };
         let install_image = INSTALL_IMAGES
             .iter()
-            .find_map(|path| by_path.remove(*path))?;
-        let boot_wim = by_path.remove(BOOT_WIM);
-        by_path
-            .retain(|path, _| BOOT_FILES.contains(&path.as_str()) || font_folder(path).is_some());
+            .find_map(|path| by_path.remove(*path))
+            .map(&mut take)?;
+        let boot_wim = by_path.remove(BOOT_WIM).map(&mut take);
+        let boot_files = by_path
+            .into_iter()
+            .filter(|(path, _)| BOOT_FILES.contains(&path.as_str()) || font_folder(path).is_some())
+            .map(|(path, entry)| (path, take(entry)))
+            .collect();
         Some(Self {
             install_image,
             boot_wim,
-            boot_files: by_path,
+            boot_files,
+            size,
         })
     }
 }
@@ -210,7 +231,7 @@ impl IsoImporter<'_> {
     /// Finds the files to read in the ISO at `source`.
     async fn files(&self, source: &Path) -> Result<Files, ImportError> {
         check_source(source).await?;
-        let paths = seven_zip::list(self.seven_zip, source)
+        let entries = seven_zip::list(self.seven_zip, source)
             .await
             .map_err(|error| match error.downcast_ref::<ToolError>() {
                 Some(ToolError::Failed { status, .. }) if seven_zip::found_bad_file(*status) => {
@@ -220,10 +241,27 @@ impl IsoImporter<'_> {
                     ImportError::Failed(error.context("the server could not list the ISO's files"))
                 }
             })?;
-        Files::find(paths).ok_or_else(|| {
+        let files = Files::find(entries).ok_or_else(|| {
             let [wim, esd] = INSTALL_IMAGES;
             refuse("path", format!("the ISO holds no `{wim}` and no `{esd}`"))
-        })
+        })?;
+        // Many files of a hostile ISO can name the same data, and would fill
+        // the server's disk. The limit is twice the ISO's size, because a good
+        // ISO can store two equal files once, such as the fonts.
+        let iso_size = tokio::fs::metadata(source)
+            .await
+            .with_context(|| format!("read the size of {}", source.display()))?
+            .len();
+        if files.size > iso_size.saturating_mul(2) {
+            return Err(refuse(
+                "path",
+                format!(
+                    "the ISO has {iso_size} bytes, and the files to extract from it have {}, which is more than twice as many",
+                    files.size
+                ),
+            ));
+        }
+        Ok(files)
     }
 
     /// Extracts `files` from the ISO at `source` into a new folder.

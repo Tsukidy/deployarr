@@ -412,6 +412,94 @@ async fn a_failed_run_of_7_zip_answers_500_and_leaves_no_scratch_file() {
     }
 }
 
+/// A client that closes the connection drops the call while 7-Zip runs.
+#[tokio::test]
+async fn a_dropped_import_leaves_no_scratch_file() {
+    let api = api(Tool::Fake).await;
+    let media = media(&api, Tool::Fake, "install.wim", WINDOWS_11);
+    std::fs::write(media.join("HANG"), "").unwrap();
+    let iso = write_iso(&api, Tool::Fake, &media);
+    let folders = || {
+        std::fs::read_dir(api.dir.path().join("content/tmp"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    tokio::select! {
+        answer = import(&api, &iso, &[(1, "pro")]) => panic!("{answer:?}"),
+        () = wait_until(|| {
+            folders().iter().any(|folder| folder.join("sources/install.wim").exists())
+        }) => {}
+    }
+    wait_until(|| folders().is_empty()).await;
+    assert_nothing_stored(&api).await;
+}
+
+async fn wait_until(done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed().as_secs() < 60, "it takes too long");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// The files of a hostile ISO can name the same data, so that it extracts to
+/// many times its size.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_iso_that_would_fill_the_disk_is_refused() {
+    let api = api(Tool::Wimlib).await;
+    let media = media(&api, Tool::Wimlib, "install.wim", WINDOWS_11);
+    let font = media.join("boot/fonts/wgl4_boot.ttf");
+    std::fs::write(&font, vec![7; 2_000_000]).unwrap();
+    // genisoimage stores the data of hard links once.
+    for number in 0..10 {
+        let link = media.join(format!("boot/fonts/{number}.ttf"));
+        std::fs::hard_link(&font, link).unwrap();
+    }
+    let iso = write_iso(&api, Tool::Wimlib, &media);
+    assert!(std::fs::metadata(&iso).unwrap().len() < 10_000_000);
+
+    for (status, answer) in [
+        editions(&api, &iso).await,
+        import(&api, &iso, &[(1, "pro")]).await,
+    ] {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["refused"]["path"], "path");
+        let message = answer["refused"]["message"].as_str().unwrap();
+        assert!(message.contains("more than twice as many"), "{message}");
+    }
+    assert_nothing_stored(&api).await;
+}
+
+/// A link could name a file of the server's host, so the server follows none.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_link_or_a_folder_in_place_of_a_boot_file_counts_as_missing() {
+    let api = api(Tool::Wimlib).await;
+    let files = (WINDOWS_11.0, WINDOWS_11.1, &["bootmgr"][..]);
+    let media = media(&api, Tool::Wimlib, "install.wim", files);
+    std::fs::create_dir_all(media.join("boot/boot.sdi")).unwrap();
+    std::fs::write(media.join("boot/boot.sdi/file"), "a file").unwrap();
+    std::os::unix::fs::symlink("../bootmgr", media.join("boot/bcd")).unwrap();
+    let iso = api.dir.path().join("links.iso");
+    // Without `-J`, 7-Zip reads the links.
+    let options = ["-as", "mkisofs", "-iso-level", "3", "-R"];
+    run_iso_tool("xorriso", &options, &media, &iso);
+
+    let (status, answer) = import(&api, &iso, &[(1, "pro")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stored = &answer["boot_files"]["imported"];
+    let files: Vec<&String> = stored["boot_files"].as_object().unwrap().keys().collect();
+    assert_eq!(files, ["bootmgr"], "{answer}");
+    let missing = stored["missing_boot_files"].as_array().unwrap();
+    for path in ["boot/bcd", "boot/boot.sdi"] {
+        assert!(missing.contains(&json!(path)), "{answer}");
+    }
+    assert_eq!(api.temporary_files(), 0);
+}
+
 #[tokio::test]
 async fn a_missing_7_zip_answers_500_and_names_the_config_key() {
     let missing = "deployarr-no-such-tool".into();

@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::Context;
 use axum::body::Body;
@@ -214,8 +215,25 @@ impl TempFolder {
 
 impl Drop for TempFolder {
     fn drop(&mut self) {
-        // The next open deletes the folder if this fails.
-        let _ = std::fs::remove_dir_all(&self.0);
+        let path = std::mem::take(&mut self.0);
+        let deleted = move || {
+            std::fs::remove_dir_all(&path)
+                .map_or_else(|error| error.kind() == io::ErrorKind::NotFound, |()| true)
+        };
+        if deleted() {
+            return;
+        }
+        // A dropped call stops its tool and does not wait for the end of it.
+        // Until then, Windows does not delete a file that the tool holds open.
+        // The next open deletes the folder if this fails too.
+        let _ = std::thread::Builder::new().spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(500));
+                if deleted() {
+                    break;
+                }
+            }
+        });
     }
 }
 

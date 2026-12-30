@@ -10,11 +10,13 @@
 //!
 //! An `l` of an ISO that holds a file `NOMEMORY` ends with the code that 7-Zip
 //! has for that. An `x` of an ISO that holds a file `FULLDISK` extracts the
-//! first file and then fails.
+//! first file and then fails. One of an ISO that holds a file `HANG` extracts
+//! the first file, keeps it open, and runs for 10 minutes.
 
 use std::collections::BTreeMap;
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::process::ExitCode;
+use std::time::Duration;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,6 +74,16 @@ fn extract(iso: &str, folder: &Path, paths: &[&str]) -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", output.display()))?;
         if files.contains_key("FULLDISK") {
             return Err("No space left on device".to_owned());
+        }
+        if files.contains_key("HANG") {
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true);
+            // As the real tool on Windows, which shares the file only for
+            // reading, so nothing deletes it until the tool ends.
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 1);
+            let _open = open.open(&output);
+            std::thread::sleep(Duration::from_secs(10 * 60));
         }
     }
     Ok(())
