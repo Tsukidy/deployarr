@@ -1063,11 +1063,14 @@ class ProcessTest(unittest.TestCase):
 
 # What network.sh status printed on the lab host for a lab network that is
 # ready, copied from the lab runs of the isolated lab networks. The tap-uefi2
-# and tap1-uefi2 lines come from the lab run of #720, which added the VM.
+# and tap1-uefi2 lines come from the lab run of #720, which added the VM, and
+# the uefi3 and bios2 lines from the lab run of #981, which added those two.
 STATUS_NET0 = """\
 br-lab           UP             10.41.0.1/24 fe80::64c4:eff:fe81:828d/64
 tap-uefi2        DOWN           aa:f5:47:c2:b2:ff <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap-uefi3        DOWN           0a:32:b9:c3:5e:e1 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap-uefi         DOWN           ce:77:03:b1:23:92 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap-bios2        DOWN           e6:b6:92:f9:10:f8 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap-uefi2023     DOWN           0a:2c:b6:18:11:fe <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap-bios         DOWN           72:35:3f:22:e9:d9 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>
@@ -1090,7 +1093,9 @@ STATUS_NET1 = """\
 br-lab1          UP             d2:25:ec:d7:45:81 <BROADCAST,MULTICAST,UP,LOWER_UP>
 net.ipv6.conf.br-lab1.disable_ipv6 = 1
 tap1-uefi2       DOWN           ee:06:58:7d:55:33 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap1-uefi3       DOWN           ca:da:4c:1f:35:41 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap1-uefi        DOWN           c6:13:13:e3:e0:7f <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap1-bios2       DOWN           42:b6:cf:6b:9e:51 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap1-uefi2023    DOWN           de:65:d2:eb:bd:56 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap1-bios        DOWN           52:0f:15:41:02:2c <NO-CARRIER,BROADCAST,MULTICAST,UP>
 veth-lab1-pxe@if2 UP             ae:6d:aa:81:d8:7c <BROADCAST,MULTICAST,UP,LOWER_UP>
@@ -1153,6 +1158,8 @@ class StatusCheckTest(unittest.TestCase):
              "tap-uefi2023 of uefi2023 is missing or has a carrier"),
             ("tap-uefi2        DOWN           aa:f5:47:c2:b2:ff <NO-CARRIER,BROADCAST,MULTICAST,UP>\n",
              "tap-uefi2 is missing\n", "tap-uefi2 of uefi2 is missing or has a carrier"),
+            ("tap-bios2        DOWN           e6:b6:92:f9:10:f8 <NO-CARRIER,BROADCAST,MULTICAST,UP>\n",
+             "tap-bios2 is missing\n", "tap-bios2 of bios2 is missing or has a carrier"),
             ("dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2,", "dnsmasq is not running\nx",
              "dnsmasq is not running in deployarr-lab-dhcp at 10.41.0.2"),
             ("veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>",
