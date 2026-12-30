@@ -7,10 +7,14 @@
 //!
 //! - `info <file> --extract-xml=<file> --quiet`
 //! - `export <file> <index> <new file> --compress=LZX --quiet`
+//! - `verify <file> --quiet`
 //!
 //! An export of an image whose XML holds `<FAIL/>` writes part of the new
-//! file and fails. The commands `fail`, `flood`, and `sleep` serve the tests
-//! of the module that runs a tool.
+//! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
+//! of a file that holds `<HANG/>` runs for 10 minutes. With `<CRASH/>` it ends
+//! with no exit code of its own, and with `<NOMEMORY/>` with the code that
+//! wimlib has for that. The commands `fail`, `flood`, and `sleep` serve the
+//! tests of the module that runs a tool.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -27,6 +31,7 @@ fn main() -> ExitCode {
         ["export", image, index, output, "--compress=LZX", "--quiet"] => {
             export(image, index, output)
         }
+        ["verify", image, "--quiet"] => verify(image),
         ["fail", rest @ ..] => {
             for arg in rest {
                 println!("<{arg}>");
@@ -98,6 +103,23 @@ fn export(image: &str, index: &str, output: &str) -> Result<(), String> {
     )?;
     if edition.contains("<FAIL/>") {
         return Err("the export of a broken image failed".to_owned());
+    }
+    Ok(())
+}
+
+fn verify(image: &str) -> Result<(), String> {
+    let xml = read(image)?;
+    if xml.contains("<HANG/>") {
+        std::thread::sleep(Duration::from_secs(600));
+    }
+    if xml.contains("<CRASH/>") {
+        std::process::abort();
+    }
+    if xml.contains("<NOMEMORY/>") {
+        std::process::exit(39);
+    }
+    if xml.contains("<DAMAGED/>") {
+        return Err(format!("\"{image}\" failed verification!"));
     }
     Ok(())
 }

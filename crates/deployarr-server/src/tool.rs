@@ -4,6 +4,8 @@
 //! cannot add an argument or a command. Each run has a time limit, and the
 //! error of a run that fails holds the end of the tool's output.
 
+pub(crate) mod wimlib;
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
