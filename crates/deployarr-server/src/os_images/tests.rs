@@ -755,6 +755,8 @@ async fn a_file_that_is_no_image_is_refused_with_the_tool_s_output(tool: Tool) {
         let message = answer["refused"]["message"].as_str().unwrap();
         assert!(message.contains("Invalid magic characters"), "{message}");
     }
+    assert_eq!(api.list().await, [] as [Value; 0]);
+    assert_eq!(api.blobs(), 0);
     assert_eq!(api.temporary_files(), 0);
 }
 
@@ -872,6 +874,80 @@ async fn a_failed_export_gives_the_tool_s_output_and_the_others_import() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["name"], "server");
     assert_eq!(api.temporary_files(), 0);
+}
+
+/// The markers that end the fake `info` with no fault of the file, each with
+/// what the message says about the run.
+pub(crate) const FAILED_INFOS: [(&str, &str); 4] = [
+    ("<INFO-CRASH/>", "the fake info crashes"),
+    (
+        "<INFO-EXIT CODE=\"39\"/>",
+        "the fake info ends with code 39",
+    ),
+    (
+        "<INFO-EXIT CODE=\"127\"/>",
+        "the fake info ends with code 127",
+    ),
+    (
+        "<INFO-EXIT CODE=\"255\"/>",
+        "the fake info ends with code 255",
+    ),
+];
+
+/// Checks the answer to a request whose `info` failed with no fault of the
+/// file. `output` is the tool's output.
+pub(crate) fn assert_failed_info(status: StatusCode, answer: &Value, output: &str) {
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    let message = answer["failed"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the server could not read the image file with `wimlib-imagex`: "),
+        "{message}"
+    );
+    assert!(message.contains(" failed with "), "{message}");
+    assert!(message.contains(output), "{message}");
+}
+
+#[tokio::test]
+async fn an_info_that_found_no_fault_with_the_file_answers_500() {
+    for (marker, output) in FAILED_INFOS {
+        let api = Api::new(fake_wimlib_imagex()).await;
+        let file = api.dir.path().join("install.wim");
+        write_xml(&file, &[PRO], marker);
+
+        for (status, answer) in [
+            api.editions(&file).await,
+            api.import(&file, &[(1, "w11")]).await,
+        ] {
+            assert_failed_info(status, &answer, output);
+        }
+        assert_eq!(api.list().await, [] as [Value; 0]);
+        assert_eq!(api.blobs(), 0);
+        assert_eq!(api.temporary_files(), 0);
+    }
+}
+
+/// wimlib's codes for a file that it cannot open and one that it cannot read.
+#[tokio::test]
+async fn a_file_that_the_tool_cannot_open_or_read_is_refused_with_its_output() {
+    for code in [47, 50] {
+        let api = Api::new(fake_wimlib_imagex()).await;
+        let file = api.dir.path().join("install.wim");
+        write_xml(&file, &[PRO], &format!("<INFO-EXIT CODE=\"{code}\"/>"));
+
+        for (status, answer) in [
+            api.editions(&file).await,
+            api.import(&file, &[(1, "w11")]).await,
+        ] {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+            assert_eq!(answer["refused"]["path"], "path");
+            let message = answer["refused"]["message"].as_str().unwrap();
+            let output = format!("the fake info ends with code {code}");
+            assert!(message.contains(&output), "{message}");
+        }
+        assert_eq!(api.list().await, [] as [Value; 0]);
+        assert_eq!(api.blobs(), 0);
+        assert_eq!(api.temporary_files(), 0);
+    }
 }
 
 #[tokio::test]

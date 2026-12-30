@@ -9,9 +9,9 @@ This page says where deployarr stands and which milestone is the current focus. 
 | M0. Workspace and core model | Done. Every ticket is closed. | [#5](https://github.com/Tsukidy/deployarr/issues/5) |
 | M1. Engine and agent in a running Windows | Done. Every ticket is closed. | [#6](https://github.com/Tsukidy/deployarr/issues/6) |
 | M2. Server core | Done. Every ticket is closed. | [#7](https://github.com/Tsukidy/deployarr/issues/7) |
-| M-A. Add-on host | Runs alongside M3 and M4. Its runtime spike, [#87](https://github.com/Tsukidy/deployarr/issues/87), comes first. | [#81](https://github.com/Tsukidy/deployarr/issues/81) |
-| M3. Bare-metal deployment from boot media | The current focus. | [#8](https://github.com/Tsukidy/deployarr/issues/8) |
-| M4. PXE | Starts in roadmap order. Every ticket of its prototype is closed. | [#9](https://github.com/Tsukidy/deployarr/issues/9) |
+| M-A. Add-on host | Runs alongside M3 and M4. Its runtime spike, [#87](https://github.com/Tsukidy/deployarr/issues/87), is done, and `wit/` and the add-on host's runtime are on `main`. | [#81](https://github.com/Tsukidy/deployarr/issues/81) |
+| M3. Bare-metal deployment from boot media | The current focus. | [#8](https://github.com/Tsukidy/deployarr/issues/8), and its second epic [#1364](https://github.com/Tsukidy/deployarr/issues/1364) |
+| M4. PXE | Runs alongside M3. Its prototype is done, and the PXE services are being built. | [#9](https://github.com/Tsukidy/deployarr/issues/9) |
 | M5 to M9 | Later, in roadmap order. | [#10](https://github.com/Tsukidy/deployarr/issues/10) to [#14](https://github.com/Tsukidy/deployarr/issues/14) |
 
 ## Current focus

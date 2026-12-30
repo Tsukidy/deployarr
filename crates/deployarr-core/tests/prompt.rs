@@ -1,6 +1,10 @@
 //! A prompt as a manifest's `[[prompt]]` table declares it, and as the agent
 //! gets it.
 
+use std::collections::BTreeMap;
+
+use deployarr_core::addon::AddOnRef;
+use deployarr_core::lookup::PromptAnswers;
 use deployarr_core::prompt::PromptSpec;
 use serde::Deserialize;
 
@@ -56,6 +60,35 @@ fn a_manifest_prompt_parses() {
     assert!(!order_no.secret);
     assert!(pin.secret);
     assert_eq!(pin.pattern, None);
+}
+
+/// The add-on's resolver gets the answer to a secret field, and no log does.
+#[test]
+fn the_answers_hold_a_secret_field_and_their_debug_text_does_not() {
+    let manifest = toml::from_str::<deployarr_core::manifest::Manifest>(&format!(
+        "id = \"acme.orders\"\nversion = \"1.0.0\"\n{MANIFEST}\n[[resolver]]\nid = \"by-order\"\nlabel = \"Order number\"\ninput = {{ prompt = \"order-number\" }}\n"
+    ))
+    .expect("the manifest parses");
+    let (id, prompt) = manifest.prompts.first_key_value().expect("one prompt");
+    let pin = &prompt.fields()[1];
+    assert!(pin.secret);
+
+    let answers = PromptAnswers::new(
+        AddOnRef {
+            addon: manifest.id.clone(),
+            kind: id.clone(),
+        },
+        BTreeMap::from([(pin.key.as_str().to_owned(), "7731".to_owned())]),
+    )
+    .expect("the answer is not blank");
+
+    assert_eq!(
+        answers.answers().get("pin").map(String::as_str),
+        Some("7731")
+    );
+    let printed = format!("{answers:?}");
+    assert!(printed.contains("pin"), "{printed}");
+    assert!(!printed.contains("7731"), "{printed}");
 }
 
 #[test]

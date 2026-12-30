@@ -134,7 +134,8 @@ pub enum ImportError {
     /// What the admin sent is wrong, such as a path to no image file. Its
     /// `path` names the field of the request.
     Refused(Refusal),
-    /// `wimlib-imagex` did not run, or the server failed.
+    /// `wimlib-imagex` did not run or did not reach its end, or the server
+    /// failed.
     Failed(anyhow::Error),
 }
 
@@ -390,8 +391,12 @@ impl Importer<'_> {
         )
         .await
         .map_err(|error| match error.downcast_ref::<ToolError>() {
-            Some(ToolError::Failed { .. }) => refuse("path", format!("{error:#}")),
-            _ => ImportError::Failed(error),
+            Some(ToolError::Failed { status, .. }) if wimlib::found_bad_file(*status) => {
+                refuse("path", format!("{error:#}"))
+            }
+            _ => ImportError::Failed(
+                error.context("the server could not read the image file with `wimlib-imagex`"),
+            ),
         })?;
         let bytes = tokio::fs::read(xml.path())
             .await
