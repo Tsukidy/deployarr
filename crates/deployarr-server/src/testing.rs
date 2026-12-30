@@ -54,7 +54,7 @@ impl TestDir {
 }
 
 /// The local admin account of a config file with these keys, such as
-/// `local_admin_password = "..."`.
+/// `local_admin_name = "..."`.
 pub fn local_admin(keys: &str) -> LocalAdmin {
     let required = "data_dir = \"d\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\n";
     Config::parse(&format!("{required}{keys}\n"), Path::new(""))

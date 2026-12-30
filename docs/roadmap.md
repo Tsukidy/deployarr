@@ -369,7 +369,7 @@ Check:
 ### M9. Hardening and release
 
 Scope:
-- Admin login with local accounts, per-PC local admin passwords, secrets encryption, and the audit log.
+- Admin login with local accounts, secrets encryption, and the audit log.
 - Backup and restore. They include add-on packages, add-on stores, grants, and the trust bundle version.
 - A Windows installer, a Linux package, a container image, and how-to guides.
 - The Windows installer registers the server's Event Log source with a message file, so Event Viewer shows each entry's text without a note. See [Log](architecture/server.md#log).
@@ -386,9 +386,8 @@ Check:
 - A restore on a clean server brings back every add-on, enabled as before, with its data.
 - The installer, run against a server with an add-on that the new version cannot serve, names the add-on and stops for confirmation.
 - No admin route except the sign-in answers without a session.
-- After a deployment with a known local admin password, product key, and join password, a search of the server's database files finds none of them.
+- After a deployment with a known product key and join password, a search of the server's database files finds none of them.
 - The container image starts with an empty volume and shows the sign-in page. A new container on the same volume keeps the CA and the accounts.
-- Two `ReadyToUse` deployments get different local admin passwords.
 - The audit log names the account and the time of a sign-in, a saved sequence, and a reveal of a secret.
 
 ## After the first release

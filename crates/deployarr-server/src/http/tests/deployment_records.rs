@@ -115,8 +115,7 @@ async fn no_answer_holds_a_secrets_value() {
     let api = Api::with_record("http-records-secret", "[]", json!([])).await;
     let registered = api.registered_with(&every_fact()).await;
     api.send_log(&registered, b"step 1\r\n").await;
-    // The server sets one secret variable at most, so the test stores these
-    // itself:
+    // The server sets no secret variable, so the test stores these itself:
     // one that replaced an earlier value, and plain copies of both values.
     let mut vars = Vars::new();
     for (name, value, sensitivity) in [
