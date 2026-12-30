@@ -1,0 +1,61 @@
+// Queries against a connection that the admin configured, with statements that
+// the admin wrote. The host holds the drivers, the address, the credentials,
+// the TLS settings, and the pool. There is no `execute` and no connection
+// string.
+//
+// This interface does not make a statement read-only. The read-only account
+// and the host's guard for each engine stop a write.
+package deployarr:sql@1.0.0;
+
+interface sql {
+    variant value {
+        null,
+        boolean(bool),
+        integer(s64),
+        float(f64),
+        text(string),
+        binary(list<u8>),
+        /// Exact text, such as `12.50`.
+        decimal(string),
+        /// ISO 8601, such as `2026-11-12`.
+        date(string),
+        /// ISO 8601, with the offset when the engine gives one.
+        timestamp(string),
+    }
+
+    record result-set {
+        columns: list<string>,
+        rows: list<list<value>>,
+    }
+
+    /// `code` is the SQLSTATE, or the engine's error number as text.
+    record db-error {
+        code: string,
+        message: string,
+    }
+
+    variant error {
+        /// The call's scope allows no SQL, or this add-on has no connection
+        /// with that name.
+        denied,
+        /// The host cannot serve this interface now.
+        unavailable(string),
+        /// The connection is declared, and the admin has not filled it in.
+        not-configured,
+        unreachable(string),
+        timeout,
+        /// The result is over the row cap or the byte cap.
+        too-large,
+        /// A `:name` in the statement has no value, or a value has no `:name`.
+        bad-parameter(string),
+        /// `query` names no `sql_text` setting of this add-on.
+        no-such-query(string),
+        statement(db-error),
+    }
+
+    /// `query` is the settings path of a `sql_text` field, such as
+    /// `rules/0/statement`. The host reads the statement from the add-on's saved
+    /// settings, so the guest never supplies SQL. The host rewrites each `:name`
+    /// to the engine's placeholder and binds every value.
+    query: func(connection: string, query: string, params: list<tuple<string, value>>) -> result<result-set, error>;
+}
