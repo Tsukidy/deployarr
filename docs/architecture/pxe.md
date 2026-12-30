@@ -139,7 +139,7 @@ A client that asked for `tsize` and ACKed every byte counts as `complete`, whate
 
 ## Risks to settle with a prototype first
 
-The lab answered the six questions of this section with packet captures, before the PXE services are built. Six pages in `docs/research/pxe-lab/` record the answers, one page for each question, and the sections above apply them:
+The lab answered the six questions of this section with packet captures, before work on the PXE services began. Six pages in `docs/research/pxe-lab/` record the answers, one page for each question, and the sections above apply them:
 
 1. `bootmgfw.efi`, sent in the first reply with option 252, loads the BCD that option 252 names. deployarr ships the single stage ([Boot chain](#boot-chain), [Single-stage boot chain in the PXE lab](../research/pxe-lab/single-stage-chain.md)).
 2. `wdsmgfw.efi` and `wdsnbp.com` send their option 250 request to port 4011, and each sends sub-option 1 in it. The boot manager then requests the same files as in the single stage ([DHCP](#dhcp), [Two-stage boot chain in the PXE lab](../research/pxe-lab/two-stage-chain.md)).
