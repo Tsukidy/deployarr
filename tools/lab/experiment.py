@@ -1469,7 +1469,10 @@ def status_check(text, info):
     def has(pattern):
         return any(re.search(pattern, x) for x in lines)
 
-    if not any(f"dnsmasq is running in namespace {info['DHCP_NETNS']} at {info['DHCP_IP']}," in x for x in lines):
+    if has(r"^dnsmasq is running in the lab host's network stack"):
+        reasons.append("dnsmasq runs in the lab host's network stack, the LAB_HOST_DHCP=1 mode. "
+                       "Run sudo tools/lab/network.sh up without LAB_HOST_DHCP")
+    elif not any(f"dnsmasq is running in namespace {info['DHCP_NETNS']} at {info['DHCP_IP']}," in x for x in lines):
         reasons.append(f"dnsmasq is not running in {info['DHCP_NETNS']} at {info['DHCP_IP']}")
     for vm, v in info["vms"].items():
         if not has(rf"^{re.escape(v['tap'])}\s.*NO-CARRIER"):

@@ -26,8 +26,15 @@
 # masquerade NAT, and dnsmasq hands out a DNS server. The uplink's table takes
 # the place of the isolation table. It is off by default. An "up" without it
 # removes an uplink that an earlier "up" added, and "down" always removes it.
+#
+# LAB_HOST_DHCP=1 runs dnsmasq in the lab host's own network stack, bound only
+# to the bridge, and makes it send option 60 "PXEClient". Only the port 67 run
+# of the M4 check uses it. It works only on the default lab network and not
+# with LAB_UPLINK=1. An "up" without it moves dnsmasq back into its namespace.
+# See "Run the DHCP server on the lab host" in docs/lab-setup.md.
 # Usage: sudo [env LAB_NET=<n>] tools/lab/network.sh up|down|status
 #        sudo env LAB_UPLINK=1 tools/lab/network.sh up
+#        sudo env LAB_HOST_DHCP=1 tools/lab/network.sh up
 #        sudo env LAB_EXCLUSIVE=1 [LAB_NET=<n>] tools/lab/network.sh up
 set -euo pipefail
 # shellcheck source=lab.conf
@@ -40,6 +47,7 @@ PIDFILE=$RUN_DIR/dnsmasq.pid
 # The host's settings as the first "up" with the uplink found them.
 SAVED_SYSCTL=$RUN_DIR/uplink-sysctl.conf
 UPLINK=${LAB_UPLINK:-0}
+HOST_DHCP=${LAB_HOST_DHCP:-0}
 EXCLUSIVE=${LAB_EXCLUSIVE:-0}
 
 if [[ $(id -u) -ne 0 ]]; then
@@ -57,21 +65,6 @@ stop_dnsmasq() {
         for _ in $(seq 50); do dnsmasq_running || break; sleep 0.1; done
     fi
     rm -f "$PIDFILE"
-}
-
-# The arguments dnsmasq runs with. The DNS server option follows the switch.
-# shellcheck disable=SC2054 # dnsmasq options use commas.
-dnsmasq_args() {
-    args=(--conf-file=/dev/null --port=0
-        --interface="$DHCP_IF" --bind-interfaces
-        --dhcp-range="$DHCP_RANGE"
-        --dhcp-option=option:router,"$SERVER_IP")
-    if [[ $UPLINK == 1 ]]; then
-        args+=(--dhcp-option=option:dns-server,"$UPLINK_DNS")
-    fi
-    args+=(--dhcp-leasefile="$RUN_DIR/dnsmasq.leases"
-        --pid-file="$PIDFILE"
-        --log-dhcp --log-facility="$RUN_DIR/dnsmasq.log")
 }
 
 # The kernel gives a new link a random MAC. udev replaces it after "ip link
@@ -191,22 +184,27 @@ remove_uplink() {
     fi
 }
 
-# Restarts a dnsmasq that runs in the host's network stack, from the layout
-# before the namespace, or with other options, such as after the uplink switch
-# changed. Then starts dnsmasq if it does not run. dnsmasq does not keep the
-# lab lock.
+# Restarts a dnsmasq that runs in the wrong network stack or with other
+# options, such as after the LAB_HOST_DHCP or uplink switch changed. Then
+# starts dnsmasq if it does not run. "ip netns identify" prints nothing for a
+# process in the host's network stack. dnsmasq does not keep the lab lock.
 start_dnsmasq() {
-    local pid
-    dnsmasq_args
+    local pid netns=$DHCP_NETNS
+    local -a args in_netns=(ip netns exec "$DHCP_NETNS")
+    if [[ $HOST_DHCP == 1 ]]; then
+        netns=
+        in_netns=()
+    fi
+    mapfile -t args < <(lab_dnsmasq_args "$HOST_DHCP" "$UPLINK")
     if dnsmasq_running; then
         pid=$(cat "$PIDFILE")
-        if [[ $(ip netns identify "$pid") != "$DHCP_NETNS" ||
+        if [[ $(ip netns identify "$pid") != "$netns" ||
             $(tr '\0' '\n' <"/proc/$pid/cmdline" | tail -n +2) != "$(printf '%s\n' "${args[@]}")" ]]; then
             stop_dnsmasq
         fi
     fi
     if ! dnsmasq_running; then
-        ip netns exec "$DHCP_NETNS" dnsmasq "${args[@]}" 9<&-
+        "${in_netns[@]}" dnsmasq "${args[@]}" 9<&-
     fi
 }
 
@@ -360,6 +358,7 @@ up() {
         echo "The uplink works only on the default lab network, 0." >&2
         exit 2
     fi
+    lab_host_dhcp_check "$HOST_DHCP" "$UPLINK" "$LAB_NUM" || exit 2
     if [[ $EXCLUSIVE != 0 && $EXCLUSIVE != 1 ]]; then
         echo "LAB_EXCLUSIVE must be 0 or 1." >&2
         exit 2
@@ -520,9 +519,17 @@ status_default() {
     done
     ip -br link show "$DHCP_VETH" 2>/dev/null || echo "$DHCP_VETH is missing"
     if dnsmasq_running; then
-        echo "dnsmasq is running in namespace $DHCP_NETNS at $DHCP_IP, pid $(cat "$PIDFILE"), log $RUN_DIR/dnsmasq.log, leases $RUN_DIR/dnsmasq.leases"
-        echo "dnsmasq options: $(tr '\0' '\n' <"/proc/$(cat "$PIDFILE")/cmdline" | sed -n 's/^--dhcp-option=//p' | paste -sd ' ')"
-        ip netns exec "$DHCP_NETNS" ss -ulpn 'sport = :67'
+        local pid
+        local -a in_netns=()
+        pid=$(cat "$PIDFILE")
+        if [[ $(ip netns identify "$pid") == "$DHCP_NETNS" ]]; then
+            in_netns=(ip netns exec "$DHCP_NETNS")
+            echo "dnsmasq is running in namespace $DHCP_NETNS at $DHCP_IP, pid $pid, log $RUN_DIR/dnsmasq.log, leases $RUN_DIR/dnsmasq.leases"
+        else
+            echo "dnsmasq is running in the lab host's network stack on $BRIDGE at $SERVER_IP, pid $pid, log $RUN_DIR/dnsmasq.log, leases $RUN_DIR/dnsmasq.leases"
+        fi
+        echo "dnsmasq options: $(tr '\0' '\n' <"/proc/$pid/cmdline" | sed -nE 's/^--dhcp-option(-force)?=//p' | paste -sd ' ')"
+        "${in_netns[@]}" ss -ulpn 'sport = :67'
     else
         echo "dnsmasq is not running"
     fi
