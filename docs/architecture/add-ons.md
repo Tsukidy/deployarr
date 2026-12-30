@@ -107,6 +107,7 @@ The caps are a design decision:
 - The unpacked size is the sum of the sizes in the entries' headers. The server then unpacks each entry in memory and refuses one that does not match the size in its header or its CRC-32.
 - The entries' packed sizes together may not be larger than `payload.zip`. Entries that share their bytes would otherwise pass every cap and still take minutes to unpack. In a debug build on Linux, 100 entries that shared 31 MiB took 55 seconds (measured for [#999](https://github.com/Tsukidy/deployarr/issues/999)).
 - Two names that differ only in case are duplicates, and so are a file and a folder of one name, because Windows cannot hold both.
+- Bytes that belong to no entry are ignored. In `payload.zip`, the signature and the SHA-256 cover them. The server keeps nothing of the `.daddon` file around it.
 - An entry's path follows the rule for a manifest's path below. An entry is stored or deflated.
 
 What the server does with a package:
