@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::body::Body;
+use deployarr_core::agent_api::DriverPackageName;
+use deployarr_core::relative_path::{RelativePath, case_key};
 use futures_util::stream;
 use serde::Serialize;
 use sha2::Digest;
@@ -74,8 +76,10 @@ impl DriverFolder {
     /// replaces the stored packages and rejected INF files.
     ///
     /// A folder that is missing or holds no package leaves no packages, and
-    /// logs a warning. After an error, the packages that an earlier scan
-    /// stored stay. Dropping the call stops the scan, and they stay then too.
+    /// logs a warning. The scan leaves out a package with a path that is not
+    /// safe on Windows, and logs a warning too. After an error, the packages
+    /// that an earlier scan stored stay. Dropping the call stops the scan, and
+    /// they stay then too.
     pub async fn scan(&self, pool: &SqlitePool, store: &Store) -> anyhow::Result<()> {
         let _scanning = self.scanning.lock().await;
         let found = match self.dir.clone() {
@@ -113,6 +117,16 @@ struct FoundFile {
     source: PathBuf,
 }
 
+/// A path that makes the scan leave out its package.
+#[derive(Debug)]
+struct UnsafePath {
+    /// The package's folder.
+    package: String,
+    /// The package's folder, or the path of a file inside the package.
+    path: String,
+    reason: String,
+}
+
 /// Reads the folder `dir`, and logs what an admin needs to know about it.
 async fn read(dir: PathBuf) -> anyhow::Result<Found> {
     let folder = dir.display().to_string();
@@ -123,12 +137,26 @@ async fn read(dir: PathBuf) -> anyhow::Result<Found> {
         warn!(%folder, "the driver folder does not exist, so there are no driver packages");
         return Ok(Found::default());
     }
-    let (found, skipped) = tokio::task::spawn_blocking(move || find(&dir))
+    let scan = move || {
+        let (mut found, skipped) = find(&dir)?;
+        let unsafe_paths = leave_out_unsafe(&mut found);
+        anyhow::Ok((found, skipped, unsafe_paths))
+    };
+    let (found, skipped, unsafe_paths) = tokio::task::spawn_blocking(scan)
         .await
         .context("the driver scan panicked")?
         .with_context(|| format!("scan the driver folder {folder}"))?;
     for path in skipped {
         warn!(path = %path.display(), "the driver scan skipped a link or a special file");
+    }
+    for UnsafePath {
+        package,
+        path,
+        reason,
+    } in unsafe_paths
+    {
+        // The debug form escapes a line break in a name.
+        warn!(?package, ?path, %reason, "the driver scan left out a package with an unsafe path");
     }
     for RejectedInf { path, reason } in &found.rejected {
         warn!(inf = %path, %reason, "an INF file in the driver folder makes no package");
@@ -196,6 +224,79 @@ fn find(dir: &Path) -> anyhow::Result<(Found, Vec<PathBuf>)> {
         classes.sort();
     }
     Ok((found, skipped))
+}
+
+/// Removes each package that Windows cannot write safely, and returns the
+/// paths that are why.
+fn leave_out_unsafe(found: &mut Found) -> Vec<UnsafePath> {
+    let unsafe_paths = unsafe_paths(found);
+    let left_out: BTreeSet<&str> = unsafe_paths
+        .iter()
+        .map(|unsafe_path| unsafe_path.package.as_str())
+        .collect();
+    found
+        .packages
+        .retain(|package, _| !left_out.contains(package.as_str()));
+    found
+        .files
+        .retain(|file| !left_out.contains(file.package.as_str()));
+    unsafe_paths
+}
+
+/// Each path of a package or of its files that Windows does not allow, or that
+/// clashes with another one there because the two differ only in case.
+fn unsafe_paths(found: &Found) -> Vec<UnsafePath> {
+    let mut unsafe_paths = Vec::new();
+    let mut add = |package: &str, path: &str, reason: String| {
+        unsafe_paths.push(UnsafePath {
+            package: package.to_owned(),
+            path: path.to_owned(),
+            reason,
+        });
+    };
+
+    let mut same_names: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for package in found.packages.keys() {
+        same_names
+            .entry(case_key(package))
+            .or_default()
+            .push(package);
+    }
+    for names in same_names.values() {
+        for package in names {
+            if let Err(error) = package.parse::<DriverPackageName>() {
+                add(package, package, error.to_string());
+            }
+            if let Some(other) = names.iter().find(|other| *other != package) {
+                let reason = format!("it differs only in case from the package {other:?}");
+                add(package, package, reason);
+            }
+        }
+    }
+
+    // The folders and the files of each package, by their key.
+    let mut folders = BTreeMap::new();
+    for FoundFile { package, path, .. } in &found.files {
+        for folder in folders_above(path).skip(1) {
+            folders.insert((package, case_key(folder)), folder);
+        }
+    }
+    let mut files = BTreeMap::new();
+    for FoundFile { package, path, .. } in &found.files {
+        if let Err(error) = path.parse::<RelativePath>() {
+            add(package, path, error.to_string());
+        }
+        let key = (package, case_key(path));
+        if let Some(folder) = folders.get(&key) {
+            let reason = format!("it differs only in case from the folder {folder:?}");
+            add(package, path, reason);
+        }
+        if let Some(other) = files.insert(key, path) {
+            let reason = format!("it differs only in case from the file {other:?}");
+            add(package, path, reason);
+        }
+    }
+    unsafe_paths
 }
 
 /// Adds each file below `dir` to `files`, under its path with `prefix` before

@@ -1686,8 +1686,19 @@ validated_string! {
 /// before its first `.`, such as `NUL.txt`, is the device too.
 const RESERVED_FILE_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²",
+    "COM³", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
 ];
+
+/// Whether Windows reserves `name` for a device, in any case and with any
+/// extension. Windows can also ignore spaces before the extension, as in
+/// `NUL .txt`, so they do not count.
+pub(crate) fn is_reserved_file_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    RESERVED_FILE_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
 
 fn check_file_name(text: &str) -> Result<(), FileNameError> {
     if text.is_empty() {
@@ -1705,11 +1716,7 @@ fn check_file_name(text: &str) -> Result<(), FileNameError> {
     if text.ends_with('.') {
         return Err(FileNameError::EndsWithDot);
     }
-    let stem = text.split('.').next().unwrap_or(text);
-    if RESERVED_FILE_NAMES
-        .iter()
-        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
-    {
+    if is_reserved_file_name(text) {
         return Err(FileNameError::Reserved);
     }
     Ok(())

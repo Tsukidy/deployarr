@@ -30,8 +30,10 @@ use crate::action::{ActionKind, ContentRef};
 use crate::deployment::DeploymentId;
 use crate::lookup::IdentityFact;
 use crate::program::Program;
+use crate::relative_path::{RelativePath, RelativePathError, check_relative_path};
 use crate::sequence::NodeId;
 use crate::store::Vars;
+use crate::validated_string::validated_string;
 
 mod facts;
 
@@ -117,25 +119,34 @@ pub struct ManifestEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DriverPackage {
-    /// The package's folder in the server's driver folder, split by `/`. `.`
-    /// is the driver folder itself. No two packages of a deployment have the
-    /// same name.
-    pub name: String,
+    /// The server's scan stores no two packages whose names differ only in
+    /// case.
+    pub name: DriverPackageName,
     /// The package's files, by path.
     pub files: Vec<DriverFile>,
+}
+
+validated_string! {
+    /// The name of a [`DriverPackage`]: its folder in the server's driver
+    /// folder, as a [`RelativePath`], or `.` for the driver folder itself.
+    #[derive(PartialEq, Eq, Hash)]
+    DriverPackageName, RelativePathError, check_driver_package_name
+}
+
+fn check_driver_package_name(text: &str) -> Result<(), RelativePathError> {
+    if text == "." {
+        return Ok(());
+    }
+    check_relative_path(text)
 }
 
 /// One file of a [`DriverPackage`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DriverFile {
-    /// The path inside the package, split by `/`. The server takes each name
-    /// as its file system gives it, so a Linux server can send a name that
-    /// Windows does not allow, or one with a `\` or a `:`, such as
-    /// `..\..\a.sys`, which on Windows leaves the package's folder. Two names
-    /// can also differ only in case. The same holds for the package's name. So
-    /// check each name before you write a file.
-    pub path: String,
+    /// The path inside the package. The server's scan stores no package with
+    /// two paths that clash on Windows because they differ only in case.
+    pub path: RelativePath,
     pub sha256: Sha256,
     /// The size in bytes.
     pub size: u64,
