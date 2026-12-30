@@ -9,7 +9,9 @@
 //! the record's task sequence, sets a variable for each other fact that is
 //! one value, applies the record's variables and then the sequence's
 //! defaults, checks the variables with [`check_deployment_vars`], plans the
-//! program with no expansions, and freezes the content manifest. A default,
+//! program with no expansions, and freezes the content manifest. For a program
+//! with an `apply_drivers` step it also freezes every driver package that the
+//! latest scan of the driver folder stored. A default,
 //! the check, the plan, or the manifest that fails stores the deployment as
 //! Failed. When the PC's latest deployment failed the same way
 //! from the same inputs before the server planned it, the server stores
@@ -42,21 +44,22 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
+use deployarr_core::action::BuiltinAction;
 use deployarr_core::agent_api::{
-    AgentEnvironment, Credential, DeploymentResult, Facts, FailedDeployment, ManifestEntry,
-    Registered, Registration, Sha256,
+    AgentEnvironment, Credential, DeploymentResult, DriverFile, DriverPackage, Facts,
+    FailedDeployment, ManifestEntry, Registered, Registration, Sha256,
 };
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::lookup::{IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
-use deployarr_core::program::Program;
+use deployarr_core::program::{Instr, Program};
 use deployarr_core::save::CheckInputs;
 use deployarr_core::sequence::AuthoredSequence;
 use deployarr_core::store::Vars;
 use deployarr_core::unattend::check_deployment_vars;
 use serde_json::json;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -76,8 +79,9 @@ const REGISTER_ATTEMPTS: usize = 8;
 /// deployment's ID. A table with a foreign key to `deployments` needs its
 /// own statement before the last one. Without it, a PC's registration fails
 /// once the server has a deployment of that PC to delete.
-const DELETE_DEPLOYMENT: [&str; 4] = [
+const DELETE_DEPLOYMENT: [&str; 5] = [
     "DELETE FROM deployment_content WHERE deployment_id = ?",
+    "DELETE FROM deployment_driver_files WHERE deployment_id = ?",
     "DELETE FROM deployment_events WHERE deployment_id = ?",
     "DELETE FROM deployment_logs WHERE deployment_id = ?",
     "DELETE FROM deployments WHERE id = ?",
@@ -417,6 +421,19 @@ async fn insert(
         .await
         .context("store a deployment's manifest")?;
     }
+    if program.is_some_and(applies_drivers) {
+        // The blobs of an earlier scan stay in the content store, so each
+        // frozen file keeps its blob.
+        sqlx::query(
+            "INSERT INTO deployment_driver_files (deployment_id, package, path, sha256, size) \
+             SELECT ?, package, path, sha256, size FROM driver_package_files",
+        )
+        .bind(id.to_string())
+        .execute(&mut *write)
+        .await
+        .context("store a deployment's driver packages")?;
+    }
+    let drivers = drivers(&mut *write, &id.to_string()).await?;
     delete_older(&mut write, record.mac, id).await?;
     write.commit().await.context("store a deployment")?;
     let Planned {
@@ -428,6 +445,7 @@ async fn insert(
             program,
             variables,
             manifest,
+            drivers,
             credential,
         }),
         Err(error) => Outcome::Failed(FailedDeployment {
@@ -470,7 +488,7 @@ async fn delete_older(
 }
 
 /// Deletes the deployment `id` and each row that belongs to it. The blobs
-/// that its manifest names stay in the content store.
+/// that its manifest and its driver packages name stay in the content store.
 async fn delete(write: &mut SqliteConnection, id: &str) -> anyhow::Result<()> {
     for statement in DELETE_DEPLOYMENT {
         sqlx::query(statement)
@@ -566,6 +584,7 @@ async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> 
         variables: serde_json::from_str(&variables)
             .with_context(|| format!("the stored variables of {id}"))?,
         manifest: manifest(pool, &id).await?,
+        drivers: drivers(pool, &id).await?,
         credential,
     })))
 }
@@ -594,6 +613,54 @@ async fn manifest(pool: &SqlitePool, id: &str) -> anyhow::Result<Vec<ManifestEnt
             })
         })
         .collect()
+}
+
+/// Whether `program` has an `apply_drivers` step. The compiler drops a disabled
+/// step. Until the driver library exists, no `selection` picks among the
+/// packages, so the step gets each one.
+fn applies_drivers(program: &Program) -> bool {
+    program.instrs().iter().any(|instr| {
+        matches!(
+            instr,
+            Instr::Exec {
+                action: BuiltinAction::ApplyDrivers { .. },
+                ..
+            }
+        )
+    })
+}
+
+/// The driver packages that the server froze for the deployment `id`, by
+/// name, each with its files by path.
+async fn drivers(db: impl SqliteExecutor<'_>, id: &str) -> anyhow::Result<Vec<DriverPackage>> {
+    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT package, path, sha256, size FROM deployment_driver_files \
+         WHERE deployment_id = ? ORDER BY package, path",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await
+    .context("read a deployment's driver packages")?;
+    let mut packages: Vec<DriverPackage> = Vec::new();
+    for (name, path, sha256, size) in rows {
+        let file = DriverFile {
+            sha256: sha256.parse().with_context(|| {
+                format!("the stored SHA-256 of the driver file `{name}/{path}` in {id}")
+            })?,
+            size: u64::try_from(size).with_context(|| {
+                format!("the stored size of the driver file `{name}/{path}` in {id}")
+            })?,
+            path,
+        };
+        match packages.last_mut() {
+            Some(package) if package.name == name => package.files.push(file),
+            _ => packages.push(DriverPackage {
+                name,
+                files: vec![file],
+            }),
+        }
+    }
+    Ok(packages)
 }
 
 /// A call that held its deployment's credential when [`authorize`] checked
@@ -704,16 +771,19 @@ pub async fn end_by_admin(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<
         .transpose()
 }
 
-/// Whether the manifest of the deployment `id` holds a blob with `sha256`.
+/// Whether the manifest or a driver package of the deployment `id` holds a
+/// blob with `sha256`.
 pub async fn holds_blob(pool: &SqlitePool, id: Uuid, sha256: &Sha256) -> anyhow::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM deployment_content WHERE deployment_id = ? AND sha256 = ?)",
+        "SELECT EXISTS (SELECT 1 FROM deployment_content WHERE deployment_id = ?1 AND sha256 = ?2) \
+         OR EXISTS (SELECT 1 FROM deployment_driver_files \
+         WHERE deployment_id = ?1 AND sha256 = ?2)",
     )
     .bind(id.to_string())
     .bind(sha256.to_string())
     .fetch_one(pool)
     .await
-    .context("read a deployment's manifest")
+    .context("read a deployment's manifest and driver packages")
 }
 
 /// The hash that the server stores for `credential`: the SHA-256 of its
@@ -1135,6 +1205,13 @@ mod tests {
         let dir = TestDir::create("deployments-delete-tables");
         let pool = pre_staged_pool(&dir).await;
         let id = run_and_fail(&pool).await.id.to_string();
+        // The test's program has no `apply_drivers` step.
+        sqlx::query("INSERT INTO deployment_driver_files VALUES (?, 'net', 'net.inf', ?, 1)")
+            .bind(&id)
+            .bind("0".repeat(64))
+            .execute(&pool)
+            .await
+            .unwrap();
         let rows = rows_by_table(&mut pool.acquire().await.unwrap(), &id).await;
         assert!(rows.contains_key("deployment_logs"), "{rows:?}");
         let empty: Vec<&String> = rows

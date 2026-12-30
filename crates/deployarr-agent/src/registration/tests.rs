@@ -65,6 +65,7 @@ fn registered(children: Vec<Json>) -> Registered {
             sha256: Sha256::from_bytes([3; 32]),
             size: 12,
         }],
+        drivers: Vec::new(),
         credential: credential(),
     }
 }
