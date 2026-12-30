@@ -66,6 +66,7 @@ fn registered(children: Vec<Json>) -> Registered {
             size: 12,
         }],
         drivers: Vec::new(),
+        images: Vec::new(),
         credential: credential(),
     }
 }

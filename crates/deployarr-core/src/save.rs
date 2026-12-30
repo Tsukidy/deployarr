@@ -99,9 +99,9 @@ pub struct SequenceSummary {
 }
 
 /// What the save check reads besides the JSON: the add-on catalog, the
-/// images, and the readiness defaults. The server's save check and its
-/// planning take them from one source, the admin API serves them, and the
-/// web UI's editor checks with the ones it reads.
+/// images, and the readiness defaults. The server's save check takes them from
+/// one source, the admin API serves them, and the web UI's editor checks with
+/// the ones it reads. Planning takes the same readiness defaults.
 ///
 /// It is written as `{"catalog": {...}, "images": {"<image>": {...}},
 /// "readiness": {...}}`. `Default` gives an empty catalog, no images, and
