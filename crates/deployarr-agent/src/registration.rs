@@ -17,6 +17,7 @@ use deployarr_core::agent_api::{
     Credential, ManifestEntry, RegisterAnswer, Registered, Registration,
 };
 use deployarr_core::lookup::{IdentityFact, IdentityKind};
+use deployarr_core::prompt::Answers;
 use deployarr_engine::DeploymentId;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +55,7 @@ pub fn register(client: &ServerClient, macs: &[String]) -> Result<Registered, Re
             .collect(),
         facts: None,
         environment: None,
+        answers: Answers::default(),
     };
     let body = serde_json::to_vec(&registration).map_err(|_| RegisterError::Encode)?;
     let mut response = client
@@ -92,6 +94,9 @@ fn answer(status: u16, body: &[u8], macs: &[String]) -> Result<Registered, Regis
         }),
         RegisterAnswer::Ambiguous { macs } => Err(RegisterError::Ambiguous { macs }),
         RegisterAnswer::Running { deployment_id } => Err(RegisterError::Running(deployment_id)),
+        RegisterAnswer::Prompt { spec, .. } => Err(RegisterError::Prompt {
+            title: spec.title().to_owned(),
+        }),
         RegisterAnswer::Failed(failed) => Err(RegisterError::Failed {
             deployment: failed.deployment_id,
             error: failed.error,
@@ -140,6 +145,9 @@ pub enum RegisterError {
         deployment: DeploymentId,
         error: String,
     },
+    /// The server asks for typed input at the prompt `title`, and this agent
+    /// has no screen for it.
+    Prompt { title: String },
     /// The server could not read the registration.
     Unreadable { path: String, message: String },
 }
@@ -194,6 +202,10 @@ impl fmt::Display for RegisterError {
                 f,
                 "the server stored deployment {} as failed when it planned it: {error}",
                 deployment.0
+            ),
+            Self::Prompt { title } => write!(
+                f,
+                "the server asks for typed input, `{title}`, and the agent cannot ask for it here, so it got no deployment"
             ),
             Self::Unreadable { path, message } => write!(
                 f,

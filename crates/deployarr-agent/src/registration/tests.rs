@@ -130,6 +130,17 @@ fn every_other_answer_is_an_error_that_says_why() {
             "the default `A` fails".to_owned(),
         ),
         (
+            200,
+            RegisterAnswer::Prompt {
+                spec: serde_json::from_str(
+                    r#"{"id":"order-number","title":"Order number","field":[{"key":"order_no","label":"Type it","max_len":9}]}"#,
+                )
+                .expect("a prompt"),
+                error: None,
+            },
+            "`Order number`".to_owned(),
+        ),
+        (
             422,
             RegisterAnswer::Unreadable {
                 path: "identity".to_owned(),

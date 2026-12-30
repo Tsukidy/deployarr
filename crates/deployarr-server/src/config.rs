@@ -47,6 +47,11 @@ pub struct Config {
     /// When the file leaves it out, it is the bare name `wimlib-imagex`,
     /// which the operating system looks up.
     pub wimlib_imagex: PathBuf,
+    /// The 7-Zip program, which reads the files of a Windows ISO. A relative
+    /// path in the file is relative to the folder of the file. When the file
+    /// leaves it out, it is the bare name `7z`, which the operating system
+    /// looks up.
+    pub seven_zip: PathBuf,
     /// The agent's executable, which a boot image build adds to the image. A
     /// relative path in the file is relative to the folder of the file. When
     /// the file leaves it out, it is `deployarr-agent.exe` beside the server's
@@ -86,6 +91,7 @@ struct File {
     #[serde(default)]
     readiness: ReadinessTables,
     wimlib_imagex: Option<PathBuf>,
+    seven_zip: Option<PathBuf>,
     agent_exe: Option<PathBuf>,
     local_admin_name: Option<String>,
 }
@@ -111,7 +117,7 @@ impl Config {
     }
 
     /// Parses config text. A relative `data_dir`, `ui_dir`, `driver_dir`,
-    /// `wimlib_imagex`, or `agent_exe` is joined to `base`.
+    /// `wimlib_imagex`, `seven_zip`, or `agent_exe` is joined to `base`.
     pub fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
         let file: File = toml::from_str(text).map_err(|error| parse_error(error, text))?;
         if file.listen.is_empty() {
@@ -142,18 +148,25 @@ impl Config {
             driver_dir: file.driver_dir.map(|dir| base.join(dir)),
             server_url,
             readiness: readiness_defaults(file.readiness),
-            wimlib_imagex: match file.wimlib_imagex {
-                // The `.` keeps a file beside the config file from reading
-                // as a bare name when `base` is empty.
-                Some(path) => Path::new(".").join(base).join(path),
-                None => PathBuf::from("wimlib-imagex"),
-            },
+            wimlib_imagex: program(file.wimlib_imagex, base, "wimlib-imagex"),
+            seven_zip: program(file.seven_zip, base, "7z"),
             agent_exe: match file.agent_exe {
                 Some(path) => base.join(path),
                 None => beside_the_server("deployarr-agent.exe")?,
             },
             local_admin: check_local_admin(file.local_admin_name)?,
         })
+    }
+}
+
+/// The program that a key names, or the bare name `default` when the file
+/// leaves the key out.
+fn program(path: Option<PathBuf>, base: &Path, default: &str) -> PathBuf {
+    match path {
+        // The `.` keeps a file beside the config file from reading as a bare
+        // name when `base` is empty.
+        Some(path) => Path::new(".").join(base).join(path),
+        None => PathBuf::from(default),
     }
 }
 
@@ -466,9 +479,10 @@ mod tests {
     }
 
     #[test]
-    fn wimlib_imagex_is_looked_up_by_name_unless_the_file_gives_its_path() {
+    fn a_tool_is_looked_up_by_name_unless_the_file_gives_its_path() {
         let default = Config::parse(REQUIRED, Path::new("etc")).unwrap();
         assert_eq!(default.wimlib_imagex, Path::new("wimlib-imagex"));
+        assert_eq!(default.seven_zip, Path::new("7z"));
         let absolute = std::env::temp_dir().join("wimlib-imagex");
         for (base, path, expected) in [
             ("etc", Path::new("bin/wim"), Path::new("./etc/bin/wim")),
@@ -476,9 +490,10 @@ mod tests {
             ("", Path::new("wim"), Path::new("./wim")),
             ("etc", &absolute, &absolute),
         ] {
-            let text = format!("{REQUIRED}wimlib_imagex = {path:?}\n");
+            let text = format!("{REQUIRED}wimlib_imagex = {path:?}\nseven_zip = {path:?}\n");
             let config = Config::parse(&text, Path::new(base)).unwrap();
             assert_eq!(config.wimlib_imagex, expected);
+            assert_eq!(config.seven_zip, expected);
         }
     }
 

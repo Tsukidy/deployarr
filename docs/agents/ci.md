@@ -8,7 +8,7 @@ Run each command from the repository root unless its row says otherwise. `rustup
 | --- | --- | --- | --- |
 | Rust: formatting | `cargo fmt --check` | Linux, Windows | Nothing more |
 | Rust: lint | `cargo clippy --workspace --all-targets -- -D warnings` | Linux, Windows | Nothing more |
-| Rust: tests | `cargo test --workspace` | Linux, Windows | On Linux, the package `wimtools`, because the server's OS image tests run `wimlib-imagex` |
+| Rust: tests | `cargo test --workspace` | Linux, Windows | On Linux, the packages `wimtools`, `7zip`, `xorriso`, and `genisoimage`, because the server's OS image and ISO tests run `wimlib-imagex` and 7-Zip on files that they build |
 | Rust: doc links | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Linux | Nothing more |
 | Rust: `deployarr-core` for wasm32 | `cargo build -p deployarr-core --target wasm32-unknown-unknown` | Linux | `rustup target add wasm32-unknown-unknown` |
 | Rust: `deployarr-core` without `std` | `cargo build -p deployarr-core --target x86_64-unknown-none` | Linux | `rustup target add x86_64-unknown-none`. The target ships no `std`, so the build fails when `deployarr-core` or a dependency needs `std`. |

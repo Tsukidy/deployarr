@@ -50,7 +50,7 @@ pub(crate) const PRO: Edition = Edition {
     arch: Some("9"),
     version: Some(["10", "0", "26100"]),
 };
-const SERVER_CORE: Edition = Edition {
+pub(crate) const SERVER_CORE: Edition = Edition {
     name: "Windows Server 2025 Standard",
     edition_id: Some("ServerStandard"),
     installation_type: Some("Server Core"),
@@ -296,13 +296,25 @@ pub(crate) struct Api {
 
 impl Api {
     pub(crate) async fn new(program: PathBuf) -> Self {
-        Self::with_agent(program, |_| AgentFiles::default()).await
+        Self::with(program, "7z".into(), |_| AgentFiles::default()).await
+    }
+
+    pub(crate) async fn with_seven_zip(program: PathBuf, seven_zip: PathBuf) -> Self {
+        Self::with(program, seven_zip, |_| AgentFiles::default()).await
     }
 
     /// [`Api::new`] whose boot image builds take what `agent_files` gives for
     /// the server's folder.
     pub(crate) async fn with_agent(
         program: PathBuf,
+        agent_files: impl FnOnce(&Path) -> AgentFiles,
+    ) -> Self {
+        Self::with(program, "7z".into(), agent_files).await
+    }
+
+    async fn with(
+        program: PathBuf,
+        seven_zip: PathBuf,
         agent_files: impl FnOnce(&Path) -> AgentFiles,
     ) -> Self {
         let dir = TestDir::create("os-images");
@@ -319,6 +331,7 @@ impl Api {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: program.clone(),
+            seven_zip,
             agent_files: agent_files(dir.path()),
             local_admin: LocalAdmin::default(),
         });
@@ -396,7 +409,7 @@ impl Api {
             .await
     }
 
-    async fn list(&self) -> Vec<Value> {
+    pub(crate) async fn list(&self) -> Vec<Value> {
         let (status, list) = self
             .send(Method::GET, &format!("{ADMIN}/os-images"), &Value::Null)
             .await;
@@ -407,7 +420,7 @@ impl Api {
     /// The names of the editions in the blob that `image`, an entry of the
     /// list, names. Checks that the blob has the hash and size that the
     /// entry gives.
-    async fn blob_editions(&self, image: &Value) -> Vec<String> {
+    pub(crate) async fn blob_editions(&self, image: &Value) -> Vec<String> {
         let sha256: Sha256 = image["sha256"].as_str().unwrap().parse().unwrap();
         let path = self.store.path(&sha256);
         let bytes = std::fs::read(&path).unwrap();

@@ -126,8 +126,13 @@ fn a_registration_holds_the_pcs_identity_facts() {
             },
         ]
     );
+    // An agent that sends no answers writes no `answers` field.
+    assert!(registration.answers.is_empty());
+    let written = serde_json::to_value(&registration).unwrap();
+    assert_eq!(written.get("answers"), None);
     for bad in [
         json!({ "identity": [{ "kind": "mac", "value": "x", "extra": 1 }] }),
+        json!({ "identity": [], "answers": { "ProductKey": "x" } }),
         json!({ "identity": [{ "kind": "wwn", "value": "x" }] }),
         json!({ "identity": [], "extra": 1 }),
         json!({}),
@@ -137,6 +142,16 @@ fn a_registration_holds_the_pcs_identity_facts() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn a_registrations_answers_read_back_and_its_debug_text_leaves_them_out() {
+    let written = json!({ "identity": [], "answers": { "product_key": "W269N" } });
+    let registration: Registration = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&registration).unwrap(), written);
+    let debug = format!("{registration:?}");
+    assert!(debug.contains("product_key"), "{debug}");
+    assert!(!debug.contains("W269N"), "{debug}");
 }
 
 #[test]
@@ -275,6 +290,9 @@ fn a_driver_package_with_a_bad_path_does_not_parse() {
 #[test]
 fn the_other_answers_have_their_own_forms() {
     let id = DeploymentId(Uuid::from_u128(1));
+    let spec = json!({ "id": "order-number", "title": "Order number", "field": [
+        { "key": "order_no", "label": "Type it", "max_len": 9 },
+    ] });
     for (answer, written) in [
         (RegisterAnswer::NoMatch, json!("no_match")),
         (
@@ -296,6 +314,20 @@ fn the_other_answers_have_their_own_forms() {
         (
             RegisterAnswer::Running { deployment_id: id },
             json!({ "running": { "deployment_id": "00000000-0000-0000-0000-000000000001" } }),
+        ),
+        (
+            RegisterAnswer::Prompt {
+                spec: serde_json::from_value(spec.clone()).unwrap(),
+                error: None,
+            },
+            json!({ "prompt": { "spec": spec } }),
+        ),
+        (
+            RegisterAnswer::Prompt {
+                spec: serde_json::from_value(spec.clone()).unwrap(),
+                error: Some("too long".into()),
+            },
+            json!({ "prompt": { "spec": spec, "error": "too long" } }),
         ),
         (
             RegisterAnswer::Unreadable {

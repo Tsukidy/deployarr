@@ -102,6 +102,7 @@ impl Fixture {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: "wimlib-imagex".into(),
+            seven_zip: "7z".into(),
             agent_files: AgentFiles::default(),
             local_admin: LocalAdmin::default(),
         })

@@ -17,7 +17,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `agent_exe`, and `local_admin_name` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `seven_zip`, `agent_exe`, and `local_admin_name` are optional:
 
 ```toml
 data_dir = "data"
@@ -28,6 +28,7 @@ ui_dir = "ui"
 driver_dir = "drivers"
 server_url = "https://deploy.example.lan:8443"
 wimlib_imagex = "/usr/bin/wimlib-imagex"
+seven_zip = "/usr/bin/7z"
 agent_exe = "deployarr-agent.exe"
 local_admin_name = "LocalAdmin"
 
@@ -55,6 +56,7 @@ tpm_2_0 = "warn"
   - A check that the file leaves out keeps the value that the server ships with.
   - The server reads the file at its start, so a change takes effect at the next start.
 - `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image) and builds [boot images](#boot-images). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import or a build that cannot start it answers with an error that names this key.
+- `seven_zip` is the path of the 7-Zip program, which reads a [Windows ISO](#windows-isos). The rules of `wimlib_imagex` apply to it too. When the file leaves it out, the server runs `7z` by name (design decision). Ubuntu's package `7zip` installs the program under that name. On Windows, name the full path of `7z.exe`, unless its folder is in the `PATH`.
 - `agent_exe` is the path of the agent's executable, `deployarr-agent.exe`, which a [boot image](boot-image.md#boot-image) build adds to the image. A relative path is relative to the config file's folder. When the file leaves it out, it is `deployarr-agent.exe` beside the server's executable, on Linux too (design decision). The server reads the file at each build and does not check for it at its start. A build that cannot read it answers with an error that names this key.
 - `local_admin_name` names the local admin account of each `ReadyToUse` deployment from WinPE. The account has a blank password, and no key sets one ([Owner input on #1389](https://github.com/Tsukidy/deployarr/issues/1389#issuecomment-8225828799)).
   - It is `LocalAdmin` when the file leaves it out. It has 1 to 20 characters and does not end with a period. It holds more than periods and spaces, no control character, and none of `" / \ [ ] : ; | = , + * ? < > @ %`. These are the rules of [`NetUserAdd`](https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/nf-lmaccess-netuseradd), of [`New-LocalUser`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.localaccounts/new-localuser?view=powershell-5.1), and of the unattend file's [`Name`](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount-name) setting together.
@@ -100,6 +102,9 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `POST /api/v1/admin/os-images/import` | Imports the editions that the body names, and answers when the import ends, with what became of each one. See [OS images](#os-images). |
 | `GET /api/v1/admin/winpe-bases` | Each stored WinPE base as `{"name", "arch", "version", "report", "sha256", "size", "imported_at"}`, by name. See [WinPE bases](#winpe-bases). |
 | `POST /api/v1/admin/winpe-bases/import` | Imports the WIM file that the body names as a WinPE base, and answers when the import ends. See [WinPE bases](#winpe-bases). |
+| `GET /api/v1/admin/isos` | Each imported Windows ISO as `{"name", "path", "boot_files", "missing_boot_files", "imported_at"}`, by name. See [Windows ISOs](#windows-isos). |
+| `POST /api/v1/admin/isos/editions` | The editions of the Windows ISO that the body names, as `{"editions": [...]}`. See [Windows ISOs](#windows-isos). |
+| `POST /api/v1/admin/isos/import` | Imports the editions that the body names, the WinPE base, and the boot files of a Windows ISO, and answers when the import ends, with what became of each part. See [Windows ISOs](#windows-isos). |
 | `GET /api/v1/admin/boot-images` | Each stored boot image as `{"id", "base", "base_sha256", "driver_packages", "f8", "sha256", "size", "built_at"}`, newest first. See [Boot images](#boot-images). |
 | `POST /api/v1/admin/boot-images` | Builds a boot image from the WinPE base that the body names, and answers when the build ends. See [Boot images](#boot-images). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
@@ -196,6 +201,52 @@ An admin imports a WIM file on the server host as a WinPE base. [Boot image](boo
 - 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable image, its first image is outside the WinPE set, or its data is damaged. `path` names the field. For an image outside the set, the message names the architecture, the version with its build, and the installation type that the server found.
 - The other answers, and what a closed connection does, are those of an [OS image](#os-images) import. A check of the data that does not reach its end answers 500, not 422, because it does not show that the data is damaged. With a 422 or a 500, the server stored nothing.
 
+### Windows ISOs
+
+An admin imports a Windows ISO on the server host in one call. [OS images](os-images.md#os-images) gives the rules of an import, the reasons, and the list of the boot files.
+
+`POST /api/v1/admin/isos/editions` takes the ISO's absolute path, such as `{"path": "/srv/windows.iso"}`, and lists the editions of its `install.wim` or `install.esd` as the list of a [WIM file](#os-images) does. It extracts that file first, so it can take minutes.
+
+`POST /api/v1/admin/isos/import` takes the path, a name for the ISO, and the chosen editions:
+
+```json
+{
+  "path": "/srv/windows.iso",
+  "name": "win11-24h2",
+  "editions": [{ "index": 6, "name": "win11-24h2-pro-x64" }]
+}
+```
+
+It answers 200 with what became of each part:
+
+```json
+{
+  "editions": [{ "index": 6, "name": "win11-24h2-pro-x64", "result": { "imported": {} } }],
+  "winpe_base": { "refused": { "message": "the ISO holds no `sources/boot.wim`" } },
+  "boot_files": {
+    "imported": {
+      "name": "win11-24h2",
+      "path": "/srv/windows.iso",
+      "boot_files": {
+        "bootmgr": {
+          "sha256": "fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197",
+          "size": 473364
+        }
+      },
+      "missing_boot_files": ["boot/bcd", "boot/fonts"],
+      "imported_at": 1798614386
+    }
+  }
+}
+```
+
+- `editions` is the answer of an [OS image](#os-images) import, whose image the example leaves out.
+- `winpe_base` is `{"imported": {...}}` with the base as the [list](#winpe-bases) writes it, `{"refused": {"message"}}` when the ISO has no `boot.wim` or the server refuses it, or `{"failed": {"message"}}`. The base gets the name of the ISO, and replaces a base that has it.
+- `boot_files` is `{"imported": {...}}` with the ISO as `GET /api/v1/admin/isos` writes it, or `{"failed": {"message"}}`. Each path is in lowercase and has `/`. `missing_boot_files` lists each file of the list that the ISO lacks, and each fonts folder with no font. An import under a stored name replaces that ISO's row.
+- 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable ISO or holds no editions, its files are [too large](os-images.md#os-images) for its size, or a chosen edition breaks a rule of an OS image import. `path` names the field. `7z l` finds a fault with the file when it ends with exit code 2.
+- 500 with `{"failed": {"message"}}` when the server cannot run 7-Zip or `wimlib-imagex`, or when 7-Zip does not extract the files. 7-Zip gives a full disk and damaged data the same exit code, so the message holds its output and does not blame the path.
+- The other answers, and what a closed connection does, are those of an OS image import. With a 422 or a 500, the server stored nothing.
+
 ### Boot images
 
 An admin builds a boot image from a stored WinPE base. [Boot image](boot-image.md#boot-image) gives the steps of a build, the files in the image, and the reasons.
@@ -284,7 +335,7 @@ The admin API shows each deployment and the events that its agent sent ([#769](h
 - The end route answers with the result in the form that the agent sends, `deployarr_core::agent_api::DeploymentResult` (design decision). Ending a deployment twice answers the same, so a client can send the call again. A deployment that its agent's result ended keeps its credential, because the agent uploads its log after its result.
 - Four routes return what a deployment knew and what its agent logged, in every state of the deployment: `variables`, `secrets`, `facts`, and `log` under `/api/v1/admin/deployments/{id}` ([#925](https://github.com/Tsukidy/deployarr/issues/925)).
 - The variables route returns the variables that the server stored when it created the deployment, in name order. The server gets no variable that a step sets later on the PC. `source` is written as the variable store writes it, such as `"fact"`, `{"lookup": "pre_staged"}`, or `"sequence_default"`, as [Variables](task-sequence-engine.md#variables) describes. A plain variable is `{"name", "secret": false, "value", "source"}`, with the value as `{"scalar"}` or `{"list"}`. A secret one is `{"name", "secret": true, "source"}` and has no `value`. A sequence default can copy a secret into a plain variable through `%Name%`, so the route also masks each secret's value in the values of the plain ones (design decision).
-- The secrets route is the only admin route that returns the value of a secret variable. It returns each one that the server stored when it created the deployment, and `[]` when there is none. The server stores none today, so only a deployment that an earlier build stored can have one. The answer carries `Cache-Control: no-store`, so a browser keeps no copy (design decision).
+- The secrets route is the only admin route that returns the value of a secret variable. It returns each one that the server stored when it created the deployment, and `[]` when there is none. Today that is the product key that a technician typed, as [Registration](#registration) says. The answer carries `Cache-Control: no-store`, so a browser keeps no copy (design decision).
 - The facts route returns `{"facts": {...}}` with the facts that the [registration](#registration) sent. An unknown fact is `null`, also when the agent left it out. A registration with no facts gives `{"facts": null}`.
 - The log route returns the bytes of the final log that the agent uploaded, marked `text/plain; charset=utf-8`. The server does not change or redact them, because the engine redacts each event before the agent logs it, as [Variables](task-sequence-engine.md#variables) says. It answers 404 until the agent sends one.
 - The end route does not stop the agent. An agent that still runs learns that its deployment ended when its next report gets 401.
@@ -302,7 +353,7 @@ The agent API answers under `/api/v1/agent`, versioned as the admin API is (desi
 
 | Route | Answer |
 | --- | --- |
-| `POST /api/v1/agent/registrations` | Registers the PC whose facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}], "facts": {...}, "environment": "win_pe"}`, which the request marks `Content-Type: application/json`. `facts` and `environment` are optional, as [Registration](#registration) says. 415 when the body is not marked JSON. 413 when it is larger than 2 MiB, or when its deployment would store more than 8 MiB. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "drivers", "images", "credential"}}` for a new deployment. `drivers` is left out when there are no driver packages, and `images` when the program applies no OS image. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 200 with the same shape and no new deployment when the plan failed as the PC's latest deployment did, as [Registration](#registration) says. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
+| `POST /api/v1/agent/registrations` | Registers the PC whose facts the body holds, as `{"identity": [{"kind": "mac", "value": "00:15:5D:01:02:03"}], "facts": {...}, "environment": "win_pe"}`, which the request marks `Content-Type: application/json`. `facts`, `environment`, and `answers` are optional, as [Registration](#registration) says. 415 when the body is not marked JSON. 413 when it is larger than 2 MiB, or when its deployment would store more than 8 MiB. 201 with `{"registered": {"deployment_id", "program", "variables", "manifest", "drivers", "images", "credential"}}` for a new deployment. `drivers` is left out when there are no driver packages, and `images` when the program applies no OS image. 200 with the same shape for a PC with a running deployment whose agent has made no call with its credential. 409 with `{"running": {"deployment_id"}}` and no credential after that call. 201 with `{"failed": {"deployment_id", "error"}}` for a deployment that failed when the server planned it. 200 with the same shape and no new deployment when the plan failed as the PC's latest deployment did, as [Registration](#registration) says. 200 with `{"prompt": {"spec", "error"}}` and no deployment when the server needs the product key. 404 with `"no_match"`, 409 with `{"ambiguous": {"macs"}}`, or 422 with `{"unreadable": {"path", "message"}}`, and no deployment. |
 | `GET /api/v1/agent/deployments/{id}/blobs/{sha256}` | The bytes of the blob with that SHA-256, as `application/octet-stream`. 401 without the credential of deployment `{id}`, whether or not the server holds that deployment. 404 when none of the deployment's manifest, driver packages, and OS images hold a blob with that SHA-256, or when `{sha256}` is not 64 lowercase hex digits. A `Range` header asks for part of the blob, so a download can resume. |
 | `POST /api/v1/agent/deployments/{id}/events` | Stores the batch of events in the body, as `{"events": [{"number", "event"}]}`, which the request marks `Content-Type: application/json`. 204. 401 without the credential of deployment `{id}`, as on the blob route. 413 when the body is larger than 2 MiB, or when the deployment's events would take more than 32 MiB. The server stores none of the batch then. 415 when the body is not marked JSON. 422 with `{"unreadable": {"path", "message"}}` when it does not parse or a number is above 2^63 - 1, and the server stores none of the batch. |
 | `POST /api/v1/agent/deployments/{id}/heartbeat` | Records the time of the deployment's last heartbeat. The body is empty. 204, or 401 without the credential. |
@@ -352,7 +403,34 @@ A registration holds the PC's identity facts, and optionally its other facts and
 - One record gives the wipe authority through `WipeAuthority::from_pre_staged_match`, with the usable identity and the kind `mac`, as [Wipe safety](order-lookup.md#wipe-safety) says. The deployment stores it.
 - The server creates the deployment with its own ID, a random version 4 UUID, and pins the latest version of the record's task sequence. It sets the variables of the facts, applies the record's variables, then the sequence's `default_vars` with `DefaultVars::apply`, as [Variables](task-sequence-engine.md#variables) says. So a fact's variable keeps its value over a record's variable and a default, and a record's variable keeps its value over a default for the same name. It plans the program with `plan::plan` with no expansions, and with the stored images and the readiness defaults, as [Task sequence versions](#task-sequence-versions) says. Then it freezes the [content manifest](#content-store) and the OS images.
 - A default that fails stores the deployment as Failed, with the error that names the `default_vars` entry, and the answer holds the error. A plan that fails, or a `ContentRef` that the content library does not hold, does the same ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)). The PC's disk has not changed at that point.
-- After the defaults and before it plans, the server checks the variables that the unattend file and the finish action read, with `unattend::check_deployment_vars` in `deployarr-core`. It checks a value in the same way whether a record or a default set it, and in every `environment`. A check that fails stores the deployment as Failed, as a failed default does, with an error that names the variable and its value. The checks are:
+- A program that keeps an `ActivateWindows` step needs the product key, as [Activation](activation.md#activation) says. The server plans the program first, because planning reads no variable. A sequence with no such step, or with only a disabled one, gets no prompt, and neither does one that does not plan. A registration from WinPE that holds no key gets a prompt with status 200, and the server stores nothing ([#928](https://github.com/Tsukidy/deployarr/issues/928)):
+
+  ```json
+  {
+    "prompt": {
+      "spec": {
+        "id": "product-key",
+        "title": "Windows product key",
+        "field": [{
+          "key": "product_key",
+          "label": "Type the product key from the PC's sticker, with a - between its five groups",
+          "pattern": "[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){4}",
+          "max_len": 29
+        }]
+      },
+      "error": "The value has 30 characters, and at most 29 are allowed."
+    }
+  }
+  ```
+
+  - `spec` is a `PromptSpec`, in the form of a manifest's `[[prompt]]` table. `error` says why the server refused the last answers, and never holds them. It is left out when the registration held none.
+  - The agent sends the same registration again with the added field `"answers": {"product_key": "<the typed key>"}`, a map from a field's key to its text. The first registration leaves `answers` out. The field's key is `product_key` and not the variable's name, because a field's key holds no upper-case letter.
+  - The server runs the lookup from the top and checks the answer against the field's `max_len` and `pattern`, because it does not trust the agent. A wrong answer gets the prompt again, with `error`, and the server stores nothing.
+  - An answer for a field that the PC's prompt does not have, or any answer when the program does not activate Windows, gets 422 with the path `answers`, and so does an `answers` value of another form (design decision). The message holds no part of the answers, not even a field's key.
+  - A good key becomes the secret variable `ProductKey`, with a prompt as its source. The server sets it after the record's variables and before the defaults, and it replaces a record's `ProductKey` (design decision).
+  - A registration with `"full_os"` or with no `environment` has no screen to ask on. With no good key, it stores the deployment as Failed, with an error that names `ProductKey`. That deployment stores only the variables of the facts.
+  - A registration that answers the PC's running deployment gets no prompt, and the server does not read its answers.
+- After the defaults, the server checks the variables that the unattend file and the finish action read, with `unattend::check_deployment_vars` in `deployarr-core`. It checks a value in the same way whether a record or a default set it, and in every `environment`. A check that fails stores the deployment as Failed, as a failed default does, with an error that names the variable and its value. The checks are:
   - `EndState` is `ReadyToUse` or `CustomerOobe`. When it is unset or empty, a registration from WinPE fails, and one from a running Windows or with no `environment` passes ([Owner input on #8, M3 Q1](https://github.com/Tsukidy/deployarr/issues/8#issuecomment-8044630714)). [End state](end-state.md#end-state) gives the reason.
   - `JoinProfile` is unset, empty, or `Workgroup`, the only profile until M8. `Workgroup` passes for every image, as [Directory join](directory-join.md#directory-join) says.
   - Each `Hide` variable is unset, empty, `true`, or `false`, and `ProtectYourPC` is unset, empty, `1`, `2`, or `3`. [Ready-to-use OOBE settings](end-state.md#ready-to-use-oobe-settings) lists the variables.
@@ -411,6 +489,7 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 - `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. [Registration](#registration) keeps the manifest with the deployment in the `deployment_content` table, so a later upload under the same name does not change it. The agent reads only the blobs of its own deployment's manifest, driver packages, and OS images ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
 - An import of an [OS image](os-images.md#os-images) also puts each exported WIM in the store. `wimlib-imagex` writes it to `content/tmp/`, and the server hashes it, flushes it, and renames it as it does an upload. The `os_images` table names the blob, not the content library. [Registration](#registration) keeps the images that a program names with the deployment, in the `deployment_images` table. So an image that an admin imports again does not change a running deployment, whose old blob stays.
 - An import of a [WinPE base](boot-image.md#boot-image) puts a copy of the file in the store in the same way, and the `winpe_bases` table names the blob.
+- An import of a [Windows ISO](#windows-isos) puts each of its boot files in the store too, and the `isos` table names the blobs.
 - A build of a [boot image](boot-image.md#boot-image) puts the finished `boot.wim` in the store in the same way, and the `boot_images` table names the blob.
 - The server never deletes a blob yet.
 

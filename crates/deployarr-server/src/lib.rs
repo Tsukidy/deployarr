@@ -7,7 +7,8 @@
 //! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
 //! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
 //! - `content/blobs/`, the content store, and `content/tmp/`, its
-//!   uploads, image exports, and boot image builds in progress
+//!   uploads, image exports, extracted ISO files, and boot image builds in
+//!   progress
 
 use std::future::Future;
 use std::io::{self, Write};
@@ -35,10 +36,12 @@ pub mod db;
 pub mod deployments;
 pub mod drivers;
 pub mod http;
+pub mod isos;
 pub mod monitor;
 pub mod os_images;
 pub mod pki;
 pub mod pre_staged;
+mod product_key;
 pub mod pxe_settings;
 pub mod reports;
 pub mod sequences;
@@ -118,6 +121,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         live: monitor::Live::default(),
         pxe_changed: watch::Sender::default(),
         wimlib_imagex: config.wimlib_imagex.clone(),
+        seven_zip: config.seven_zip.clone(),
         agent_files: agent_files(config)?,
         local_admin: config.local_admin.clone(),
     };

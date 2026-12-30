@@ -1,10 +1,10 @@
 //! Tests of the views with key events. They call no console function, so they
 //! run on every platform.
 
-use deployarr_core::prompt::PromptSpec;
+use deployarr_core::prompt::{Answers, PromptSpec};
 
 use super::{
-    Answers, Ask, Frame, Key, ListView, MessageKind, MessageView, ProgressView, PromptView, Size,
+    Ask, Frame, Key, ListView, MessageKind, MessageView, ProgressView, PromptView, Size,
     StatusView, StopView, Style, View,
 };
 
