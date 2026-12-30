@@ -22,7 +22,7 @@ These rules hold at every effort level, and with ultracode on.
 - Wording fixes go in without another review round.
 - When an owner answer changes the diff after the round, only the changed lines get one more review, sized to that change.
 
-This round is the review that [Branches and pull requests](../../AGENTS.md#branches-and-pull-requests) asks you to run before you mark the pull request ready. A deeper review uses a few deep agents, not many shallow ones, as `CLAUDE.md` prefers.
+This round is the review that [Branches and pull requests](../../AGENTS.md#branches-and-pull-requests) asks you to run before you mark the pull request ready and merge it, as [Merge a pull request](issue-tracker.md#merge-a-pull-request) says. A deeper review uses a few deep agents, not many shallow ones, as `CLAUDE.md` prefers.
 
 ### Examples
 

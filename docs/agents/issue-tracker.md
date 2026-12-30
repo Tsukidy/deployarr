@@ -37,6 +37,8 @@ gh api -X POST repos/Tsukidy/deployarr/issues/EPIC/sub_issues -F sub_issue_id=ID
 gh api -X POST repos/Tsukidy/deployarr/pulls --input pr.json
 # Mark a draft pull request ready for review. Only the cloud session's proxy serves this path.
 gh api -X POST repos/Tsukidy/deployarr/pulls/N/ccr/ready_for_review
+# Merge a pull request that is ready for review
+gh api -X PUT repos/Tsukidy/deployarr/pulls/N/merge -f merge_method=squash -f sha=HEAD_SHA
 ```
 
 #### Footer on stored text
@@ -153,6 +155,52 @@ The reason is that the example table in the body of #1376 closed three epics tha
 - `gh`: `gh pr ready <number> -R Tsukidy/deployarr`. Add `--undo` to convert it back to a draft.
 
 The `ccr/ready_for_review` path in [REST fallback](#rest-fallback) works only through a cloud session's proxy. GitHub's REST API has no endpoint that marks a draft pull request ready, so a local session that calls the path gets HTTP 404.
+
+### Merge a pull request
+
+A session merges its own pull request. It does not stop at ready for review to ask the owner to merge it. It merges another session's pull request only when the owner asks. A session that works tickets also merges the open Dependabot pull requests whose checks are all green.
+
+Merge your pull request when all of these hold:
+
+- Its [review round](reviews-and-agents.md#pull-request-reviews) is finished.
+- Every check is green on the head commit, also the checks that the `main` ruleset does not require. List them with `gh api "repos/Tsukidy/deployarr/commits/<head sha>/check-runs?per_page=100" --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`.
+- No question for the owner is open on it. Ask the owner first about a design choice that the owner has not confirmed, as Questions for the owner in `CLAUDE.md` says.
+- If it closes a milestone's last open ticket, the steps in [Move the focus](../plan.md#move-the-focus) are done.
+- It is [marked ready for review](#mark-a-pull-request-ready-for-review).
+
+Merge one pull request per call. Pass the head commit that you checked, so GitHub refuses the merge when the branch has moved since.
+
+- MCP: `merge_pull_request` with `pullNumber`, `merge_method: squash`, and `expectedHeadSha`.
+- `gh`: `gh pr merge <number> -R Tsukidy/deployarr --squash --match-head-commit <head sha>`.
+- REST: `gh api -X PUT repos/Tsukidy/deployarr/pulls/<number>/merge -f merge_method=squash -f sha=<head sha>`.
+
+The REST call is confirmed. It merged #1429 and #1466 from a cloud session on 2026-12-30. The other two calls were not tried when this section was written. The MCP parameters come from the README of `github/github-mcp-server`, and the `gh` flags come from `gh pr merge --help`.
+
+If a cloud session's permission layer refuses the call, confirm that this section or the owner's own words allow the merge, then try the same call once more. If it is refused again, leave the pull request ready for review and tell the owner. Do not retry in a loop or look for another way to merge.
+
+#### Merge several pull requests
+
+Two pull requests that are each green can break `main` together. The `main` ruleset does not require a branch to be up to date, so GitHub merges a branch whose CI never ran with the latest `main`. For example, #848 and #852 merged 11 minutes apart on 2026-12-23. #848 had changed a type that #852 used, and the Rust run on `main` failed to compile.
+
+Two pull requests overlap when they touch the same crate, or when one touches a crate that the other's crate depends on.
+
+- Merge your ready pull requests from the lowest number to the highest. A lower-numbered pull request that is not ready does not hold back a higher one.
+- Before you merge a pull request that overlaps one merged since its last CI run, merge `main` into its branch and wait for CI. Do this before you mark it ready. Convert it back to a draft first if it is ready already.
+- After a merge, [check CI on `main`](#check-ci-on-main) before you merge a pull request that overlaps it. If a run failed, merge nothing that overlaps it except the fix.
+- Merge a stack from its base up, whatever the numbers. After each squash merge, merge `main` into the next branch at once, because that branch can conflict with the squashed commit.
+
+#### Check CI on `main`
+
+List the runs of the merge commit. The merge call returns its SHA as `sha`.
+
+```sh
+gh api "repos/Tsukidy/deployarr/actions/runs?branch=main&event=push&head_sha=<merge commit sha>" \
+  --jq '.workflow_runs[] | [.name, .status, .conclusion] | @tsv'
+```
+
+- `main` is green when Rust, Tools, and Docs each show `completed` and `success`.
+- Do not use the commit's check runs. They also list the Triage label and Blocked by runs that issue events start, and new ones keep arriving while the commit is the latest on `main`.
+- The last 30 finished Rust runs on `main` took 14 to 36 minutes, as measured on 2026-12-30. That includes the wait for a runner, which grows when many pull requests run at once.
 
 ## Blocking
 

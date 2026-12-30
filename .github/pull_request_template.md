@@ -18,7 +18,7 @@
 
 ## Merge danger
 
-<!-- The owner says, "I merge pull requests that are ready for review from the lowest number to the highest." -->
+<!-- The session that opened this pull request merges it, as Merge a pull request in docs/agents/issue-tracker.md says. Pull requests merge one at a time. Right before you mark this one ready, look again for lower-numbered open pull requests that touch the same files, and update that line below. -->
 
 **Door:** <!-- one-way or two-way. A two-way door is cheap to roll back. -->
 
