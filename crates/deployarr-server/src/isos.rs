@@ -21,7 +21,7 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use tracing::{error, info};
 
-use crate::content::{Store, TempDir};
+use crate::content::{Store, TempFolder};
 use crate::db;
 use crate::os_images::{
     Choice, ImportError, Imported, Importer, Outcome, SourceEdition, check_choices, check_source,
@@ -227,8 +227,11 @@ impl IsoImporter<'_> {
     }
 
     /// Extracts `files` from the ISO at `source` into a new folder.
-    async fn extract(&self, source: &Path, files: &[&str]) -> anyhow::Result<TempDir> {
-        let dir = self.importer.store.temp_dir().await?;
+    async fn extract(&self, source: &Path, files: &[&str]) -> anyhow::Result<TempFolder> {
+        let dir = self.importer.store.temp_folder();
+        tokio::fs::create_dir(dir.path())
+            .await
+            .with_context(|| format!("create {}", dir.path().display()))?;
         seven_zip::extract(self.seven_zip, source, files, dir.path())
             .await
             .context("the server could not extract the ISO's files")?;

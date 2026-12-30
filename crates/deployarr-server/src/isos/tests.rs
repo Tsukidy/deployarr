@@ -431,7 +431,8 @@ async fn a_missing_7_zip_answers_500_and_names_the_config_key() {
 #[tokio::test]
 async fn the_next_start_deletes_a_scratch_folder() {
     let api = api(Tool::Fake).await;
-    let dir = api.store.temp_dir().await.unwrap();
+    let dir = api.store.temp_folder();
+    std::fs::create_dir(dir.path()).unwrap();
     std::fs::write(dir.path().join("install.wim"), "part of a WIM").unwrap();
     assert_eq!(api.temporary_files(), 1);
     Store::open(api.dir.path()).unwrap();
