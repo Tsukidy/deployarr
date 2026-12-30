@@ -1,0 +1,265 @@
+// What the host can call. There is one world per API level. The host keeps
+// bindings for every level that it serves, and converts older levels to its
+// newest code.
+//
+// Every component exports every interface, so the export list cannot say what
+// a component implements. `describe` returns the kinds that it implements. The
+// SDK generates that answer from the manifest. The host compares the two
+// before it installs a package, and calls an export only for a kind that the
+// manifest declares. A call for any other kind returns `unknown-kind`.
+//
+// Every call gets a new instance. An add-on keeps nothing in memory between
+// calls. Its state is its settings, its store, and its jobs.
+//
+// The host sets the scope of a call from the export, and `permit` allows only
+// what the scope lists:
+//
+//   Export              Scope      Host interfaces that the call may use
+//   describe.describe   Pure       settings, log
+//   steps.expand        Pure       settings, log
+//   importer.import     Pure       settings, log
+//   migrate.config      Pure       settings, log
+//   resolver.resolve    Granted    settings, log, store, jobs, granted sql and http connections
+//   steps.call          Granted    the same
+//   events.handle       Granted    the same
+//   jobs-handler.run    Granted    the same
+//   actions.run         Granted    the same
+//   migrate.data        Migration  settings, log, store (inside the migration's transaction)
+//
+// `settings` never returns a secret, in any scope. A `Pure` call also gets
+// fixed clocks and seeded randomness, so the same input gives the same output.
+
+package deployarr:addon@1.0.0;
+
+interface describe {
+    /// The kinds that this component implements, by extension point. A join
+    /// kind adds no export, so it is not listed.
+    record kinds {
+        resolvers: list<string>,
+        steps: list<string>,
+        events: list<string>,
+        jobs: list<string>,
+        actions: list<string>,
+        importers: list<string>,
+    }
+
+    describe: func() -> kinds;
+}
+
+interface resolver {
+    use deployarr:types/types@1.0.0.{marked-assignment, export-error};
+
+    /// Repeats `IdentityKind` in `deployarr-core`, and a test compares the
+    /// two. A new kind needs a new API level.
+    enum identity-kind {
+        system-serial,
+        baseboard-serial,
+        chassis-serial,
+        uuid,
+        mac,
+    }
+
+    /// The host has already dropped placeholder values.
+    record identity-fact {
+        kind: identity-kind,
+        value: string,
+    }
+
+    variant input {
+        identity(list<identity-fact>),
+        /// The technician's answers to the prompt that this resolver declares,
+        /// by field key.
+        prompt(list<tuple<string, string>>),
+    }
+
+    record matched {
+        /// A task sequence ID. The host checks that it exists.
+        task-sequence: string,
+        /// The host records this add-on as their origin.
+        variables: list<marked-assignment>,
+        /// The kind of the identity fact that the match rests on, or none from
+        /// a prompt resolver. The host builds the wipe authority and the trace
+        /// line from the fact that it sent, never from guest text. A kind that
+        /// the host did not send is an error.
+        matched-on: option<identity-kind>,
+    }
+
+    variant outcome {
+        matched(matched),
+        /// Why nothing matched, for the trace.
+        no-match(string),
+    }
+
+    resolve: func(resolver: string, given: input) -> result<outcome, export-error>;
+}
+
+interface steps {
+    use deployarr:types/types@1.0.0.{json, assignment, marked-assignment, export-error};
+
+    /// Where the step or the join slot that the host expands runs. A join slot
+    /// is never `either`, although its step kind can be.
+    enum run-in {
+        win-pe,
+        full-os,
+        either,
+    }
+
+    record expand-context {
+        run-in: run-in,
+        /// The deployment's variables when the plan is made, without the
+        /// secret ones.
+        variables: list<assignment>,
+    }
+
+    /// Turns one stored add-on step, or one join slot, into built-in steps. For
+    /// a join slot, `kind` is the step kind that the join kind names for the
+    /// slot's stage. It runs on the server when a deployment is planned, never
+    /// on the PC. Its answer depends only on its arguments and the add-on's
+    /// settings.
+    ///
+    /// The result is a JSON array of step nodes in the task sequence JSON
+    /// format, at a schema version of this API level. The host parses it with
+    /// `deployarr-core` and accepts only `RunCommand`, `RunPowerShell`,
+    /// `SetVariable`, `Restart`, `ServerCall`, and `AddProvisioningPackage`,
+    /// each with the `run-in` of `ctx`. No command gets a secret file or a
+    /// secret variable. A secret goes only to `AddProvisioningPackage`, which
+    /// the agent runs with its own command line.
+    expand: func(kind: string, config: json, ctx: expand-context) -> result<json, export-error>;
+
+    record call-context {
+        deployment: string,
+        node: string,
+        attempt: u32,
+    }
+
+    /// The server side of a `ServerCall` step. `inputs` are the variables that
+    /// the expanded step names, and none of them is secret. The PC assigns the
+    /// answer, and each variable in it is marked plain or secret.
+    ///
+    /// The host stores the first success for each deployment and node, and
+    /// replays it on a repeat. It does not store a failure, so this export must
+    /// be safe to repeat after it fails.
+    call: func(kind: string, config: json, inputs: list<assignment>, ctx: call-context) -> result<list<marked-assignment>, export-error>;
+}
+
+interface events {
+    use deployarr:types/types@1.0.0.{json, export-error};
+
+    /// `payload` follows the schema of `kind` at `schema-version`. The host has
+    /// already redacted secrets.
+    record event {
+        id: string,
+        kind: string,
+        schema-version: u32,
+        /// RFC 3339 text.
+        at: string,
+        deployment: option<string>,
+        payload: json,
+    }
+
+    /// Delivered through the job queue, at least once, in no promised order.
+    /// The host retries an error with backoff.
+    handle: func(e: event) -> result<_, export-error>;
+}
+
+interface jobs-handler {
+    use deployarr:types/types@1.0.0.{json};
+
+    variant failure {
+        unknown-kind,
+        /// The host runs the job again with backoff.
+        retry(string),
+        /// The host marks the job failed.
+        give-up(string),
+    }
+
+    run: func(job: string, payload: json, attempt: u32) -> result<_, failure>;
+}
+
+interface actions {
+    use deployarr:types/types@1.0.0.{json, export-error};
+
+    record table {
+        columns: list<string>,
+        rows: list<list<string>>,
+    }
+
+    record file {
+        name: string,
+        media-type: string,
+        body: list<u8>,
+    }
+
+    variant output {
+        message(string),
+        table(table),
+        trace(list<string>),
+        file(file),
+    }
+
+    /// `by` is the admin's account name, for the add-on's own audit records.
+    /// The host has already checked sign-in, CSRF, size, and the input schema.
+    run: func(action: string, input: json, by: string) -> result<output, export-error>;
+}
+
+interface importer {
+    use deployarr:types/types@1.0.0.{json, export-error};
+
+    /// What the importer says about one step or group.
+    record note {
+        /// The `NodeId` of a step or group in the draft. The host rejects the
+        /// draft when the sequence does not hold it.
+        node: string,
+        /// The host rejects the draft when this is empty.
+        text: string,
+    }
+
+    record draft {
+        /// A whole sequence in the task sequence JSON format. The host
+        /// validates it with `deployarr-core` and opens it as an unsaved draft.
+        task-sequence: json,
+        notes: list<note>,
+    }
+
+    /// `filename` is the uploaded file's name without any folder. `data` is the
+    /// file's bytes, unchanged.
+    %import: func(importer: string, filename: string, data: list<u8>) -> result<draft, export-error>;
+}
+
+interface migrate {
+    use deployarr:types/types@1.0.0.{json, export-error};
+
+    /// Converts one document from version `from` to `from + 1`. `scope` is
+    /// `settings`, `step:<kind>`, or `join:<kind>`. The host calls it in a loop
+    /// and never writes the result back into a saved task sequence version.
+    ///
+    /// Every `sql_text` value in the settings belongs to the admin. The host
+    /// compares the result with the saved document by settings path. A value
+    /// must be the same text at the same path, or absent, or empty at a path
+    /// that the old document lacked. The host refuses any other result.
+    config: func(scope: string, %from: u32, doc: json) -> result<json, export-error>;
+
+    /// Converts the add-on's store from data version `from` to `from + 1`,
+    /// through the `store` import. The host runs it inside one transaction on
+    /// the add-on's store file, and writes the new data version in the same
+    /// transaction.
+    data: func(%from: u32) -> result<_, string>;
+}
+
+world addon-level-0 {
+    import deployarr:sql/sql@1.0.0;
+    import deployarr:http/http@1.0.0;
+    import deployarr:store/store@1.0.0;
+    import deployarr:jobs/jobs@1.0.0;
+    import deployarr:settings/settings@1.0.0;
+    import deployarr:log/log@1.0.0;
+
+    export describe;
+    export resolver;
+    export steps;
+    export events;
+    export jobs-handler;
+    export actions;
+    export importer;
+    export migrate;
+}

@@ -1,0 +1,42 @@
+# The one table of add-on API levels. "API levels and the support window" in
+# docs/architecture/add-ons.md describes the format.
+
+[[level]]
+level = 0
+world = "deployarr:addon/addon-level-0"
+task_sequence_schema_versions = [1]
+manifest_features = [
+    "table:action",
+    "table:asset",
+    "table:connection",
+    "table:data",
+    "table:event",
+    "table:importer",
+    "table:job",
+    "table:join_kind",
+    "table:prompt",
+    "table:resolver",
+    "table:settings",
+    "table:step_kind",
+    "field:text",
+    "field:integer",
+    "field:bool",
+    "field:choice",
+    "field:template",
+    "field:sql_text",
+    "field:secret",
+    "field:secret_file",
+    "field:connection_ref",
+    "field:task_sequence_ref",
+    "field:list",
+]
+
+[level.packages]
+"deployarr:addon" = "1.0.0"
+"deployarr:http" = "1.0.0"
+"deployarr:jobs" = "1.0.0"
+"deployarr:log" = "1.0.0"
+"deployarr:settings" = "1.0.0"
+"deployarr:sql" = "1.0.0"
+"deployarr:store" = "1.0.0"
+"deployarr:types" = "1.0.0"

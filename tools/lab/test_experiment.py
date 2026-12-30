@@ -142,7 +142,7 @@ class LabNetTest(unittest.TestCase):
         self.assertEqual(sorted(nets), list(range(9)))
         self.assertEqual(nets[0], {"bridge": "br-lab", "server_ip": "10.41.0.1", "vm_prefix": "deployarr-lab",
                                    "taps": {"uefi": "tap-uefi", "uefi2023": "tap-uefi2023", "bios": "tap-bios",
-                                            "uefi2": "tap-uefi2"}})
+                                            "uefi2": "tap-uefi2", "uefi3": "tap-uefi3", "bios2": "tap-bios2"}})
         self.assertEqual((nets[1]["bridge"], nets[1]["server_ip"], nets[1]["vm_prefix"], nets[1]["taps"]["bios"]),
                          ("br-lab1", "10.42.0.1", "deployarr-lab1", "tap1-bios"))
 
@@ -184,6 +184,15 @@ class ConfigTest(unittest.TestCase):
         self.assertIn(f"vmdir={c['out']}/lab1/uefi2023", values)
         self.assertIn(f"lab_lock={lab_dir}/runs/.lab1-run.lock", values)
         self.assertIn("mac=52:54:00:42:00:12", values)
+
+    def test_each_vm_of_lab_conf_is_accepted(self):
+        macs = {"uefi": "11", "uefi2023": "12", "bios": "21", "uefi2": "13", "uefi3": "14", "bios2": "22"}
+        self.assertEqual(set(self.lab.info["vms"]), set(macs))
+        for vm, last in macs.items():
+            with self.subTest(vm=vm):
+                c = self.lab.load(runs={"x-control": self.lab.run_section(vm=vm)})
+                self.assertEqual((c["vm"], c["fw"], c["mac"]),
+                                 (vm, "bios" if vm.startswith("bios") else "uefi", f"52:54:00:41:00:{last}"))
 
     def test_shell_values_are_quoted(self):
         c = self.lab.load()
@@ -950,7 +959,7 @@ class ProcessTest(unittest.TestCase):
         ("qemu-system-x86", QEMU + ["-name", "deployarr-lab-x"], None, "a QEMU runs", None),
         ("qemu-system-x86", QEMU + ["-netdev", "tap,id=net0,ifname=tap1-uefi,script=no"], None, "a QEMU runs", 1),
         ("qemu-system-x86", QEMU + ["-netdev", "tap,id=net0,ifname=tap1-uefi2"], None, "a QEMU runs", 1),
-        ("qemu-system-x86", QEMU + ["-netdev", "tap,id=net0,ifname=tap1-uefi3"], None, "a QEMU runs", None),
+        ("qemu-system-x86", QEMU + ["-netdev", "tap,id=net0,ifname=tap1-uefi4"], None, "a QEMU runs", None),
         ("dumpcap", ["dumpcap", "-i", "br-lab", "-w", "-"], None, "a dumpcap runs", 0),
         ("dumpcap", ["dumpcap", "-ibr-lab1", "-w", "-"], None, "a dumpcap runs", 1),
         ("dumpcap", ["dumpcap", "-q", "-i", "br-lab2", "-f", "udp"], None, "a dumpcap runs", 2),
@@ -1054,11 +1063,14 @@ class ProcessTest(unittest.TestCase):
 
 # What network.sh status printed on the lab host for a lab network that is
 # ready, copied from the lab runs of the isolated lab networks. The tap-uefi2
-# and tap1-uefi2 lines come from the lab run of #720, which added the VM.
+# and tap1-uefi2 lines come from the lab run of #720, which added the VM, and
+# the uefi3 and bios2 lines from the lab run of #981, which added those two.
 STATUS_NET0 = """\
 br-lab           UP             10.41.0.1/24 fe80::64c4:eff:fe81:828d/64
 tap-uefi2        DOWN           aa:f5:47:c2:b2:ff <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap-uefi3        DOWN           0a:32:b9:c3:5e:e1 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap-uefi         DOWN           ce:77:03:b1:23:92 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap-bios2        DOWN           e6:b6:92:f9:10:f8 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap-uefi2023     DOWN           0a:2c:b6:18:11:fe <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap-bios         DOWN           72:35:3f:22:e9:d9 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>
@@ -1081,7 +1093,9 @@ STATUS_NET1 = """\
 br-lab1          UP             d2:25:ec:d7:45:81 <BROADCAST,MULTICAST,UP,LOWER_UP>
 net.ipv6.conf.br-lab1.disable_ipv6 = 1
 tap1-uefi2       DOWN           ee:06:58:7d:55:33 <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap1-uefi3       DOWN           ca:da:4c:1f:35:41 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap1-uefi        DOWN           c6:13:13:e3:e0:7f <NO-CARRIER,BROADCAST,MULTICAST,UP>
+tap1-bios2       DOWN           42:b6:cf:6b:9e:51 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap1-uefi2023    DOWN           de:65:d2:eb:bd:56 <NO-CARRIER,BROADCAST,MULTICAST,UP>
 tap1-bios        DOWN           52:0f:15:41:02:2c <NO-CARRIER,BROADCAST,MULTICAST,UP>
 veth-lab1-pxe@if2 UP             ae:6d:aa:81:d8:7c <BROADCAST,MULTICAST,UP,LOWER_UP>
@@ -1144,8 +1158,14 @@ class StatusCheckTest(unittest.TestCase):
              "tap-uefi2023 of uefi2023 is missing or has a carrier"),
             ("tap-uefi2        DOWN           aa:f5:47:c2:b2:ff <NO-CARRIER,BROADCAST,MULTICAST,UP>\n",
              "tap-uefi2 is missing\n", "tap-uefi2 of uefi2 is missing or has a carrier"),
+            ("tap-bios2        DOWN           e6:b6:92:f9:10:f8 <NO-CARRIER,BROADCAST,MULTICAST,UP>\n",
+             "tap-bios2 is missing\n", "tap-bios2 of bios2 is missing or has a carrier"),
             ("dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2,", "dnsmasq is not running\nx",
              "dnsmasq is not running in deployarr-lab-dhcp at 10.41.0.2"),
+            ("dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2,",
+             "dnsmasq is running in the lab host's network stack on br-lab at 10.41.0.1,",
+             "dnsmasq runs in the lab host's network stack, the LAB_HOST_DHCP=1 mode. "
+             "Run sudo tools/lab/network.sh up without LAB_HOST_DHCP"),
             ("veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>",
              "veth-lab-dhcp is missing", "status says: veth-lab-dhcp is missing"),
             ("10.41.0.1/24 fe80", "10.41.0.10/24 fe80", "br-lab is not UP with 10.41.0.1/24"),

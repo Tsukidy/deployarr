@@ -7,10 +7,18 @@
 //!
 //! - `info <file> --extract-xml=<file> --quiet`
 //! - `export <file> <index> <new file> --compress=LZX --quiet`
+//! - `verify <file> --quiet`
+//! - `dir <file> 1 --path=<path>`, with `--one-file-only`, or with
+//!   `--one-file-only --detailed`
 //!
 //! An export of an image whose XML holds `<FAIL/>` writes part of the new
-//! file and fails. The commands `fail`, `flood`, and `sleep` serve the tests
-//! of the module that runs a tool.
+//! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
+//! of a file that holds `<HANG/>` runs for 10 minutes. With `<CRASH/>` it ends
+//! with no exit code of its own, and with `<NOMEMORY/>` with the code that
+//! wimlib has for that. An image holds the files that its XML lists as
+//! `<FILE PATH="<path>" SIZE="<bytes>"/>`, and a `dir` of an image whose XML
+//! holds `<UNREADABLE/>` fails. The commands `fail`, `flood`, and `sleep`
+//! serve the tests of the module that runs a tool.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -26,6 +34,18 @@ fn main() -> ExitCode {
         },
         ["export", image, index, output, "--compress=LZX", "--quiet"] => {
             export(image, index, output)
+        }
+        ["verify", image, "--quiet"] => verify(image),
+        ["dir", image, "1", path, options @ ..] => {
+            match path.strip_prefix("--path=").map(|path| find(image, path)) {
+                Some(Ok(found)) if found.is_empty() => {
+                    eprintln!("ERROR: The path does not exist in the WIM image.");
+                    return ExitCode::from(49);
+                }
+                Some(Ok(found)) => list(&found, options),
+                Some(Err(error)) => Err(error),
+                None => Err(format!("unknown option {path}")),
+            }
         }
         ["fail", rest @ ..] => {
             for arg in rest {
@@ -98,6 +118,80 @@ fn export(image: &str, index: &str, output: &str) -> Result<(), String> {
     )?;
     if edition.contains("<FAIL/>") {
         return Err("the export of a broken image failed".to_owned());
+    }
+    Ok(())
+}
+
+/// Each file or folder at and below `path` in the first image, with the size of
+/// a file. As the real tool does on Linux, it compares the letter case unless
+/// `WIMLIB_IMAGEX_IGNORE_CASE` is 1.
+fn find(image: &str, path: &str) -> Result<Vec<(String, String)>, String> {
+    let xml = read(image)?;
+    let edition = xml.split("</IMAGE>").next().unwrap_or_default();
+    if edition.contains("<UNREADABLE/>") {
+        return Err("the folder tree of a broken image does not read".to_owned());
+    }
+    let ignore_case = std::env::var("WIMLIB_IMAGEX_IGNORE_CASE").is_ok_and(|value| value == "1");
+    let same = |a: &str, b: &str| a == b || ignore_case && a.eq_ignore_ascii_case(b);
+    let mut found = Vec::new();
+    for file in edition.split("<FILE PATH=\"").skip(1) {
+        let (file, rest) = file.split_once("\" SIZE=\"").ok_or("a file with no size")?;
+        let size = rest.split_once('"').ok_or("a size with no end")?.0;
+        if same(file, path) {
+            found.push((file.to_owned(), size.to_owned()));
+        } else if let Some((folder, rest)) = file.split_at_checked(path.len())
+            && same(folder, path)
+            && rest.starts_with('/')
+        {
+            if found.is_empty() {
+                found.push((folder.to_owned(), "0".to_owned()));
+            }
+            found.push((file.to_owned(), size.to_owned()));
+        }
+    }
+    Ok(found)
+}
+
+fn list(found: &[(String, String)], options: &[&str]) -> Result<(), String> {
+    // The real tool writes the separator of its OS.
+    let native = |path: &str| {
+        if cfg!(windows) {
+            path.replace('/', "\\")
+        } else {
+            path.to_owned()
+        }
+    };
+    match (options, found) {
+        ([], _) => {
+            for (path, _) in found {
+                println!("{}", native(path));
+            }
+        }
+        (["--one-file-only"], [(path, _), ..]) => println!("{}", native(path)),
+        (["--one-file-only", "--detailed"], [(path, size), ..]) => {
+            println!("Full Path           = \"{}\"", native(path));
+            println!("\tUnnamed data stream:");
+            println!("Uncompressed size = {size} bytes");
+            println!("Compressed size   = 1 bytes");
+        }
+        _ => return Err(format!("unknown options {options:?}")),
+    }
+    Ok(())
+}
+
+fn verify(image: &str) -> Result<(), String> {
+    let xml = read(image)?;
+    if xml.contains("<HANG/>") {
+        std::thread::sleep(Duration::from_secs(600));
+    }
+    if xml.contains("<CRASH/>") {
+        std::process::abort();
+    }
+    if xml.contains("<NOMEMORY/>") {
+        std::process::exit(39);
+    }
+    if xml.contains("<DAMAGED/>") {
+        return Err(format!("\"{image}\" failed verification!"));
     }
     Ok(())
 }

@@ -46,6 +46,7 @@ pub mod service;
 #[cfg(test)]
 mod testing;
 pub mod tool;
+pub mod winpe_bases;
 
 pub use config::Config;
 
@@ -86,6 +87,11 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
             "`admin_allow_remote` is on, so the admin API and the web UI answer a client at any address, and they have no sign-in yet"
         );
     }
+    if config.readable_by_all && config.local_admin.password.is_some() {
+        warn!(
+            "the config file holds `local_admin_password`, and every user of this host can read the file. Remove the read permission of other users"
+        );
+    }
     if !config.ui_dir.join("index.html").is_file() {
         warn!(
             folder = %config.ui_dir.display(),
@@ -110,6 +116,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         live: monitor::Live::default(),
         pxe_changed: watch::Sender::default(),
         wimlib_imagex: config.wimlib_imagex.clone(),
+        local_admin: config.local_admin.clone(),
     };
     let live = state.live.clone();
     let tls = http::tls_config(&pki)?;
@@ -337,6 +344,40 @@ mod tests {
         assert!(warnings.contains("WARN"), "{warnings}");
         assert!(warnings.contains("admin_allow_remote"), "{warnings}");
         server.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_start_warns_when_every_user_can_read_a_file_that_holds_the_password() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const PASSWORD: &str = "hunter2-Sw0rdfish";
+        for (mode, password, warns) in [
+            (0o644, true, true),
+            (0o604, true, true),
+            (0o640, true, false),
+            (0o600, true, false),
+            (0o644, false, false),
+        ] {
+            let dir = TestDir::create("server-password-mode");
+            let file = dir.path().join("server.toml");
+            let mut text = "data_dir = \"data\"\nlisten = [\"127.0.0.1:0\"]\n\
+                            certificate_names = []\nui_dir = \"ui\"\n"
+                .to_owned();
+            if password {
+                text.push_str(&format!("local_admin_password = \"{PASSWORD}\"\n"));
+            }
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+
+            let (server, warnings) = start_warnings_of(&Config::load(&file).unwrap()).await;
+
+            let case = format!("{mode:o} {password}: {warnings}");
+            assert_eq!(warnings.contains("local_admin_password"), warns, "{case}");
+            assert_eq!(warnings.lines().count(), usize::from(warns), "{case}");
+            assert!(!warnings.contains(PASSWORD), "{case}");
+            server.shutdown().await;
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

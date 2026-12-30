@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::config::Config;
+use crate::config::{Config, LocalAdmin};
 use crate::pki::provider;
 
 /// A folder that no other test run uses at the same time. Dropping it
@@ -51,6 +51,15 @@ impl TestDir {
         )
         .expect("a valid config")
     }
+}
+
+/// The local admin account of a config file with these keys, such as
+/// `local_admin_password = "..."`.
+pub fn local_admin(keys: &str) -> LocalAdmin {
+    let required = "data_dir = \"d\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\n";
+    Config::parse(&format!("{required}{keys}\n"), Path::new(""))
+        .expect("a valid config")
+        .local_admin
 }
 
 impl Drop for TestDir {

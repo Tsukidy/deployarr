@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{DeleteMenu, GetSystemMenu, MF_BYCOMMAND, SC_CLOSE};
 use windows::core::BOOL;
 
+use super::boot_server;
 use super::network::adapters;
 use super::start::{
     Files, NetworkWait, Programs, Start, Ui, wait_for_command_prompts, with_problems,
@@ -196,6 +197,7 @@ fn start(
         ui: screen,
         log,
         files: &files,
+        boot_server_reply: &mut boot_server::read,
         adapters: &mut adapters,
         network: NetworkWait::AGENT,
         problems,

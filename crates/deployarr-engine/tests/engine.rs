@@ -237,7 +237,7 @@ fn start(program: Program) -> RunState {
 /// Runs until the run stops, with a storage that the test does not read.
 fn run(
     state: &mut RunState,
-    executor: &mut FakeExecutor,
+    executor: &mut impl Executor,
     probe: &FakeProbe,
     sink: &mut dyn EventSink,
 ) -> Stop {
@@ -753,6 +753,39 @@ fn the_executor_gets_substituted_templates_and_sets_variables_as_the_step() {
         .expect("the step set `Result`");
     assert_eq!(result.source(), &Source::Step(id(2)));
     assert_eq!(state.vars.get(&name("_SMSTSReserved")), None);
+}
+
+/// The executor's own code can set a name that starts with `_`, which a step's
+/// process cannot.
+#[test]
+fn the_executor_sets_an_agent_variable_with_the_agent_as_its_source() {
+    struct Reserved;
+    impl Executor for Reserved {
+        fn execute(
+            &mut self,
+            _node: NodeId,
+            _action: ExecAction<'_>,
+            vars: &mut StepVars<'_>,
+        ) -> ExecOutcome {
+            vars.set_by_agent(name("_Checked"), "passed");
+            let refused = vars.set(name("_Checked"), "no", Sensitivity::Plain);
+            assert!(refused.is_err());
+            ExecOutcome::Succeeded
+        }
+    }
+    let mut state = start(program(vec![command(2)]));
+    assert_eq!(
+        run(
+            &mut state,
+            &mut Reserved,
+            &FakeProbe::new(),
+            &mut Vec::new()
+        ),
+        Stop::Finished
+    );
+    let var = state.vars.get(&name("_Checked")).expect("the agent set it");
+    assert_eq!(var.value(), &Value::from("passed"));
+    assert_eq!(var.source(), &Source::Agent);
 }
 
 /// A template that cannot be substituted fails the step before the executor

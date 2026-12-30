@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VMS = ("uefi", "uefi2023", "bios", "uefi2")
+VMS = ("uefi", "uefi2023", "bios", "uefi2", "uefi3", "bios2")
+BIOS_VMS = ("bios", "bios2")
 BAD = "LAB_DISK_FIRST must be 1 or empty, not '{}'."
 ON = "LAB_DISK_FIRST=1, so {} boots from its disk before its network device."
 # The variables of vm.sh and lab.conf that a caller's environment may hold.
@@ -104,7 +105,7 @@ def bootindex(args, prefix):
 
 
 def net_device(vm):
-    return "e1000" if vm == "bios" else "virtio-net-pci"
+    return "e1000" if vm in BIOS_VMS else "virtio-net-pci"
 
 
 def disk_first_lines(stderr):
@@ -176,6 +177,24 @@ class VmBootOrderTest(unittest.TestCase):
                 self.assertIsNone(args)
                 self.assertEqual(ran, set())
                 self.assertFalse(result.lab_exists)
+
+
+@unittest.skipIf(HELD, "another lab network holds the host for a timing run")
+class VmIdentityTest(unittest.TestCase):
+    def test_each_vm_has_its_own_baseboard_serial(self):
+        for vm in VMS:
+            with self.subTest(vm=vm):
+                result, args, _ = run_vm(vm, None)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(("-smbios", f"type=2,serial=DEPLOYARR-LAB-{vm.upper()}"), list(zip(args, args[1:])))
+                self.assertIn(("-name", f"deployarr-lab-{vm}"), list(zip(args, args[1:])))
+
+    def test_the_usage_names_each_vm(self):
+        result, args, ran = run_vm("uefi4", None, prepare=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertRegex(result.stderr, rf"^Usage: \S+ {re.escape('|'.join(VMS))} \[extra QEMU arguments\]\n$")
+        self.assertIsNone(args)
+        self.assertEqual(ran, set())
 
 
 class UnsetTest(unittest.TestCase):

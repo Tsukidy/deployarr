@@ -16,7 +16,7 @@ import test_vm
 
 BAD = "LAB_NO_TPM must be 1 or empty, not '{}'."
 ON = "LAB_NO_TPM=1, so {} runs without a TPM."
-UEFI = ("uefi", "uefi2023", "uefi2")
+UEFI = ("uefi", "uefi2023", "uefi2", "uefi3")
 # test_vm's stubs, with an id that names no real user, and a swtpm that keeps
 # its arguments and creates the socket of its --ctrl path. vm.sh puts the uid
 # in the path of the swtpm socket that it removes, so it removes no socket of a
@@ -165,19 +165,22 @@ class VmNoTpmTest(unittest.TestCase):
                     self.assertIn(("-device", "tpm-crb,tpmdev=tpm0"), options)
 
     def test_one_changes_nothing_for_bios(self):
-        result, args, _ = run_vm("bios", "1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsNotNone(args)
-        self.assertEqual(tpm_args(args), [])
-        self.assertEqual(no_tpm_lines(result.stderr), [])
-
-    def test_unset_or_empty_passes_for_bios(self):
-        for value in (None, ""):
-            with self.subTest(value=value):
-                result, args, _ = run_vm("bios", value)
+        for vm in test_vm.BIOS_VMS:
+            with self.subTest(vm=vm):
+                result, args, _ = run_vm(vm, "1")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIsNotNone(args)
+                self.assertEqual(tpm_args(args), [])
                 self.assertEqual(no_tpm_lines(result.stderr), [])
+
+    def test_unset_or_empty_passes_for_bios(self):
+        for vm in test_vm.BIOS_VMS:
+            for value in (None, ""):
+                with self.subTest(vm=vm, value=value):
+                    result, args, _ = run_vm(vm, value)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIsNotNone(args)
+                    self.assertEqual(no_tpm_lines(result.stderr), [])
 
 
 if __name__ == "__main__":

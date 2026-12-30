@@ -17,6 +17,9 @@ use crate::http::{
     AppState, DOCUMENT_LIMIT, internal, is_json, json, not_json, parse_json, refused, unreadable,
 };
 
+/// What the answer to a body of another type calls a request.
+const WHAT: &str = "an OS image request";
+
 /// The routes, for the admin API's router, which gives them its loopback
 /// rule.
 pub(crate) fn routes() -> Router<AppState> {
@@ -28,7 +31,7 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 impl AppState {
-    fn importer(&self) -> Importer<'_> {
+    pub(crate) fn importer(&self) -> Importer<'_> {
         Importer {
             pool: &self.pool,
             store: &self.content,
@@ -77,7 +80,7 @@ async fn list_editions(
     struct Answer {
         editions: Vec<SourceEdition>,
     }
-    let source: Source = match read_body(&headers, &body) {
+    let source: Source = match read_body(&headers, &body, WHAT) {
         Ok(source) => source,
         Err(response) => return *response,
     };
@@ -99,7 +102,7 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, body: String)
     struct Answer {
         editions: Vec<Imported>,
     }
-    let import: Import = match read_body(&headers, &body) {
+    let import: Import = match read_body(&headers, &body, WHAT) {
         Ok(import) => import,
         Err(response) => return *response,
     };
@@ -113,14 +116,21 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, body: String)
     }
 }
 
-fn read_body<T: DeserializeOwned>(headers: &HeaderMap, body: &str) -> Result<T, Box<Response>> {
+/// Reads the JSON body of an import. `what` names the request in the answer to
+/// a body of another type.
+pub(crate) fn read_body<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &str,
+    what: &str,
+) -> Result<T, Box<Response>> {
     if !is_json(headers) {
-        return Err(Box::new(not_json("an OS image request")));
+        return Err(Box::new(not_json(what)));
     }
     parse_json(body).map_err(|(path, message)| Box::new(unreadable(path, message)))
 }
 
-fn failed(error: ImportError) -> Response {
+/// The answer to an import that stored nothing.
+pub(crate) fn failed(error: ImportError) -> Response {
     #[derive(Serialize)]
     #[serde(rename_all = "snake_case")]
     enum Answer {
@@ -132,7 +142,7 @@ fn failed(error: ImportError) -> Response {
         // answer holds the message.
         ImportError::Failed(error) => {
             let message = format!("{error:#}");
-            error!(error = message, "reading an OS image file failed");
+            error!(error = message, "an image import failed");
             json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &Answer::Failed { message },

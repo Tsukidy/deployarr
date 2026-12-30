@@ -16,7 +16,7 @@ use deployarr_engine::Severity;
 use windows::Win32::Globalization::{CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
 use super::network::Adapter;
-use super::{device_problems, inf_text, lines_that_name};
+use super::{boot_server, device_problems, inf_text, lines_that_name};
 use crate::screen::{MessageKind, MessageView, StatusView, StopView};
 use crate::server::{ConfigError, read_config};
 
@@ -102,6 +102,9 @@ pub struct Start<'a> {
     pub ui: &'a mut dyn Ui,
     pub log: &'a mut dyn FnMut(Severity, &str),
     pub files: &'a Files,
+    /// Reads the registry value `BootServerReply`, or `None` when it is
+    /// missing.
+    pub boot_server_reply: &'a mut dyn FnMut() -> io::Result<Option<Vec<u8>>>,
     /// Lists the network adapters.
     pub adapters: &'a mut dyn FnMut() -> io::Result<Vec<Adapter>>,
     pub network: NetworkWait,
@@ -123,6 +126,7 @@ impl Start<'_> {
     /// a driver that does not load go to [`Self::problems`] instead.
     pub fn run(&mut self) -> Result<AgentConfig, StartError> {
         self.initialize()?;
+        self.log_boot_server();
         self.load_drivers()?;
         let config = read_config(&self.files.config).map_err(|error| StartError::Config {
             path: self.files.config.clone(),
@@ -168,6 +172,16 @@ impl Start<'_> {
             Err(error) => self.problem(format!("cannot start wpeinit: {error}")),
         }
         Ok(())
+    }
+
+    /// Logs which PXE server booted WinPE. Nothing else reads the reply, so a
+    /// value that the agent cannot read is only a warning in the log.
+    fn log_boot_server(&mut self) {
+        match boot_server::line((self.boot_server_reply)()) {
+            Ok(Some(line)) => (self.log)(Severity::Info, &line),
+            Ok(None) => {}
+            Err(warning) => (self.log)(Severity::Warning, &warning),
+        }
     }
 
     /// Loads each INF in the driver folder and its subfolders, in the order

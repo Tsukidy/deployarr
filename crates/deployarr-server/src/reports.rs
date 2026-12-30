@@ -12,6 +12,10 @@
 //! agent sends twice stores each event once. Succeeded and Failed are final:
 //! the first result that the server records stays, and events, heartbeats,
 //! and the log never change the state.
+//!
+//! The server deletes old deployments, as [`crate::deployments`] says. The
+//! credential of a deleted deployment no longer works, so a late report on
+//! it changes nothing.
 
 use anyhow::Context;
 use deployarr_core::agent_api::{DeploymentResult, NumberedEvent};
@@ -21,11 +25,25 @@ use uuid::Uuid;
 
 use crate::db;
 use crate::deployments::Caller;
+use crate::http::{DEPLOYMENT_EVENTS_LIMIT, EVENT_ROW_BYTES};
+
+/// What recording a batch of events did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// The deployment now holds each event of the batch.
+    Stored,
+    /// The deployment's events would take more than
+    /// [`DEPLOYMENT_EVENTS_LIMIT`], so none of the batch is stored.
+    Full,
+    /// The caller's credential no longer works, so nothing is stored.
+    Unauthorized,
+}
 
 /// Stores each event of a batch whose number the caller's deployment has not
 /// stored yet, all in one transaction. An event under a number that the
-/// server already holds is left out, and the stored one stays. `false` when
-/// the caller's credential no longer works, and it stores nothing then.
+/// server already holds is left out, and the stored one stays. It counts
+/// nothing toward [`DEPLOYMENT_EVENTS_LIMIT`], so a batch that the agent
+/// sends again after a lost answer is never refused as [`Recorded::Full`].
 ///
 /// Fails when a number is above `i64::MAX`, the largest that SQLite stores,
 /// and stores nothing then.
@@ -34,7 +52,7 @@ pub async fn record_events(
     caller: Caller,
     events: &[NumberedEvent],
     now: OffsetDateTime,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Recorded> {
     // The transaction takes the write lock as it begins, so nobody ends the
     // deployment between the check and the commit.
     let mut write = pool
@@ -51,13 +69,14 @@ pub async fn record_events(
     .await
     .context("check a deployment's credential")?;
     if !works {
-        return Ok(false);
+        return Ok(Recorded::Unauthorized);
     }
+    let mut new = 0;
     for event in events {
         let number = i64::try_from(event.number)
             .with_context(|| format!("the event number {}", event.number))?;
         let json = serde_json::to_string(&event.event).context("write an event")?;
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO deployment_events (deployment_id, number, event, received_at) \
              VALUES (?, ?, ?, ?) ON CONFLICT (deployment_id, number) DO NOTHING",
         )
@@ -69,9 +88,24 @@ pub async fn record_events(
         .await
         .map_err(db::write_error)
         .context("store an event")?;
+        new += inserted.rows_affected();
+    }
+    if new > 0 {
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT sum(octet_length(event) + ?) FROM deployment_events WHERE deployment_id = ?",
+        )
+        .bind(i64::try_from(EVENT_ROW_BYTES).context("the bytes of an event's row")?)
+        .bind(caller.id.to_string())
+        .fetch_one(&mut *write)
+        .await
+        .context("measure a deployment's events")?;
+        if usize::try_from(stored).context("the bytes of the events")? > DEPLOYMENT_EVENTS_LIMIT {
+            write.rollback().await.context("leave out the events")?;
+            return Ok(Recorded::Full);
+        }
     }
     write.commit().await.context("store events")?;
-    Ok(true)
+    Ok(Recorded::Stored)
 }
 
 /// Records `now` as the time of the last heartbeat of the caller's
@@ -304,7 +338,10 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!record_events(&pool, caller, &events, now).await.unwrap());
+        assert_eq!(
+            record_events(&pool, caller, &events, now).await.unwrap(),
+            Recorded::Unauthorized
+        );
         assert!(!heartbeat(&pool, caller, now).await.unwrap());
         assert!(!store_log(&pool, caller, b"log", now).await.unwrap());
         for result in [

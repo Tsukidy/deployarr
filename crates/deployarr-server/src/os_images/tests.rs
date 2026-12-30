@@ -1,4 +1,5 @@
-//! Tests of the import, which send requests to the router.
+//! Tests of the import, which send requests to the router. The tests of the
+//! WinPE bases use the same helpers.
 //!
 //! Each test in [`with_each_tool`]'s list runs with the fake
 //! `wimlib-imagex`, on each OS. On Linux it also runs with the real one, on
@@ -18,6 +19,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::*;
+use crate::config::LocalAdmin;
 use crate::content;
 use crate::drivers::DriverFolder;
 use crate::http::{self, AppState};
@@ -25,22 +27,22 @@ use crate::monitor;
 use crate::open_add_ons;
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
 
-const LOOPBACK: &str = "127.0.0.1:50000";
-const REMOTE: &str = "192.0.2.7:50000";
-const ADMIN: &str = "/api/v1/admin";
+pub(crate) const LOOPBACK: &str = "127.0.0.1:50000";
+pub(crate) const REMOTE: &str = "192.0.2.7:50000";
+pub(crate) const ADMIN: &str = "/api/v1/admin";
 
 /// The values of one edition in a test's image file. An element whose value
 /// is `None` is left out.
 #[derive(Debug, Clone, Copy)]
-struct Edition {
-    name: &'static str,
-    edition_id: Option<&'static str>,
-    installation_type: Option<&'static str>,
-    arch: Option<&'static str>,
-    version: Option<[&'static str; 3]>,
+pub(crate) struct Edition {
+    pub(crate) name: &'static str,
+    pub(crate) edition_id: Option<&'static str>,
+    pub(crate) installation_type: Option<&'static str>,
+    pub(crate) arch: Option<&'static str>,
+    pub(crate) version: Option<[&'static str; 3]>,
 }
 
-const PRO: Edition = Edition {
+pub(crate) const PRO: Edition = Edition {
     name: "Windows 11 Pro",
     edition_id: Some("Professional"),
     installation_type: Some("Client"),
@@ -59,7 +61,7 @@ const NO_EDITION_ID: Edition = Edition {
     version: Some(["10", "0", "19041"]),
     ..PRO
 };
-const WINPE: Edition = Edition {
+pub(crate) const WINPE: Edition = Edition {
     name: "Windows PE",
     edition_id: Some("WindowsPE"),
     installation_type: Some("WindowsPE"),
@@ -70,7 +72,7 @@ const WINDOWS_8_1: Edition = Edition {
     version: Some(["6", "3", "9600"]),
     ..PRO
 };
-const ARM64: Edition = Edition {
+pub(crate) const ARM64: Edition = Edition {
     name: "Windows 11 Pro ARM",
     arch: Some("12"),
     ..PRO
@@ -103,18 +105,45 @@ impl Edition {
 
 /// The `wimlib-imagex` that a test runs.
 #[derive(Debug, Clone, Copy)]
-enum Tool {
+pub(crate) enum Tool {
     Fake,
     #[cfg(target_os = "linux")]
     Wimlib,
 }
 
 impl Tool {
-    fn program(self) -> PathBuf {
+    pub(crate) fn program(self) -> PathBuf {
         match self {
             Self::Fake => fake_wimlib_imagex(),
             #[cfg(target_os = "linux")]
             Self::Wimlib => "wimlib-imagex".into(),
+        }
+    }
+
+    /// Writes an image file with `editions` at `file`, and damages the data
+    /// of the first one. The real file is LZX, whose export does not check
+    /// the data.
+    pub(crate) fn write_damaged_image(self, file: &Path, editions: &[Edition]) {
+        match self {
+            Self::Fake => write_xml(file, editions, "<DAMAGED/>"),
+            #[cfg(target_os = "linux")]
+            Self::Wimlib => {
+                // wimlib stores a tiny file plain, and an export checks such
+                // data. So each edition's file is large enough to compress.
+                capture(file, editions, |edition, dir| {
+                    let text: String = (0..50_000)
+                        .map(|line| format!("{} {line}\n", edition.name))
+                        .collect();
+                    std::fs::write(dir.join("edition.txt"), text).unwrap();
+                });
+                // The first edition's file follows the header, which is 208
+                // bytes, and takes more than 40 KB.
+                let mut bytes = std::fs::read(file).unwrap();
+                for byte in &mut bytes[20_000..20_003] {
+                    *byte = !*byte;
+                }
+                std::fs::write(file, bytes).unwrap();
+            }
         }
     }
 
@@ -124,44 +153,74 @@ impl Tool {
         match self {
             Self::Fake => write_xml(file, editions, ""),
             #[cfg(target_os = "linux")]
-            Self::Wimlib => {
-                let dir = file.with_extension("files");
-                std::fs::create_dir(&dir).unwrap();
-                let captured = file.with_extension("captured");
-                for (at, edition) in editions.iter().enumerate() {
-                    // Each edition holds one file with its own name in it.
-                    std::fs::write(dir.join("edition.txt"), edition.name).unwrap();
-                    let command = if at == 0 { "capture" } else { "append" };
-                    let mut args: Vec<String> = [
-                        command,
-                        dir.to_str().unwrap(),
-                        captured.to_str().unwrap(),
-                        edition.name,
-                    ]
-                    .map(Into::into)
-                    .into();
-                    for (path, value) in edition.properties() {
-                        args.push(format!("--image-property={path}={value}"));
-                    }
-                    wimlib(&args);
-                }
-                if file.extension().is_some_and(|extension| extension == "esd") {
-                    let (captured, file) = (captured.to_str().unwrap(), file.to_str().unwrap());
-                    wimlib(&["export", captured, "all", file, "--solid"]);
-                } else {
-                    std::fs::rename(captured, file).unwrap();
-                }
+            Self::Wimlib => capture(file, editions, |edition, dir| {
+                std::fs::write(dir.join("edition.txt"), edition.name).unwrap();
+            }),
+        }
+    }
+
+    /// Writes an image file at `file` whose one image is `edition` and holds
+    /// `files`, each a path and its size in bytes.
+    pub(crate) fn write_files(self, file: &Path, edition: Edition, files: &[(&str, usize)]) {
+        match self {
+            Self::Fake => {
+                let files: String = files
+                    .iter()
+                    .map(|(path, size)| format!("<FILE PATH=\"{path}\" SIZE=\"{size}\"/>"))
+                    .collect();
+                write_xml(file, &[edition], &files);
             }
+            #[cfg(target_os = "linux")]
+            Self::Wimlib => capture(file, &[edition], |_, dir| {
+                for (path, size) in files {
+                    let path = dir.join(path.trim_start_matches('/'));
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, vec![b'x'; *size]).unwrap();
+                }
+            }),
         }
     }
 }
 
-/// Writes the fake tool's image file. `extra` goes in each image's XML.
-fn write_xml(file: &Path, editions: &[Edition], extra: &str) {
+/// Writes an image file with `editions` at `file` with the real tool. Each
+/// edition holds what `fill` leaves in the folder that it gets, which is the
+/// same one for each edition.
+#[cfg(target_os = "linux")]
+fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
+    let dir = file.with_extension("files");
+    std::fs::create_dir(&dir).unwrap();
+    let captured = file.with_extension("captured");
+    for (at, edition) in editions.iter().enumerate() {
+        fill(edition, &dir);
+        let command = if at == 0 { "capture" } else { "append" };
+        let mut args: Vec<String> = [
+            command,
+            dir.to_str().unwrap(),
+            captured.to_str().unwrap(),
+            edition.name,
+        ]
+        .map(Into::into)
+        .into();
+        for (path, value) in edition.properties() {
+            args.push(format!("--image-property={path}={value}"));
+        }
+        wimlib(&args);
+    }
+    if file.extension().is_some_and(|extension| extension == "esd") {
+        let (captured, file) = (captured.to_str().unwrap(), file.to_str().unwrap());
+        wimlib(&["export", captured, "all", file, "--solid"]);
+    } else {
+        std::fs::rename(captured, file).unwrap();
+    }
+}
+
+/// Writes the fake tool's image file. `first` goes in the first image's XML.
+pub(crate) fn write_xml(file: &Path, editions: &[Edition], first: &str) {
     let mut xml = "\u{feff}<WIM><TOTALBYTES>1</TOTALBYTES>".to_owned();
     for (at, edition) in editions.iter().enumerate() {
         let index = at + 1;
         let name = edition.name;
+        let extra = if at == 0 { first } else { "" };
         xml += &format!("<IMAGE INDEX=\"{index}\"><NAME>{name}</NAME>{extra}<WINDOWS>");
         let mut version = String::new();
         for (path, value) in edition.properties() {
@@ -182,7 +241,7 @@ fn write_xml(file: &Path, editions: &[Edition], extra: &str) {
 
 /// Runs the real `wimlib-imagex`, and returns what it wrote.
 #[cfg(target_os = "linux")]
-fn wimlib(args: &[impl AsRef<OsStr>]) -> String {
+fn wimlib(args: &[impl AsRef<std::ffi::OsStr>]) -> String {
     let output = std::process::Command::new("wimlib-imagex")
         .args(args)
         .output()
@@ -197,18 +256,20 @@ macro_rules! with_each_tool {
         mod fake {
             $(#[tokio::test]
             async fn $name() {
-                super::$name(super::Tool::Fake).await;
+                super::$name($crate::os_images::tests::Tool::Fake).await;
             })*
         }
         #[cfg(target_os = "linux")]
         mod wimlib {
             $(#[tokio::test]
             async fn $name() {
-                super::$name(super::Tool::Wimlib).await;
+                super::$name($crate::os_images::tests::Tool::Wimlib).await;
             })*
         }
     };
 }
+
+pub(crate) use with_each_tool;
 
 with_each_tool! {
     the_editions_route_lists_each_edition_with_its_values
@@ -219,18 +280,21 @@ with_each_tool! {
     a_crash_at_each_point_leaves_no_row_without_its_blob
     an_import_under_a_stored_name_replaces_the_image
     a_file_that_is_no_image_is_refused_with_the_tool_s_output
+    the_import_stores_the_size_of_the_recovery_partition
+    a_damaged_edition_is_not_stored
+    a_damaged_edition_keeps_the_stored_image_and_the_others_import
 }
 
-struct Api {
-    dir: TestDir,
-    pool: SqlitePool,
-    store: Store,
+pub(crate) struct Api {
+    pub(crate) dir: TestDir,
+    pub(crate) pool: SqlitePool,
+    pub(crate) store: Store,
     program: PathBuf,
     router: Router,
 }
 
 impl Api {
-    async fn new(program: PathBuf) -> Self {
+    pub(crate) async fn new(program: PathBuf) -> Self {
         let dir = TestDir::create("os-images");
         let pool = db::open(dir.path()).await.unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -245,6 +309,7 @@ impl Api {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: program.clone(),
+            local_admin: LocalAdmin::default(),
         });
         Self {
             dir,
@@ -255,7 +320,7 @@ impl Api {
         }
     }
 
-    fn importer(&self) -> Importer<'_> {
+    pub(crate) fn importer(&self) -> Importer<'_> {
         Importer {
             pool: &self.pool,
             store: &self.store,
@@ -264,20 +329,25 @@ impl Api {
     }
 
     /// Writes an image file with `editions`, and returns its path.
-    fn image(&self, tool: Tool, name: &str, editions: &[Edition]) -> PathBuf {
+    pub(crate) fn image(&self, tool: Tool, name: &str, editions: &[Edition]) -> PathBuf {
         let file = self.dir.path().join(name);
         tool.write_image(&file, editions);
         file
     }
 
-    async fn send(&self, method: Method, uri: &str, body: &Value) -> (StatusCode, Value) {
+    pub(crate) async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
         let (status, body) = self
             .send_as(method, uri, body, LOOPBACK, "application/json")
             .await;
         (status, serde_json::from_str(&body).expect("a JSON answer"))
     }
 
-    async fn send_as(
+    pub(crate) async fn send_as(
         &self,
         method: Method,
         uri: &str,
@@ -339,9 +409,17 @@ impl Api {
             .collect()
     }
 
-    /// The names of the files in the store's temporary folder.
-    fn temporary_files(&self) -> usize {
-        std::fs::read_dir(self.dir.path().join("content/tmp"))
+    /// How many files the store's temporary folder holds.
+    pub(crate) fn temporary_files(&self) -> usize {
+        self.files_in("content/tmp")
+    }
+
+    pub(crate) fn blobs(&self) -> usize {
+        self.files_in("content/blobs")
+    }
+
+    fn files_in(&self, folder: &str) -> usize {
+        std::fs::read_dir(self.dir.path().join(folder))
             .unwrap()
             .count()
     }
@@ -680,23 +758,104 @@ async fn a_file_that_is_no_image_is_refused_with_the_tool_s_output(tool: Tool) {
     assert_eq!(api.temporary_files(), 0);
 }
 
+async fn the_import_stores_the_size_of_the_recovery_partition(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let reagent = "/Windows/System32/Recovery/ReAgent.xml";
+    // Windows images write the name so.
+    let winre = "/Windows/System32/Recovery/Winre.wim";
+    for (name, files, size) in [
+        (
+            "with",
+            &[(reagent, 7), (winre, 1_000_003)][..],
+            json!(1_000_003 + 250 * 1024 * 1024),
+        ),
+        ("without", &[(reagent, 7)], Value::Null),
+    ] {
+        let file = api.dir.path().join(format!("{name}.wim"));
+        tool.write_files(&file, PRO, files);
+
+        let (status, answer) = api.import(&file, &[(1, name)]).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let image = &answer["editions"][0]["result"]["imported"];
+        assert_eq!(image.get("recovery_partition_size"), Some(&size));
+        assert!(api.list().await.contains(image), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn an_image_whose_files_do_not_list_fails_with_the_tool_s_output() {
+    let api = Api::new(fake_wimlib_imagex()).await;
+    let file = api.dir.path().join("install.wim");
+    write_xml(&file, &[PRO], "<UNREADABLE/>");
+
+    let (status, answer) = api.import(&file, &[(1, "w11")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let message = answer["editions"][0]["result"]["failed"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(
+        message.starts_with("read the size of `winre.wim` in edition 1: "),
+        "{message}"
+    );
+    assert!(message.contains("does not read"), "{message}");
+    assert_eq!(api.list().await, [] as [Value; 0]);
+    assert_eq!(api.blobs(), 0);
+    assert_eq!(api.temporary_files(), 0);
+}
+
+/// Checks that the edition at `at` failed because its data is damaged.
+fn assert_damaged(answer: &Value, at: usize) {
+    let message = answer["editions"][at]["result"]["failed"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(message.contains("the image data is damaged"), "{message}");
+    // The tool's output.
+    assert!(message.contains("failed verification!"), "{message}");
+}
+
+async fn a_damaged_edition_is_not_stored(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.dir.path().join("install.wim");
+    tool.write_damaged_image(&file, &[PRO]);
+
+    let (status, answer) = api.import(&file, &[(1, "w11")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_damaged(&answer, 0);
+    assert_eq!(api.list().await, [] as [Value; 0]);
+    assert_eq!(api.blobs(), 0);
+    assert_eq!(api.temporary_files(), 0);
+}
+
+async fn a_damaged_edition_keeps_the_stored_image_and_the_others_import(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.image(tool, "good.wim", &[PRO]);
+    api.import(&file, &[(1, "w11")]).await;
+    let before = api.list().await;
+    let file = api.dir.path().join("install.wim");
+    tool.write_damaged_image(&file, &[PRO, SERVER_CORE]);
+
+    let (status, answer) = api.import(&file, &[(1, "w11"), (2, "server")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_damaged(&answer, 0);
+    let list = api.list().await;
+    assert_eq!(list.len(), 2, "{answer}");
+    assert_eq!(answer["editions"][1]["result"]["imported"], list[0]);
+    assert_eq!(api.blob_editions(&list[0]).await, [SERVER_CORE.name]);
+    assert_eq!(list[1], before[0]);
+    assert_eq!(api.blob_editions(&list[1]).await, [PRO.name]);
+    assert_eq!(api.blobs(), 2);
+    assert_eq!(api.temporary_files(), 0);
+}
+
 #[tokio::test]
 async fn a_failed_export_gives_the_tool_s_output_and_the_others_import() {
     let api = Api::new(fake_wimlib_imagex()).await;
     let broken = api.dir.path().join("broken.wim");
     write_xml(&broken, &[PRO, SERVER_CORE], "<FAIL/>");
-    // Only the first edition's export fails.
-    let text = std::fs::read(&broken).unwrap();
-    let marker: Vec<u8> = "<FAIL/>"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let last = text
-        .windows(marker.len())
-        .rposition(|window| window == marker)
-        .unwrap();
-    let text = [&text[..last], &text[last + marker.len()..]].concat();
-    std::fs::write(&broken, text).unwrap();
 
     let (status, answer) = api.import(&broken, &[(1, "w11"), (2, "server")]).await;
 
@@ -813,7 +972,15 @@ async fn an_import_that_times_out_on_the_write_lock_gives_a_clear_error() {
             size: 3,
         };
         let name = "w11".parse().unwrap();
-        insert(pool, &name, edition, blob, OffsetDateTime::UNIX_EPOCH).await
+        insert(
+            pool,
+            &name,
+            edition,
+            blob,
+            Some(262_144_001),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .await
     })
     .await;
     assert_eq!(list(&pool).await.unwrap(), [image]);

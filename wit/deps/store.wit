@@ -1,0 +1,39 @@
+// This add-on's own documents. Each add-on has its own SQLite file behind this
+// interface, so the host can list, export, back up, and purge it.
+package deployarr:store@1.0.0;
+
+interface store {
+    use deployarr:types/types@1.0.0.{json};
+
+    record entry {
+        key: string,
+        value: json,
+        revision: u64,
+    }
+
+    variant error {
+        /// The call's scope allows no store.
+        denied,
+        /// The host cannot serve this interface now.
+        unavailable(string),
+        /// The key's revision is not the expected one.
+        conflict,
+        too-large,
+        quota,
+        invalid-key,
+    }
+
+    get: func(key: string) -> result<option<entry>, error>;
+
+    /// Writes the document and returns its new revision. `expect` is the
+    /// revision to replace, and none means "create only". A wrong revision
+    /// returns `conflict`.
+    put: func(key: string, value: json, expect: option<u64>) -> result<u64, error>;
+
+    /// Returns whether the store held the key.
+    delete: func(key: string) -> result<bool, error>;
+
+    /// The entries whose keys start with `prefix` and come after `after`, in
+    /// key order, at most `limit`.
+    %list: func(prefix: string, after: option<string>, limit: u32) -> result<list<entry>, error>;
+}

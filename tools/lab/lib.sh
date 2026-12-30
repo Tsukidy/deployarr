@@ -16,7 +16,7 @@
 # VM_MEM_MIB or VM_CORES.
 lab_vms() {
     local pid rest net vm word prev mem cores n
-    local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2|uefi2023|bios)( |$)'
+    local re='^qemu-system-x86_64 (.* )?-name deployarr-lab([1-8]?)-(uefi|uefi2|uefi3|uefi2023|bios|bios2)( |$)'
     local mem_re='^(size=)?([0-9]+)([MmGg]?)(,|$)'
     local cores_re='^(cpus=)?([0-9]+)(,|$)'
     local -a words
@@ -148,6 +148,51 @@ lab_boot_order() {
             return 1
             ;;
     esac
+}
+
+# lab_host_dhcp_check <LAB_HOST_DHCP> <LAB_UPLINK> <net>
+# Returns 0 when lab network <net> can come up with these switches. Otherwise
+# it prints why on stderr and returns 1. The host mode works only on the
+# default lab network. It does not go with the uplink, because no run needs
+# both.
+lab_host_dhcp_check() {
+    local host_dhcp=$1 uplink=$2 net=$3
+    if [[ $host_dhcp != 0 && $host_dhcp != 1 ]]; then
+        echo "LAB_HOST_DHCP must be 0 or 1." >&2
+        return 1
+    fi
+    if [[ $host_dhcp == 1 && $net != 0 ]]; then
+        echo "The DHCP server runs on the lab host only on the default lab network, 0." >&2
+        return 1
+    fi
+    if [[ $host_dhcp == 1 && $uplink == 1 ]]; then
+        echo "LAB_HOST_DHCP=1 and LAB_UPLINK=1 do not go together. Set only one of them." >&2
+        return 1
+    fi
+}
+
+# lab_dnsmasq_args <LAB_HOST_DHCP> <LAB_UPLINK>
+# Prints the arguments that dnsmasq runs with, one per line. With
+# LAB_HOST_DHCP=1, dnsmasq serves the bridge itself and sends option 60. The
+# DNS server option follows the uplink switch.
+lab_dnsmasq_args() {
+    local interface=$DHCP_IF
+    if [[ $1 == 1 ]]; then
+        interface=$BRIDGE
+    fi
+    printf '%s\n' --conf-file=/dev/null --port=0 \
+        --interface="$interface" --bind-interfaces \
+        --dhcp-range="$DHCP_RANGE" \
+        --dhcp-option=option:router,"$SERVER_IP"
+    if [[ $1 == 1 ]]; then
+        printf '%s\n' --dhcp-option-force=60,PXEClient
+    fi
+    if [[ $2 == 1 ]]; then
+        printf '%s\n' --dhcp-option=option:dns-server,"$UPLINK_DNS"
+    fi
+    printf '%s\n' --dhcp-leasefile="$RUN_DIR/dnsmasq.leases" \
+        --pid-file="$RUN_DIR/dnsmasq.pid" \
+        --log-dhcp --log-facility="$RUN_DIR/dnsmasq.log"
 }
 
 # The "pgrep -a -f" lines of every QEMU process on the host.

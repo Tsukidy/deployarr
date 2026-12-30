@@ -4,8 +4,9 @@
 //! Both run `RunCommand` and `RunPowerShell` steps with the process runner,
 //! through [`Commands`]. On the running Windows, a `Restart` into the
 //! installed OS asks the agent to restart Windows, and an `ActivateWindows`
-//! step runs `slmgr.vbs`. Each `RunCommand` and `RunPowerShell` step gets a
-//! variable channel, which [`var::serve`] opens before the step's process
+//! step runs `slmgr.vbs`. In WinPE, a `CheckReadiness` step compares the facts
+//! of the PC with its checks. Each `RunCommand` and `RunPowerShell` step gets
+//! a variable channel, which [`var::serve`] opens before the step's process
 //! starts and closes when it exits, so the step's processes can run
 //! `deployarr-agent var get` and `var set`. Every other
 //! step fails with `ERROR_NOT_SUPPORTED` as an HRESULT, and so does a
@@ -24,7 +25,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use deployarr_core::action::{ExitCodes, RestartTarget, SecretRef};
+use deployarr_core::action::{ExitCodes, ReadinessChecks, RestartTarget, SecretRef};
 use deployarr_core::sequence::{NodeId, RunIn};
 use deployarr_engine::{
     Assignment, ContentSource, DeploymentId, ExecAction, ExecOutcome, Executor, Secrets, Server,
@@ -33,7 +34,9 @@ use deployarr_engine::{
 use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED};
 use windows::core::WIN32_ERROR;
 
+use crate::gather::{self, Gathered};
 use crate::process::{self, AgentDir, Exit, RunError};
+use crate::readiness::{self, CheckResult};
 use crate::var::{self, Address, ChannelError};
 
 use self::activation::Slmgr;
@@ -73,15 +76,26 @@ impl<C: ContentSource> WindowsExecutor<C> {
     }
 }
 
+/// Gathers the PC's facts, as [`gather::gather`] does.
+type Gather = fn(&mut dyn FnMut(&str)) -> Gathered;
+
 /// The [`Executor`] that runs steps in WinPE.
 #[derive(Debug)]
-pub struct WinPeExecutor<C>(Commands<C>);
+pub struct WinPeExecutor<C> {
+    commands: Commands<C>,
+    /// What reads the facts for a `CheckReadiness` step. Tests put a
+    /// stand-in here.
+    gather: Gather,
+}
 
 impl<C: ContentSource> WinPeExecutor<C> {
     /// An executor that uses `content` and `scripts` as
     /// [`WindowsExecutor::new`] says.
     pub fn new(content: C, scripts: impl Into<PathBuf>) -> Self {
-        Self(Commands::new(content, scripts))
+        Self {
+            commands: Commands::new(content, scripts),
+            gather: gather::gather,
+        }
     }
 }
 
@@ -322,7 +336,52 @@ impl<C: ContentSource> Executor for WinPeExecutor<C> {
         if let Some(failed) = wrong_environment(Environment::WinPe, vars) {
             return failed;
         }
-        self.0.execute(node, action, vars)
+        match action {
+            ExecAction::CheckReadiness { checks } => {
+                let gathered = (self.gather)(&mut |line| vars.log(Severity::Info, line));
+                check_readiness(checks, &gathered, vars)
+            }
+            other => self.commands.execute(node, other, vars),
+        }
+    }
+}
+
+/// Compares the PC's facts with the checks of a `CheckReadiness` step, logs
+/// each check, and sets its variables. The step runs every check before it
+/// fails, so its log shows all that is wrong with the PC.
+fn check_readiness(
+    checks: &ReadinessChecks,
+    gathered: &Gathered,
+    vars: &mut StepVars<'_>,
+) -> ExecOutcome {
+    let checked = match readiness::compare(checks, &gathered.facts) {
+        Ok(checked) => checked,
+        Err(unset) => {
+            let reason = format!("the program does not set the `{}` check", unset.name());
+            vars.log(Severity::Error, &*reason);
+            return vars.fail(E_FAIL.0, reason);
+        }
+    };
+    let mut failed = Vec::new();
+    for check in &checked {
+        let line = check.line();
+        let severity = match check.result {
+            CheckResult::Passed | CheckResult::Off => Severity::Info,
+            CheckResult::Warned => Severity::Warning,
+            CheckResult::Failed => Severity::Error,
+        };
+        vars.log(severity, &*line);
+        if check.result == CheckResult::Failed {
+            failed.push(line);
+        }
+        for (name, value) in check.variables() {
+            vars.set_by_agent(name, value);
+        }
+    }
+    if failed.is_empty() {
+        ExecOutcome::Succeeded
+    } else {
+        vars.fail(E_FAIL.0, failed.join(". "))
     }
 }
 

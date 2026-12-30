@@ -26,6 +26,7 @@ use crate::var::{ChannelError, Stage};
 
 mod activation;
 mod environment;
+mod readiness;
 
 /// The code of a step whose `ContentRef` names no file in the content folder.
 const NOT_FOUND: i32 = ERROR_FILE_NOT_FOUND.to_hresult().0;

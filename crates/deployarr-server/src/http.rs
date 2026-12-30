@@ -48,6 +48,7 @@ use tokio::sync::watch;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
+use crate::config::LocalAdmin;
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
 use crate::drivers::{self, DriverFolder};
@@ -56,8 +57,9 @@ use crate::os_images;
 use crate::pki::{self, Pki};
 use crate::pre_staged::{self, Created, Refusal};
 use crate::pxe_settings;
-use crate::reports::{self, Ended};
+use crate::reports::{self, Ended, Recorded};
 use crate::sequences;
+use crate::winpe_bases;
 
 mod deployment_records;
 
@@ -89,6 +91,27 @@ pub const RESULT_LIMIT: usize = 2 * 1024 * 1024;
 /// gets 413.
 pub const LOG_LIMIT: usize = 32 * 1024 * 1024;
 
+/// How many ended deployments of one MAC address stay when the server stores
+/// a new deployment for it, besides the new one. The newest Succeeded one
+/// stays too when it is older than these.
+pub const ENDED_DEPLOYMENTS_KEPT: usize = 10;
+
+/// The most that a registration stores in its deployment, in bytes: the
+/// facts, the variables, the wipe authority, the program, and the error. A
+/// registration that would store more gets 413. The stored facts can be many
+/// times larger than the body, because an empty disk stores each of its
+/// unknown values as `null`.
+pub const DEPLOYMENT_LIMIT: usize = 8 * 1024 * 1024;
+
+/// The most that the stored events of one deployment take, in bytes, as
+/// large as its log. Each event counts as its JSON and [`EVENT_ROW_BYTES`].
+/// A batch that would pass it gets 413.
+pub const DEPLOYMENT_EVENTS_LIMIT: usize = 32 * 1024 * 1024;
+
+/// What a stored event counts besides its JSON, in bytes, for its row and
+/// its index entry.
+pub const EVENT_ROW_BYTES: usize = 128;
+
 /// What the routes share.
 #[derive(Clone)]
 pub struct AppState {
@@ -113,6 +136,9 @@ pub struct AppState {
     pub pxe_changed: watch::Sender<()>,
     /// The `wimlib-imagex` program, from the config file.
     pub wimlib_imagex: PathBuf,
+    /// The local admin account from the config file. It holds a secret, so it
+    /// is not part of `check_inputs`, which `GET /check-inputs` answers.
+    pub local_admin: LocalAdmin,
 }
 
 impl AppState {
@@ -159,6 +185,7 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
         )
         .merge(os_images::routes::routes())
+        .merge(winpe_bases::routes::routes())
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))
@@ -418,7 +445,8 @@ async fn scan_drivers(State(state): State<AppState>) -> Response {
 /// failed the same way from the same inputs, 404 with no match, 409 when
 /// records match more than one MAC address or the PCs of more than one
 /// running deployment reported the matched one, 422 when the body does not
-/// parse, or 413 when it is larger than [`REGISTRATION_LIMIT`].
+/// parse, or 413 when it is larger than [`REGISTRATION_LIMIT`] or its
+/// deployment would store more than [`DEPLOYMENT_LIMIT`].
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -447,6 +475,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     let outcome = deployments::register(
         &state.pool,
         &inputs,
+        &state.local_admin,
         &registration,
         OffsetDateTime::now_utc(),
     )
@@ -464,6 +493,13 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
         Ok(Outcome::FailedAgain(failed)) => (StatusCode::OK, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::TooLarge) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("the deployment would store more than {DEPLOYMENT_LIMIT} bytes"),
+            )
+                .into_response();
+        }
         Ok(Outcome::NoMatch) => (StatusCode::NOT_FOUND, RegisterAnswer::NoMatch),
         Ok(Outcome::Ambiguous(macs)) => (
             StatusCode::CONFLICT,
@@ -528,9 +564,9 @@ async fn authorized(state: &AppState, headers: &HeaderMap, id: &str) -> Result<C
 
 /// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
 /// bytes. Answers 401 without the deployment's credential, whether the
-/// deployment exists or not. Answers 404 when the deployment's manifest
-/// holds no blob with `sha256`, or when `sha256` is not 64 lowercase hex
-/// digits. A `Range` header asks for part of it.
+/// deployment exists or not. Answers 404 when neither the deployment's
+/// manifest nor its driver packages hold a blob with `sha256`, or when
+/// `sha256` is not 64 lowercase hex digits. A `Range` header asks for part of it.
 async fn get_blob(
     State(state): State<AppState>,
     Path((id, sha256)): Path<(String, String)>,
@@ -583,7 +619,8 @@ pub(crate) fn not_json(what: &str) -> Response {
 /// `POST /deployments/{id}/events` on the agent API: stores each event of
 /// the [`EventBatch`] in the body whose number the deployment has not
 /// stored yet. Answers 204, 401 without the deployment's credential, 413
-/// when the body is larger than [`EVENTS_LIMIT`], 415 when the body is not
+/// when the body is larger than [`EVENTS_LIMIT`] or the deployment's events
+/// would take more than [`DEPLOYMENT_EVENTS_LIMIT`], 415 when the body is not
 /// marked `application/json`, or 422 when it does not parse or a number is
 /// above `i64::MAX`.
 async fn post_events(
@@ -624,11 +661,16 @@ async fn post_events(
     )
     .await
     {
-        Ok(true) => {
+        Ok(Recorded::Stored) => {
             state.live.mark_changed();
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(false) => unauthorized(),
+        Ok(Recorded::Full) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("the deployment's events would take more than {DEPLOYMENT_EVENTS_LIMIT} bytes"),
+        )
+            .into_response(),
+        Ok(Recorded::Unauthorized) => unauthorized(),
         Err(error) => internal(&error),
     }
 }
@@ -838,13 +880,16 @@ async fn stream_deployments(State(state): State<AppState>) -> Response {
                 }
             };
             let mut batch = Vec::new();
+            // Only what the list holds now, so an open stream does not keep
+            // each deployment that the server deleted.
+            let mut sent = BTreeMap::new();
             for summary in list {
-                if cursor.sent.get(&summary.id) == Some(&summary) {
-                    continue;
+                if cursor.sent.get(&summary.id) != Some(&summary) {
+                    batch.push(sse_event(&summary)?);
                 }
-                batch.push(sse_event(&summary)?);
-                cursor.sent.insert(summary.id, summary);
+                sent.insert(summary.id, summary);
             }
+            cursor.sent = sent;
             if !batch.is_empty() {
                 return Some((batch, cursor));
             }
@@ -1075,7 +1120,7 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::open_add_ons;
-    use crate::testing::{TestDir, script_sequence_json, sequence_json};
+    use crate::testing::{self, TestDir, script_sequence_json, sequence_json};
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
     use deployarr_core::action::{
@@ -1085,6 +1130,7 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
+    mod deployment_limits;
     mod deployment_records;
 
     const LOOPBACK_V4: &str = "127.0.0.1:50000";
@@ -1096,11 +1142,14 @@ mod tests {
     const INDEX: &str = "<!DOCTYPE html><title>deployarr</title>";
     const SCRIPT: &str = "export default function init() {}";
 
+    mod deployment_drivers;
     mod deployment_vars;
+    mod local_admin;
 
     struct Api {
         _dir: TestDir,
         router: Router,
+        state: AppState,
         pool: SqlitePool,
         store: content::Store,
         live: monitor::Live,
@@ -1126,7 +1175,7 @@ mod tests {
             }
             let live = monitor::Live::default();
             let pxe_changed = watch::Sender::default();
-            let router = router(AppState {
+            let state = AppState {
                 pool: pool.clone(),
                 add_ons: open_add_ons(dir.path(), &pool, &store).await.unwrap(),
                 admin_allow_remote,
@@ -1138,10 +1187,12 @@ mod tests {
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
                 wimlib_imagex: "wimlib-imagex".into(),
-            });
+                local_admin: testing::local_admin("local_admin_password = \"0ne-For-All\""),
+            };
             Self {
                 _dir: dir,
-                router,
+                router: router(state.clone()),
+                state,
                 pool,
                 store,
                 live,
@@ -1775,6 +1826,7 @@ mod tests {
                 live: monitor::Live::default(),
                 pxe_changed: watch::Sender::default(),
                 wimlib_imagex: "wimlib-imagex".into(),
+                local_admin: LocalAdmin::default(),
             });
             Self { _dir: dir, router }
         }

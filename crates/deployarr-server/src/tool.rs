@@ -4,6 +4,8 @@
 //! cannot add an argument or a command. Each run has a time limit, and the
 //! error of a run that fails holds the end of the tool's output.
 
+pub(crate) mod wimlib;
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
@@ -84,6 +86,29 @@ impl std::error::Error for ToolError {}
 /// program with no folder in its path is looked up as the operating system
 /// does. A run that is dropped before it ends stops the tool.
 pub async fn run(program: &Path, args: &[&OsStr], limit: Duration) -> Result<(), ToolError> {
+    execute(program, args, &[], limit, OUTPUT_LIMIT).await?;
+    Ok(())
+}
+
+/// [`run`] with the environment variables `envs` added. Returns all that the
+/// tool wrote to its standard output.
+pub async fn read(
+    program: &Path,
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    limit: Duration,
+) -> Result<Vec<u8>, ToolError> {
+    execute(program, args, envs, limit, usize::MAX).await
+}
+
+/// Runs a tool, and returns the last `keep` bytes of its standard output.
+async fn execute(
+    program: &Path,
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    limit: Duration,
+    keep: usize,
+) -> Result<Vec<u8>, ToolError> {
     let start = |error| ToolError::Start {
         program: program.to_owned(),
         error,
@@ -94,6 +119,7 @@ pub async fn run(program: &Path, args: &[&OsStr], limit: Duration) -> Result<(),
     };
     let mut child = Command::new(program)
         .args(args)
+        .envs(envs.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -108,8 +134,8 @@ pub async fn run(program: &Path, args: &[&OsStr], limit: Duration) -> Result<(),
         // tool.
         tokio::try_join!(
             child.wait(),
-            keep_tail(&mut stdout, &mut out),
-            keep_tail(&mut stderr, &mut err),
+            keep_tail(&mut stdout, &mut out, keep),
+            keep_tail(&mut stderr, &mut err, OUTPUT_LIMIT),
         )
     })
     .await;
@@ -123,8 +149,9 @@ pub async fn run(program: &Path, args: &[&OsStr], limit: Duration) -> Result<(),
         }
     };
     if status.is_some_and(|status| status.success()) {
-        return Ok(());
+        return Ok(out);
     }
+    out.drain(..out.len().saturating_sub(OUTPUT_LIMIT));
     let program = program.to_owned();
     let output = [err, out]
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
@@ -146,11 +173,14 @@ pub async fn run(program: &Path, args: &[&OsStr], limit: Duration) -> Result<(),
     })
 }
 
-/// Reads `stream` to its end, and keeps the last [`OUTPUT_LIMIT`] bytes in
-/// `tail`.
-async fn keep_tail(stream: &mut (impl AsyncRead + Unpin), tail: &mut Vec<u8>) -> io::Result<()> {
+/// Reads `stream` to its end, and keeps the last `keep` bytes in `tail`.
+async fn keep_tail(
+    stream: &mut (impl AsyncRead + Unpin),
+    tail: &mut Vec<u8>,
+    keep: usize,
+) -> io::Result<()> {
     while stream.read_buf(tail).await? > 0 {
-        tail.drain(..tail.len().saturating_sub(OUTPUT_LIMIT));
+        tail.drain(..tail.len().saturating_sub(keep));
     }
     Ok(())
 }
@@ -220,14 +250,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_tool_that_writes_much_output_ends_and_keeps_only_the_end() {
-        let error = run(&fake_wimlib_imagex(), &["flood".as_ref()], MINUTE)
-            .await
-            .unwrap_err();
-        let ToolError::Failed { output, .. } = &error else {
-            panic!("{error:?}");
-        };
-        assert!(output.len() <= OUTPUT_LIMIT);
-        assert!(output.ends_with("the last line"), "{output}");
+        let (tool, flood) = (fake_wimlib_imagex(), ["flood".as_ref()]);
+        for error in [
+            run(&tool, &flood, MINUTE).await.unwrap_err(),
+            read(&tool, &flood, &[], MINUTE).await.unwrap_err(),
+        ] {
+            let ToolError::Failed { output, .. } = &error else {
+                panic!("{error:?}");
+            };
+            assert!(output.len() <= OUTPUT_LIMIT);
+            assert!(output.ends_with("the last line"), "{output}");
+        }
     }
 
     #[tokio::test]

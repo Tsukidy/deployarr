@@ -9,11 +9,20 @@
 //! the record's task sequence, sets a variable for each other fact that is
 //! one value, applies the record's variables and then the sequence's
 //! defaults, checks the variables with [`check_deployment_vars`], plans the
-//! program with no expansions, and freezes the content manifest. A default,
+//! program with no expansions, and freezes the content manifest. For a program
+//! with an `apply_drivers` step it also freezes every driver package that the
+//! latest scan of the driver folder stored. A default,
 //! the check, the plan, or the manifest that fails stores the deployment as
-//! Failed. When the PC's latest deployment failed the same way
-//! from the same inputs before the server planned it, the server stores
-//! nothing and answers that deployment.
+//! Failed.
+//!
+//! A `ReadyToUse` deployment from WinPE also gets the config's local admin
+//! account as variables, once it plans. It fails when the config has no
+//! password, and any deployment fails when its record or a default names one
+//! of the two variables.
+//!
+//! When the PC's latest deployment failed the same way from the same inputs
+//! before the server planned it, the server stores nothing and answers that
+//! deployment.
 //!
 //! A PC has at most one running deployment. A registration looks for a
 //! running deployment whose PC reported the matched record's MAC address,
@@ -34,30 +43,40 @@
 //! An admin ends a running deployment whose agent is gone with
 //! [`end_by_admin`]. Its credential then stops working, and the PC's next
 //! registration plans a new deployment.
+//!
+//! The server keeps a bounded number of deployments for each MAC address.
+//! When it stores a new one, it deletes the older ended ones in the same
+//! transaction: all but the 10 newest and the newest Succeeded one.
 
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
+use deployarr_core::action::BuiltinAction;
 use deployarr_core::agent_api::{
-    AgentEnvironment, Credential, DeploymentResult, Facts, FailedDeployment, ManifestEntry,
-    Registered, Registration, Sha256,
+    AgentEnvironment, Credential, DeploymentResult, DriverFile, DriverPackage, Facts,
+    FailedDeployment, ManifestEntry, Registered, Registration, Sha256,
 };
 use deployarr_core::deployment::DeploymentId;
+use deployarr_core::end_state::EndState;
 use deployarr_core::lookup::{IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
-use deployarr_core::program::Program;
+use deployarr_core::program::{Instr, Program};
 use deployarr_core::save::CheckInputs;
-use deployarr_core::sequence::AuthoredSequence;
-use deployarr_core::store::Vars;
-use deployarr_core::unattend::check_deployment_vars;
+use deployarr_core::sequence::{AuthoredSequence, DefaultVars};
+use deployarr_core::store::{Sensitivity, SetSource, Vars};
+use deployarr_core::unattend::{
+    LOCAL_ADMIN_NAME_VAR, LOCAL_ADMIN_PASSWORD_VAR, check_deployment_vars, end_state,
+};
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::config::{LocalAdmin, Password};
 use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
+use crate::http::{DEPLOYMENT_LIMIT, ENDED_DEPLOYMENTS_KEPT};
 use crate::pki;
 use crate::pre_staged::{self, Record};
 use crate::reports;
@@ -66,6 +85,18 @@ use crate::sequences;
 /// How many times a registration looks for a running deployment again when
 /// another registration of the same PC created or ended one first.
 const REGISTER_ATTEMPTS: usize = 8;
+
+/// The statements that delete one deployment, in order. Each takes the
+/// deployment's ID. A table with a foreign key to `deployments` needs its
+/// own statement before the last one. Without it, a PC's registration fails
+/// once the server has a deployment of that PC to delete.
+const DELETE_DEPLOYMENT: [&str; 5] = [
+    "DELETE FROM deployment_content WHERE deployment_id = ?",
+    "DELETE FROM deployment_driver_files WHERE deployment_id = ?",
+    "DELETE FROM deployment_events WHERE deployment_id = ?",
+    "DELETE FROM deployment_logs WHERE deployment_id = ?",
+    "DELETE FROM deployments WHERE id = ?",
+];
 
 /// The error of a deployment that an admin ended.
 pub const ENDED_BY_ADMIN: &str = "an admin ended the deployment";
@@ -89,6 +120,9 @@ pub enum Outcome {
     /// same error. That deployment also failed before the server planned
     /// it, so it never ran. It stored nothing, and holds that deployment.
     FailedAgain(FailedDeployment),
+    /// The deployment would store more than [`DEPLOYMENT_LIMIT`]. It created
+    /// no deployment.
+    TooLarge,
     /// No pre-staged record matches a usable MAC address, and it created no
     /// deployment.
     NoMatch,
@@ -99,10 +133,12 @@ pub enum Outcome {
 }
 
 /// Registers the PC that sent `registration`. Planning reads its images and
-/// readiness defaults from `inputs`, the save check's inputs.
+/// readiness defaults from `inputs`, the save check's inputs. A new
+/// `ReadyToUse` deployment from WinPE gets the account of `local_admin`.
 pub async fn register(
     pool: &SqlitePool,
     inputs: &CheckInputs,
+    local_admin: &LocalAdmin,
     registration: &Registration,
     now: OffsetDateTime,
 ) -> anyhow::Result<Outcome> {
@@ -144,7 +180,7 @@ pub async fn register(
             },
             _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
-        let planned = plan_deployment(pool, inputs, registration, &record).await?;
+        let planned = plan_deployment(pool, inputs, local_admin, registration, &record).await?;
         if let Err(error) = &planned.result
             && let Some(failed) = failed_again(pool, &record, &planned, error).await?
         {
@@ -173,9 +209,13 @@ struct Planned {
 /// manifest. No record's variable or default replaces a fact's variable. An
 /// error that the deployment's inputs cause goes in `result`. An error that
 /// the server causes, such as a database error, fails the call.
+///
+/// Only a deployment that plans gets the account of `local_admin`, so a
+/// Failed one never stores the password.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
+    local_admin: &LocalAdmin,
     registration: &Registration,
     record: &Record,
 ) -> anyhow::Result<Planned> {
@@ -198,21 +238,34 @@ async fn plan_deployment(
         .as_ref()
         .map(Facts::vars)
         .unwrap_or_default();
-    record
-        .apply(&mut variables)
-        .with_context(|| format!("the stored variables of {}", record.mac))?;
-    let checked = match sequence.default_vars.apply(&mut variables) {
-        Ok(_) => check_deployment_vars(&variables, registration.environment)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
+    let checked = match sets_local_admin(record, &sequence.default_vars) {
+        // The record's variables stay out, because one can hold a password
+        // that the admin meant for the config file.
+        Some(error) => Err(error),
+        None => {
+            record
+                .apply(&mut variables)
+                .with_context(|| format!("the stored variables of {}", record.mac))?;
+            match sequence.default_vars.apply(&mut variables) {
+                Ok(_) => check_deployment_vars(&variables, registration.environment)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        local_admin_password(&variables, registration.environment, local_admin)
+                    }),
+                Err(error) => Err(error.to_string()),
+            }
+        }
     };
-    if let Err(error) = checked {
-        return Ok(Planned {
-            sequence_version,
-            variables,
-            result: Err(error),
-        });
-    }
+    let password = match checked {
+        Ok(password) => password,
+        Err(error) => {
+            return Ok(Planned {
+                sequence_version,
+                variables,
+                result: Err(error),
+            });
+        }
+    };
     // Planning takes the save check's images and readiness defaults. Its
     // expansions belong to each deployment.
     let program = match plan(
@@ -235,10 +288,66 @@ async fn plan_deployment(
         Err(error @ ManifestError::Unknown(_)) => Err(error.to_string()),
         Err(ManifestError::Library(error)) => return Err(error),
     };
+    if let (Ok(_), Some(password)) = (&result, password) {
+        let name = local_admin.name.as_str();
+        for (variable, value, sensitivity) in [
+            (LOCAL_ADMIN_NAME_VAR, name, Sensitivity::Plain),
+            (
+                LOCAL_ADMIN_PASSWORD_VAR,
+                password.expose(),
+                Sensitivity::Secret,
+            ),
+        ] {
+            let variable = variable.parse().context("a variable's name")?;
+            variables.set(variable, value, sensitivity, SetSource::Server)?;
+        }
+    }
     Ok(Planned {
         sequence_version,
         variables,
         result,
+    })
+}
+
+/// The error of a record or a sequence default that names a variable of the
+/// local admin account, which only the server sets. `None` when neither names
+/// one.
+fn sets_local_admin(record: &Record, defaults: &DefaultVars) -> Option<String> {
+    let reserved = |name: &str| {
+        [LOCAL_ADMIN_NAME_VAR, LOCAL_ADMIN_PASSWORD_VAR]
+            .into_iter()
+            .find(|reserved| name.eq_ignore_ascii_case(reserved))
+    };
+    let in_record = record.variables.iter().find_map(|var| {
+        reserved(var.name.as_str()).map(|name| ("the pre-staged record".to_owned(), name))
+    });
+    let in_defaults = || {
+        defaults
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, default)| {
+                reserved(default.name.as_str()).map(|name| (format!("default_vars[{index}]"), name))
+            })
+    };
+    in_record.or_else(in_defaults).map(|(place, name)| {
+        format!("{place} sets `{name}`, and only the server sets it, from its config file")
+    })
+}
+
+/// The password of the local admin account when the deployment creates one,
+/// which a `ReadyToUse` deployment from WinPE does. The error of one that the
+/// config file gives no password.
+fn local_admin_password<'a>(
+    variables: &Vars,
+    environment: Option<AgentEnvironment>,
+    local_admin: &'a LocalAdmin,
+) -> Result<Option<&'a Password>, String> {
+    let end_state = end_state(variables).map_err(|error| error.to_string())?;
+    if environment != Some(AgentEnvironment::WinPe) || end_state != Some(EndState::ReadyToUse) {
+        return Ok(None);
+    }
+    local_admin.password.as_ref().map(Some).ok_or_else(|| {
+        "the server's config file has no `local_admin_password`, which a `ReadyToUse` deployment from WinPE needs".to_owned()
     })
 }
 
@@ -298,8 +407,9 @@ async fn failed_again(
 }
 
 /// Stores a planned deployment with the facts that the registration holds
-/// and a new credential. Returns `None` when the PC has a running
-/// deployment, which the insert would duplicate.
+/// and a new credential, and deletes the older deployments of the record's
+/// MAC address that [`delete_older`] names. Returns `None` when a deployment
+/// of that MAC address is running.
 async fn insert(
     pool: &SqlitePool,
     registration: &Registration,
@@ -325,6 +435,17 @@ async fn insert(
         .map(serde_json::to_string)
         .transpose()
         .context("write the facts")?;
+    let authority = authority_json(authority).to_string();
+    let stored = [
+        Some(authority.as_str()),
+        error,
+        program_json.as_deref(),
+        Some(variables.as_str()),
+        facts.as_deref(),
+    ];
+    if stored.into_iter().flatten().map(str::len).sum::<usize>() > DEPLOYMENT_LIMIT {
+        return Ok(Some(Outcome::TooLarge));
+    }
     // One transaction, so a crash leaves the whole deployment or none. It
     // takes the write lock as it begins, so it waits for the lock only there.
     let mut write = pool
@@ -332,6 +453,21 @@ async fn insert(
         .await
         .map_err(db::write_error)
         .context("begin storing a deployment")?;
+    if state == "failed" {
+        // The unique index refuses only a second running deployment. A
+        // Failed one beside a running one would pass the number of
+        // deployments that one MAC address can have.
+        let running: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM deployments WHERE mac = ? AND state = 'running')",
+        )
+        .bind(record.mac.to_string())
+        .fetch_one(&mut *write)
+        .await
+        .context("look for a running deployment of a MAC address")?;
+        if running {
+            return Ok(None);
+        }
+    }
     let inserted = sqlx::query(
         "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, state, \
          error, program, variables, credential_sha256, created_at, facts, environment) \
@@ -339,7 +475,7 @@ async fn insert(
     )
     .bind(id.to_string())
     .bind(record.mac.to_string())
-    .bind(authority_json(authority).to_string())
+    .bind(authority)
     .bind(record.task_sequence.as_str())
     .bind(i64::from(planned.sequence_version))
     .bind(state)
@@ -371,6 +507,20 @@ async fn insert(
         .await
         .context("store a deployment's manifest")?;
     }
+    if program.is_some_and(applies_drivers) {
+        // The blobs of an earlier scan stay in the content store, so each
+        // frozen file keeps its blob.
+        sqlx::query(
+            "INSERT INTO deployment_driver_files (deployment_id, package, path, sha256, size) \
+             SELECT ?, package, path, sha256, size FROM driver_package_files",
+        )
+        .bind(id.to_string())
+        .execute(&mut *write)
+        .await
+        .context("store a deployment's driver packages")?;
+    }
+    let drivers = drivers(&mut *write, &id.to_string()).await?;
+    delete_older(&mut write, record.mac, id).await?;
     write.commit().await.context("store a deployment")?;
     let Planned {
         variables, result, ..
@@ -381,6 +531,7 @@ async fn insert(
             program,
             variables,
             manifest,
+            drivers,
             credential,
         }),
         Err(error) => Outcome::Failed(FailedDeployment {
@@ -388,6 +539,51 @@ async fn insert(
             error,
         }),
     }))
+}
+
+/// Deletes the ended deployments of `mac` that are older than its
+/// [`ENDED_DEPLOYMENTS_KEPT`] newest ended ones, except the newest Succeeded
+/// one, which describes what the PC last got. `new` is the deployment that
+/// the same transaction stored. It stays and does not count. A running
+/// deployment always stays.
+///
+/// `created_at` holds whole seconds, so the row ID breaks a tie. A delete
+/// never makes SQLite give a row ID again, because `new` holds the largest.
+async fn delete_older(
+    write: &mut SqliteConnection,
+    mac: MacAddress,
+    new: Uuid,
+) -> anyhow::Result<()> {
+    let ended: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT id, state = 'succeeded' FROM deployments \
+         WHERE mac = ? AND state IN ('succeeded', 'failed') AND id <> ? \
+         ORDER BY created_at DESC, rowid DESC",
+    )
+    .bind(mac.to_string())
+    .bind(new.to_string())
+    .fetch_all(&mut *write)
+    .await
+    .context("read the ended deployments of a MAC address")?;
+    let newest_succeeded = ended.iter().position(|(_, succeeded)| *succeeded);
+    for (place, (id, _)) in ended.iter().enumerate().skip(ENDED_DEPLOYMENTS_KEPT) {
+        if Some(place) != newest_succeeded {
+            delete(write, id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the deployment `id` and each row that belongs to it. The blobs
+/// that its manifest and its driver packages name stay in the content store.
+async fn delete(write: &mut SqliteConnection, id: &str) -> anyhow::Result<()> {
+    for statement in DELETE_DEPLOYMENT {
+        sqlx::query(statement)
+            .bind(id)
+            .execute(&mut *write)
+            .await
+            .with_context(|| format!("delete the old deployment {id}: {statement}"))?;
+    }
+    Ok(())
 }
 
 /// The IDs of the running deployments whose PC reported `mac`, the MAC
@@ -474,6 +670,7 @@ async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> 
         variables: serde_json::from_str(&variables)
             .with_context(|| format!("the stored variables of {id}"))?,
         manifest: manifest(pool, &id).await?,
+        drivers: drivers(pool, &id).await?,
         credential,
     })))
 }
@@ -502,6 +699,54 @@ async fn manifest(pool: &SqlitePool, id: &str) -> anyhow::Result<Vec<ManifestEnt
             })
         })
         .collect()
+}
+
+/// Whether `program` has an `apply_drivers` step. The compiler drops a disabled
+/// step. Until the driver library exists, no `selection` picks among the
+/// packages, so the step gets each one.
+fn applies_drivers(program: &Program) -> bool {
+    program.instrs().iter().any(|instr| {
+        matches!(
+            instr,
+            Instr::Exec {
+                action: BuiltinAction::ApplyDrivers { .. },
+                ..
+            }
+        )
+    })
+}
+
+/// The driver packages that the server froze for the deployment `id`, by
+/// name, each with its files by path.
+async fn drivers(db: impl SqliteExecutor<'_>, id: &str) -> anyhow::Result<Vec<DriverPackage>> {
+    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT package, path, sha256, size FROM deployment_driver_files \
+         WHERE deployment_id = ? ORDER BY package, path",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await
+    .context("read a deployment's driver packages")?;
+    let mut packages: Vec<DriverPackage> = Vec::new();
+    for (name, path, sha256, size) in rows {
+        let file = DriverFile {
+            sha256: sha256.parse().with_context(|| {
+                format!("the stored SHA-256 of the driver file `{name}/{path}` in {id}")
+            })?,
+            size: u64::try_from(size).with_context(|| {
+                format!("the stored size of the driver file `{name}/{path}` in {id}")
+            })?,
+            path,
+        };
+        match packages.last_mut() {
+            Some(package) if package.name == name => package.files.push(file),
+            _ => packages.push(DriverPackage {
+                name,
+                files: vec![file],
+            }),
+        }
+    }
+    Ok(packages)
 }
 
 /// A call that held its deployment's credential when [`authorize`] checked
@@ -612,16 +857,19 @@ pub async fn end_by_admin(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<
         .transpose()
 }
 
-/// Whether the manifest of the deployment `id` holds a blob with `sha256`.
+/// Whether the manifest or a driver package of the deployment `id` holds a
+/// blob with `sha256`.
 pub async fn holds_blob(pool: &SqlitePool, id: Uuid, sha256: &Sha256) -> anyhow::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM deployment_content WHERE deployment_id = ? AND sha256 = ?)",
+        "SELECT EXISTS (SELECT 1 FROM deployment_content WHERE deployment_id = ?1 AND sha256 = ?2) \
+         OR EXISTS (SELECT 1 FROM deployment_driver_files \
+         WHERE deployment_id = ?1 AND sha256 = ?2)",
     )
     .bind(id.to_string())
     .bind(sha256.to_string())
     .fetch_one(pool)
     .await
-    .context("read a deployment's manifest")
+    .context("read a deployment's manifest and driver packages")
 }
 
 /// The hash that the server stores for `credential`: the SHA-256 of its
@@ -673,7 +921,9 @@ mod tests {
     use super::*;
     use crate::testing::{TestDir, script_sequence_json, times_out_then_succeeds};
     use axum::body::Body;
+    use deployarr_core::agent_api::NumberedEvent;
     use deployarr_core::lookup::IdentityFact;
+    use std::collections::BTreeMap;
     use std::time::Duration;
 
     /// The registration of a PC whose one identity fact is the MAC address
@@ -712,6 +962,7 @@ mod tests {
                 register(
                     &pool,
                     &CheckInputs::default(),
+                    &LocalAdmin::default(),
                     &pc("00:15:5d:01:02:03"),
                     now,
                 )
@@ -764,7 +1015,14 @@ mod tests {
     async fn register_pc(pool: &SqlitePool) -> anyhow::Result<Outcome> {
         let registration = pc("00:15:5D:01:02:03");
         let now = OffsetDateTime::now_utc();
-        register(pool, &CheckInputs::default(), &registration, now).await
+        register(
+            pool,
+            &CheckInputs::default(),
+            &LocalAdmin::default(),
+            &registration,
+            now,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -835,6 +1093,7 @@ mod tests {
         let Outcome::Created(registered) = register(
             &pool,
             &CheckInputs::default(),
+            &LocalAdmin::default(),
             &pc("00:15:5D:01:02:03"),
             now,
         )
@@ -863,6 +1122,7 @@ mod tests {
         let again = register(
             &pool,
             &CheckInputs::default(),
+            &LocalAdmin::default(),
             &pc("00:15:5D:01:02:03"),
             now,
         )
@@ -898,7 +1158,10 @@ mod tests {
         pre_staged::create(&pool, record).await.unwrap();
         let registration = pc("00:15:5D:01:02:03");
         let inputs = CheckInputs::default();
-        let Outcome::Created(ran) = register(&pool, &inputs, &registration, now).await.unwrap()
+        let Outcome::Created(ran) =
+            register(&pool, &inputs, &LocalAdmin::default(), &registration, now)
+                .await
+                .unwrap()
         else {
             panic!("no deployment");
         };
@@ -921,7 +1184,9 @@ mod tests {
             .await
             .unwrap();
 
-        let planned = register(&pool, &inputs, &registration, now).await.unwrap();
+        let planned = register(&pool, &inputs, &LocalAdmin::default(), &registration, now)
+            .await
+            .unwrap();
 
         let Outcome::Failed(failed) = planned else {
             panic!("{planned:?}");
@@ -930,7 +1195,9 @@ mod tests {
         assert_eq!(failed.error, error);
         // A repeated plan failure still answers the deployment that failed
         // to plan.
-        let again = register(&pool, &inputs, &registration, now).await.unwrap();
+        let again = register(&pool, &inputs, &LocalAdmin::default(), &registration, now)
+            .await
+            .unwrap();
         assert!(
             matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
             "{again:?}"
@@ -953,6 +1220,251 @@ mod tests {
         .await;
 
         assert!(authorized.is_some());
+        pool.close().await;
+    }
+
+    /// Registers the PC of [`pre_staged_pool`], stores an event and a log,
+    /// ends the deployment as Failed, and returns a call of its agent.
+    async fn run_and_fail(pool: &SqlitePool) -> Caller {
+        let Outcome::Created(registered) = register_pc(pool).await.unwrap() else {
+            panic!("no deployment");
+        };
+        let id = registered.deployment_id.0;
+        let caller = authorize(pool, id, &registered.credential)
+            .await
+            .unwrap()
+            .unwrap();
+        let now = OffsetDateTime::now_utc();
+        let recorded = reports::record_events(pool, caller, &one_event(), now).await;
+        assert_eq!(recorded.unwrap(), reports::Recorded::Stored);
+        assert!(reports::store_log(pool, caller, b"log", now).await.unwrap());
+        assert_eq!(
+            reports::end(pool, caller, &failure()).await.unwrap(),
+            reports::Ended::Now
+        );
+        caller
+    }
+
+    fn one_event() -> Vec<NumberedEvent> {
+        serde_json::from_str(
+            r#"[{"number": 1, "event": {"log": {"node": "00000000-0000-4000-8000-000000000002", "severity": "info", "text": "1"}}}]"#,
+        )
+        .unwrap()
+    }
+
+    fn failure() -> DeploymentResult {
+        DeploymentResult::Failed {
+            reason: "a step failed".to_owned(),
+        }
+    }
+
+    /// How many rows of the deployment `id` each table holds that has a
+    /// foreign key to `deployments`. The tables come from the database's
+    /// schema, so a table that a later migration adds is among them.
+    async fn rows_by_table(connection: &mut SqliteConnection, id: &str) -> BTreeMap<String, i64> {
+        let keys: Vec<(String, String)> = sqlx::query_as(
+            "SELECT t.name, k.\"from\" FROM sqlite_schema t \
+             JOIN pragma_foreign_key_list(t.name) k \
+             WHERE t.type = 'table' AND k.\"table\" = 'deployments' COLLATE NOCASE",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let mut rows = BTreeMap::new();
+        for (table, column) in keys {
+            let count = format!("SELECT count(*) FROM \"{table}\" WHERE \"{column}\" = ?");
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count))
+                .bind(id)
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            *rows.entry(table).or_default() += count;
+        }
+        rows
+    }
+
+    /// The tables that still hold a row of the deployment `id` after
+    /// [`delete`]. It changes nothing.
+    async fn left_behind(pool: &SqlitePool, id: &str) -> Vec<String> {
+        let mut write = pool.begin().await.unwrap();
+        // SQLite then checks the foreign keys at the commit, so the delete
+        // goes on past a table that it does not cover, and the test can name
+        // that table.
+        sqlx::query("PRAGMA defer_foreign_keys = ON")
+            .execute(&mut *write)
+            .await
+            .unwrap();
+        delete(&mut write, id).await.unwrap();
+        let rows = rows_by_table(&mut write, id).await;
+        write.rollback().await.unwrap();
+        rows.into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(table, _)| table)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_delete_covers_every_table_that_names_a_deployment() {
+        let dir = TestDir::create("deployments-delete-tables");
+        let pool = pre_staged_pool(&dir).await;
+        let id = run_and_fail(&pool).await.id.to_string();
+        // The test's program has no `apply_drivers` step.
+        sqlx::query("INSERT INTO deployment_driver_files VALUES (?, 'net', 'net.inf', ?, 1)")
+            .bind(&id)
+            .bind("0".repeat(64))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rows = rows_by_table(&mut pool.acquire().await.unwrap(), &id).await;
+        assert!(rows.contains_key("deployment_logs"), "{rows:?}");
+        let empty: Vec<&String> = rows
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .map(|(table, _)| table)
+            .collect();
+        assert!(
+            empty.is_empty(),
+            "store a row of the test's deployment in {empty:?}, so the test can check its delete"
+        );
+
+        let left = left_behind(&pool, &id).await;
+
+        assert!(
+            left.is_empty(),
+            "`DELETE_DEPLOYMENT` needs a statement for each of {left:?}"
+        );
+
+        // The check finds a table that the delete does not cover.
+        sqlx::query("CREATE TABLE later (deployment TEXT NOT NULL REFERENCES deployments (id))")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO later VALUES (?)")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left_behind(&pool, &id).await, ["later"]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_deletes_order_is_the_creation_time_and_then_the_row() {
+        let dir = TestDir::create("deployments-delete-order");
+        let pool = pre_staged_pool(&dir).await;
+        // Each row as its ID, its state, and its time, in the order of the
+        // table's rows.
+        let mut rows = vec![(1, "running", 1), (2, "succeeded", 5)];
+        rows.extend((3..=13).map(|id| (id, "failed", 50)));
+        rows.extend([(14, "succeeded", 6), (15, "failed", 7), (16, "failed", 90)]);
+        for (id, state, created_at) in rows {
+            sqlx::query(
+                "INSERT INTO deployments (id, mac, authority, sequence_id, sequence_version, \
+                 state, error, program, variables, credential_sha256, created_at) \
+                 VALUES (?, '00:15:5D:01:02:03', '{}', 'W11', 1, ?, ?, '{}', '{}', ?, ?)",
+            )
+            .bind(Uuid::from_u128(id).to_string())
+            .bind(state)
+            .bind((state == "failed").then_some("a step failed"))
+            .bind("0".repeat(64))
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let mac = "00:15:5D:01:02:03".parse().unwrap();
+
+        let mut write = pool.begin().await.unwrap();
+        // The deployment 13 is the new one.
+        delete_older(&mut write, mac, Uuid::from_u128(13))
+            .await
+            .unwrap();
+        write.commit().await.unwrap();
+
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM deployments ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        // The 10 newest ended ones are 16 and 12 to 4, because 3 has the
+        // same time in an earlier row. The running 1, the new 13, and 14,
+        // the newest Succeeded one, stay too.
+        let expected: Vec<String> = [1]
+            .into_iter()
+            .chain(4..=14)
+            .chain([16])
+            .map(|id| Uuid::from_u128(id).to_string())
+            .collect();
+        assert_eq!(left, expected);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_report_that_a_delete_overtakes_changes_nothing() {
+        let dir = TestDir::create("deployments-delete-overtakes");
+        let pool = pre_staged_pool(&dir).await;
+        // The server checked the credential of each call before it deleted
+        // the deployment, and writes the report after it.
+        let caller = run_and_fail(&pool).await;
+        for _ in 0..=ENDED_DEPLOYMENTS_KEPT {
+            run_and_fail(&pool).await;
+        }
+        let now = OffsetDateTime::now_utc();
+
+        assert_eq!(
+            reports::record_events(&pool, caller, &one_event(), now)
+                .await
+                .unwrap(),
+            reports::Recorded::Unauthorized
+        );
+        assert!(!reports::heartbeat(&pool, caller, now).await.unwrap());
+        assert!(
+            !reports::store_log(&pool, caller, b"late", now)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            reports::end(&pool, caller, &failure()).await.unwrap(),
+            reports::Ended::Unauthorized
+        );
+        assert_eq!(end_by_admin(&pool, caller.id).await.unwrap(), None);
+
+        let mut connection = pool.acquire().await.unwrap();
+        let rows = rows_by_table(&mut connection, &caller.id.to_string()).await;
+        assert!(rows.values().all(|count| *count == 0), "{rows:?}");
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_plan_failure_is_not_stored_beside_a_running_deployment() {
+        let dir = TestDir::create("deployments-failed-beside-running");
+        let pool = pre_staged_pool(&dir).await;
+        let registered = register_pc(&pool).await.unwrap();
+        assert!(matches!(registered, Outcome::Created(_)), "{registered:?}");
+        let registration = pc("00:15:5D:01:02:03");
+        let mac = "00:15:5D:01:02:03".parse().unwrap();
+        let record = pre_staged::find(&pool, mac).await.unwrap().unwrap();
+        let identity = UsableIdentity::from_gathered(&registration.identity).unwrap();
+        let authority = WipeAuthority::from_pre_staged_match(&identity, IdentityKind::Mac).unwrap();
+        // Another registration of the same PC looked for a running
+        // deployment before this one was stored, and its plan failed.
+        let planned = Planned {
+            sequence_version: 1,
+            variables: Vars::default(),
+            result: Err("the plan failed".to_owned()),
+        };
+
+        let now = OffsetDateTime::now_utc();
+        let outcome = insert(&pool, &registration, &record, &authority, planned, now)
+            .await
+            .unwrap();
+
+        assert!(outcome.is_none(), "{outcome:?}");
+        let states: Vec<String> = sqlx::query_scalar("SELECT state FROM deployments")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(states, ["running"]);
         pool.close().await;
     }
 }
