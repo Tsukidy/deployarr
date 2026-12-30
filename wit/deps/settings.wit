@@ -1,0 +1,20 @@
+package deployarr:settings@1.0.0;
+
+interface settings {
+    use deployarr:types/types@1.0.0.{json};
+
+    variant error {
+        /// The host cannot serve this interface now.
+        unavailable(string),
+        /// The manifest declares no connection with that ID.
+        unknown-connection,
+    }
+
+    /// This add-on's settings, at the current settings version. A secret field
+    /// reads as `{"set": true}` or `{"set": false}`, never as its value.
+    get: func() -> result<json, error>;
+
+    /// The names that the admin gave to the instances of one declared
+    /// connection.
+    connections: func(declared: string) -> result<list<string>, error>;
+}
