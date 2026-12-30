@@ -32,6 +32,7 @@ use crate::deployment::DeploymentId;
 use crate::image::InstallationType;
 use crate::lookup::IdentityFact;
 use crate::program::Program;
+use crate::prompt::{Answers, PromptSpec};
 use crate::relative_path::{RelativePath, RelativePathError, check_relative_path};
 use crate::sequence::NodeId;
 use crate::store::Vars;
@@ -255,7 +256,8 @@ impl<'de> Deserialize<'de> for Credential {
 }
 
 /// What the agent sends to register: the PC's identity facts, and optionally
-/// its other facts and the environment that the agent runs in.
+/// its other facts, the environment that the agent runs in, and what the
+/// technician typed at the prompt of a [`RegisterAnswer::Prompt`].
 ///
 /// It is written as `{"identity": [{"kind": "mac", "value":
 /// "00:15:5D:01:02:03"}]}`. In M2 the server matches only the `mac` facts
@@ -272,13 +274,19 @@ pub struct Registration {
     /// then left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<AgentEnvironment>,
+    /// The technician's answers to the prompt that the server sent. Empty in
+    /// the first registration, and the field is then left out. Its `Debug`
+    /// text holds no answer.
+    #[serde(default, skip_serializing_if = "Answers::is_empty")]
+    pub answers: Answers,
 }
 
 /// The server's answer to a [`Registration`].
 ///
 /// It is written in serde's externally tagged form, such as
 /// `{"registered": {...}}`, `{"failed": {...}}`, `"no_match"`,
-/// `{"ambiguous": {"macs": [...]}}`, `{"running": {"deployment_id"}}`, or
+/// `{"ambiguous": {"macs": [...]}}`, `{"running": {"deployment_id"}}`,
+/// `{"prompt": {"spec": {...}, "error"}}`, or
 /// `{"unreadable": {"path", "message"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,7 +311,18 @@ pub enum RegisterAnswer {
     /// with its credential. The server sends no new credential, so the
     /// agent keeps the one it stored.
     Running { deployment_id: DeploymentId },
-    /// The registration's JSON does not parse. `path` names the field.
+    /// The server needs typed input before it can plan, and created no
+    /// deployment. The agent shows the prompt and registers again with the
+    /// [`Answers`].
+    Prompt {
+        spec: PromptSpec,
+        /// Why the server refused the answers of this registration. `None`,
+        /// and left out, when it held none. It holds no answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The registration's JSON does not parse, or it answers a field that no
+    /// prompt has. `path` names the field.
     Unreadable { path: String, message: String },
 }
 

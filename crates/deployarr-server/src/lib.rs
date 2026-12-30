@@ -39,6 +39,7 @@ pub mod monitor;
 pub mod os_images;
 pub mod pki;
 pub mod pre_staged;
+mod product_key;
 pub mod pxe_settings;
 pub mod reports;
 pub mod sequences;
