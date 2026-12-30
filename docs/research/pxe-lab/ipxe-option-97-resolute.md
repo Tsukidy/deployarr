@@ -54,7 +54,7 @@ The product string `Ubuntu 26.04 PC` is 4 bytes longer than `Standard PC`, and `
 | PXE prototype | `tools/pxe-prototype/pxe_prototype.py` in the lab checkout `~/deployarr-lab/main` at `dbea61c`, with `--chain single --answer-without-guid --no-block-log`. Its `started` line shows `chain=single`, `dhcp_ports=67,4011`, and `answer_without_guid=true` (`runs/344/<run>/prototype-summary.txt`). |
 | Network | `br-lab` at `10.41.0.1/24`, where the prototype answers on ports 67 and 4011. dnsmasq runs in the network namespace `deployarr-lab-dhcp` at `10.41.0.2`, PID 81819, and hands out addresses from there. The uplink is off, with `net.ipv4.ip_forward = 0` (`runs/344/<run>/preflight.txt`). |
 | Chain | `--chain single`, with the default store `boot\bios.bcd` |
-| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) says |
+| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) says |
 | `bios` VM | The `bios` values in `tools/lab/lab.conf` and `tools/lab/vm.sh` at `dbea61c`: SeaBIOS, QEMU's `e1000` card with its iPXE ROM, MAC `52:54:00:41:00:21`, `-uuid 4c414200-0000-4000-8000-000000000021`, baseboard serial `DEPLOYARR-LAB-BIOS`, 2 vCPUs, 4 GB. Only `-machine` differs between the runs, and run 3 has none. |
 | Disk, serial log, and monitor | Each run had a new empty 64 GB disk and its serial log in `runs/344/<run>/vm/`, in place of `~/deployarr-lab/bios`. Each run added the HMP monitor socket `runs/344/<run>/mon.sock`. |
 
@@ -410,7 +410,7 @@ bash ~/deployarr-lab/runs/344/tools/run.sh q35 pc-q35-resolute
 bash ~/deployarr-lab/runs/344/tools/run.sh default default
 ```
 
-`run.sh` refuses to start unless `idle.sh` prints `IDLE` and `tools/lab` and `tools/pxe-prototype` in the lab checkout have no changes (`run.sh:94-107`). Each run's `preflight.txt` ends with `IDLE`. `runs/344/host/env-before.txt` and `env-after.txt` show the whole lab checkout clean. The script then creates the run's folders and disk, and starts the prototype, the capture, and QEMU, in the order that [Run an experiment](../../lab-setup.md#run-an-experiment) gives. These are the key lines, from `run.sh:300-302`, `323-324`, `357`, and `365`:
+`run.sh` refuses to start unless `idle.sh` prints `IDLE` and `tools/lab` and `tools/pxe-prototype` in the lab checkout have no changes (`run.sh:94-107`). Each run's `preflight.txt` ends with `IDLE`. `runs/344/host/env-before.txt` and `env-after.txt` show the whole lab checkout clean. The script then creates the run's folders and disk, and starts the prototype, the capture, and QEMU, in the order that [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) gives. These are the key lines, from `run.sh:300-302`, `323-324`, `357`, and `365`:
 
 ```bash
 sudo -n python3 -B "$LAB/tools/pxe-prototype/pxe_prototype.py" --server-ip 10.41.0.1 --interface br-lab \

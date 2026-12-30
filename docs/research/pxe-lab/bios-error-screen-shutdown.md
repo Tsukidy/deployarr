@@ -23,7 +23,7 @@ Paths in code font that start with `runs/`, `plans/`, or `tftp/` are relative to
 | --- | --- |
 | Lab host | Ubuntu 26.04.1 LTS, kernel `7.0.0-48-generic`, `nproc` 6, 15428 MiB of memory (`runs/751/<run>/env.txt`) |
 | Host boot | 18:25:04 UTC on 2026-12-22, boot ID `1154dd4c-a097-45aa-aa31-0b337924bf37`, before and after each run (`times.txt`) |
-| Lab network | Lab network 2: bridge `br-lab2`, the PXE prototype at `10.43.0.1` on `pxe0` in the namespace `deployarr-lab2`, dnsmasq in `deployarr-lab2-dhcp` ([Run several lab networks](../../lab-setup.md#run-several-lab-networks), `env.txt`, `runs/751/host/network-status-start.txt`). It was down before the stage, `network.sh up` brought it up, and `network.sh down` removed it after the runs (`runs/751/host/preflight-host.txt`, `host/network-up.txt`, `host/network-down.txt`) |
+| Lab network | Lab network 2: bridge `br-lab2`, the PXE prototype at `10.43.0.1` on `pxe0` in the namespace `deployarr-lab2`, dnsmasq in `deployarr-lab2-dhcp` ([Run several lab networks](../../lab/networks.md#run-several-lab-networks), `env.txt`, `runs/751/host/network-status-start.txt`). It was down before the stage, `network.sh up` brought it up, and `network.sh down` removed it after the runs (`runs/751/host/preflight-host.txt`, `host/network-up.txt`, `host/network-down.txt`) |
 | Lab check | `check.sh bios` on lab network 2 printed `RESULT PASS`, with a DISCOVER carrying options 93 and 97 and an address from dnsmasq, `10.43.0.102` (`runs/751/host/check-session.txt`) |
 | Harness | `tools/lab/experiment.sh` and `tools/pxe-prototype/` from the lab checkout `~/deployarr-lab/main` at `2575ec66a7b21a4860624ebfdc701392068afac1`. Each run's `env.txt` reads `lab_pin=2575ec66...` and `pin_diff=none` |
 | Chain | `--chain single`, with the default store path `boot\bios.bcd` (`prototype.log`). Each run's `times.txt` reads `store_served=yes` |
@@ -173,14 +173,14 @@ Each capture has a `tshark -V` decode of its DHCP packets next to it, with `-dhc
 | `bios-shutdown-disabled` | 1,690 packets, 138,552 bytes, SHA-256 `fb4a76b183204d71a403b78d99f9848a3f1596bef8044e96a5ae981d476f3599` | 30 packets, 5,644 bytes, SHA-256 `2d7fc72e979f155bb0bcf49f37f6909c2fc20432879b76cec66b66b528fb6353` |
 
 - The counts come from each run's `derived/capture-checks.txt`. Each committed copy holds 10 RRQs, 7 OACKs, 6 TFTP errors, 7 DHCP packets, and no ACK. The `dumpcap` logs report 1690 packets received and 0 dropped.
-- The TFTP data and fragment check from [Run an experiment](../../lab-setup.md#run-an-experiment) of the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`capture-checks.txt`). The lab guide's check, run on the copies in the repository, prints nothing (`derived/commit-tshark-check.txt`, empty).
-- `copy` printed `COPIED` for each run, with the SHA-256 of each copied file (`derived/copy.txt`). No committed file is a Windows file. `derive` fails when a file's SHA-256 is in `tftp/manifest.txt` or in the root ([Run an experiment with the harness](../../lab-setup.md#run-an-experiment-with-the-harness)), and it passed (`derived/derive-ok`, `derived/commit-checks.txt`).
+- The TFTP data and fragment check from [Run an experiment](../../lab/pxe-experiment.md#check-and-commit-a-capture) of the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`capture-checks.txt`). The lab guide's check, run on the copies in the repository, prints nothing (`derived/commit-tshark-check.txt`, empty).
+- `copy` printed `COPIED` for each run, with the SHA-256 of each copied file (`derived/copy.txt`). No committed file is a Windows file. `derive` fails when a file's SHA-256 is in `tftp/manifest.txt` or in the root ([Run an experiment with the harness](../../lab/pxe-experiment.md#run-an-experiment-with-the-harness)), and it passed (`derived/derive-ok`, `derived/commit-checks.txt`).
 
 The raw evidence stays on the lab host in `runs/751/`: the prototype logs, the QMP logs, every screendump, the clock stamps, the stores, the build records, and the tools.
 
 ## Commands
 
-The plan the runs followed is `plans/751/plan.md`. `$LAB` is `~/deployarr-lab/main`, and `R` is `~/deployarr-lab/runs/751`. The harness started the prototype, the capture, and the VM, as [Run an experiment with the harness](../../lab-setup.md#run-an-experiment-with-the-harness) says. Each run's `prototype-proc.txt`, `dumpcap-proc.txt`, and `qemu-cmdline.txt` record the command lines of the real processes.
+The plan the runs followed is `plans/751/plan.md`. `$LAB` is `~/deployarr-lab/main`, and `R` is `~/deployarr-lab/runs/751`. The harness started the prototype, the capture, and the VM, as [Run an experiment with the harness](../../lab/pxe-experiment.md#run-an-experiment-with-the-harness) says. Each run's `prototype-proc.txt`, `dumpcap-proc.txt`, and `qemu-cmdline.txt` record the command lines of the real processes.
 
 ```bash
 bash $R/tools/build_stores.sh

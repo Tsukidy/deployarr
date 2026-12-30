@@ -54,7 +54,7 @@ The prototype logs every RRQ with its options. With the BCD's TFTP elements set,
 | Lab scripts and PXE prototype | `tools/lab/` and `tools/pxe-prototype/` from `main` at `d799a1b`. `tools/lab/vm.sh` and `tools/pxe-prototype/` are the same as in the #27 runs. |
 | Network | `br-lab` at `10.41.0.1/24`, MTU 1500, started with `tools/lab/network.sh up`. dnsmasq hands out addresses on it, and the prototype answers PXE on ports 67 and 4011. |
 | Chain | `--chain single`. The first ACK names the boot manager and carries option 252. |
-| TFTP root | `~/deployarr-lab/runs/30/tftp-root`. It holds the store variants in `boot/`, and links `boot/boot.sdi`, `boot/fonts`, and `boot/x64` to the same paths in `~/deployarr-lab/tftp/2011`, which [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) builds. |
+| TFTP root | `~/deployarr-lab/runs/30/tftp-root`. It holds the store variants in `boot/`, and links `boot/boot.sdi`, `boot/fonts`, and `boot/x64` to the same paths in `~/deployarr-lab/tftp/2011`, which [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) builds. |
 | `uefi` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd` with Secure Boot on (inferred, see [What is inferred](#what-is-inferred)), a fresh copy of `OVMF_VARS_4M.ms.fd` with Microsoft's 2011 and 2023 keys, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:11`, 2 vCPUs, 4 GB |
 | `bios` VM | `pc` with `smbios-entry-point-type=32`, SeaBIOS, QEMU's `e1000` card with its iPXE ROM, MAC `52:54:00:41:00:21`, 2 vCPUs, 4 GB |
 
@@ -196,7 +196,7 @@ for name, new in {"35000007": blksize, "35000008": windowsize}.items():
 open(dst, "wb").write(data)
 ```
 
-Each series started one capture, then started a prototype and booted the VM once for each store. [Run an experiment](../../lab-setup.md#run-an-experiment) starts the prototype before the capture. In both orders, the prototype and the capture run before the VM starts. `$LAB` is the checkout of `main` at `d799a1b`, `<vm>` is `uefi` or `bios`, and `<cfg>` names the store, such as `b1456-w4`.
+Each series started one capture, then started a prototype and booted the VM once for each store. [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) starts the prototype before the capture. In both orders, the prototype and the capture run before the VM starts. `$LAB` is the checkout of `main` at `d799a1b`, `<vm>` is `uefi` or `bios`, and `<cfg>` names the store, such as `b1456-w4`.
 
 ```bash
 sudo dumpcap -i br-lab -f 'udp and udp[8:2] != 3' -w - > ~/deployarr-lab/captures/tftp-transfer-time-<vm>.pcapng 2> ~/deployarr-lab/captures/tftp-transfer-time-<vm>-dumpcap.log &

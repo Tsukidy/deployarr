@@ -25,7 +25,7 @@ VMS = {
 }
 DISCOVER, ACK = "1", "5"
 
-# The packages that step 1 of docs/lab-setup.md installs, one per line.
+# The packages that step 1 of docs/lab/setup.md installs, one per line.
 # check.sh writes a package_<name> line to versions.txt for each.
 PACKAGES_FILE = Path(__file__).with_name("packages.txt")
 

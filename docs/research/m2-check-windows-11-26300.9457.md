@@ -1,6 +1,6 @@
 # The M2 check in Windows 11 26300.9457 on a copy of the M1 VM
 
-This page records the lab run of the first bullet of the [M2 check](../roadmap.md#m2-server-core) for [#779](https://github.com/Tsukidy/deployarr/issues/779), on 2026-12-29. A lab session followed the how-to [Run the server on the lab host and point the M1 VM's agent at it](../lab-setup.md#run-the-server-on-the-lab-host-and-point-the-m1-vms-agent-at-it). `deployarr-server` ran on the lab host. The agent ran in a throwaway copy of the `uefi` VM that [#658 used](m1-check-windows-11-26300.9457.md).
+This page records the lab run of the first bullet of the [M2 check](../roadmap.md#m2-server-core) for [#779](https://github.com/Tsukidy/deployarr/issues/779), on 2026-12-29. A lab session followed the how-to [Run the server on the lab host and point the M1 VM's agent at it](../lab/m1-m2-runs.md#run-the-server-on-the-lab-host-and-point-the-m1-vms-agent-at-it). `deployarr-server` ran on the lab host. The agent ran in a throwaway copy of the `uefi` VM that [#658 used](m1-check-windows-11-26300.9457.md).
 
 Paths in code font that start with `runs/` are relative to `~/deployarr-lab` on the lab host. They are outside the repository. `runs/779/results.md` is the run's summary.
 
@@ -103,13 +103,13 @@ Each row is a step of the how-to. "As written" means that the command and its st
 | Open the UI 1 | Changed. The headless browser accepted the certificate by a setting. One without the setting stopped with `ERR_CERT_AUTHORITY_INVALID`. At `10.41.0.1`, the UI answered 403. The SSH forward was not run. | `runs/779/host/howto-ui.txt` |
 | Open the UI 2 | As written | `runs/779/host/howto-ui.txt`, `runs/779/run2/ui/` |
 | Copy the agent 1, the ISO | As written | `runs/779/host/howto-admin.txt` |
-| Copy the agent 2, the VM start | Changed. `LAB_DIR` was the copy's folder, with the transfer disk of [Attach the transfer disk](../lab-setup.md#attach-the-transfer-disk) and three `-qmp` sockets added. | `runs/779/run2/cmdline.txt` |
+| Copy the agent 2, the VM start | Changed. `LAB_DIR` was the copy's folder, with the transfer disk of [Attach the transfer disk](../lab/m1-m2-runs.md#attach-the-transfer-disk) and three `-qmp` sockets added. | `runs/779/run2/cmdline.txt` |
 | Copy the agent 3, `xcopy` | As written, with `E:` for the CD, because the transfer disk took `D:` | `runs/779/run2/steps/02-volumes.png`, `runs/779/run2/steps/03-ready.png` |
 | Register the agent 1, `remove` | As written, on a VM whose M1 run had finished. The older agent of #658 had left `C:\Deployarr` there with an empty `scripts` folder. The command printed `Removed the DeployarrAgent service and C:\Deployarr, where they were present.` | `runs/779/run1/steps/04-volumes.png`, `runs/779/run2/steps/03-ready.png` |
 | Register the agent 2, `del` | As written. A second `del` in run 1 said that it could not find the file. | `runs/779/run1/steps/07-removed.png` |
 | Register the agent 3, `install --config` | As written. The message stayed on the screen for less than a second before the first restart began. | ![The install command's message](captures/m2-check-windows-11-26300.9457-install.png) |
 
-The run also carried its files out by [Carry files out of the M1 VM](../lab-setup.md#carry-files-out-of-the-m1-vm). `manage-bde -off` in the boot that copied the files gave `Fully Decrypted`, and the guide's two `7z` commands read the files on the host with no second boot (`runs/779/run2/steps/13-bde.png`, `runs/779/run2/howto-xfer-read.txt`). `certutil` in the VM gave the same SHA-256 for the log and the check file as the host's copies.
+The run also carried its files out by [Carry files out of the M1 VM](../lab/m1-m2-runs.md#carry-files-out-of-the-m1-vm). `manage-bde -off` in the boot that copied the files gave `Fully Decrypted`, and the guide's two `7z` commands read the files on the host with no second boot (`runs/779/run2/steps/13-bde.png`, `runs/779/run2/howto-xfer-read.txt`). `certutil` in the VM gave the same SHA-256 for the log and the check file as the host's copies.
 
 ## After the run
 

@@ -26,7 +26,7 @@ The repository holds the design documents and the Cargo workspace. `docs/plan.md
 | `docs/research/windows-*.md`, `tools/re/full-os/` | Which DLLs and API sets the full OS of Windows 10 build 10240 and Windows Server 2016 build 14393 provides, with the lists the agent's import check reads, and the scripts that rebuild them. The other five pages cover virtio drivers in Windows images and VMs. |
 | `tools/re/README.md` | How to reproduce the MDT, ConfigMgr, WinPE, Windows image, full-OS, and virtio INF research: the sources and their hashes, the steps, and the pitfalls. Read it before you use `rea`, `ilspycmd`, or the other research tools. |
 | `docs/research/` add-on pages | How other products build add-on systems, and the add-on prototype and attack runs, with their code in `tools/addon-*`. Each page ends with the design changes it suggests. |
-| `docs/lab-setup.md`, `tools/lab/` | How to build the PXE lab, and the scripts that run its network and VMs and check it |
+| `docs/lab-setup.md`, `tools/lab/` | The index of the PXE lab guide in `docs/lab/`, and the scripts that run the lab and check it |
 | `docs/agents/` | The issue workflow: the tracker operations, how to take a ticket, the labels and triage, the agent brief and ticket layouts, and how to write tickets |
 | `docs/agents/context-map.md` | Which doc sections to read for each crate and kind of work |
 | `.out-of-scope/` | One page per rejected enhancement, with the reason. Its README gives the format. |
