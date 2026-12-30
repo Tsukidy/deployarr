@@ -55,10 +55,20 @@ pub(super) fn key_exists(key: &RegKey) -> Result<bool, ProbeError> {
     }
 }
 
-/// Reads the value with `RegGetValueW`, which opens the key and reads the
-/// value in one call. `ERROR_FILE_NOT_FOUND` means the key or the value is
-/// missing.
+/// The value, or `None` when the key or the value is missing.
 pub(crate) fn value(key: &RegKey, name: &str) -> Result<Option<RegValue>, ProbeError> {
+    data(key, name)?
+        .map(|(reg_type, data)| decode(reg_type, &data))
+        .transpose()
+}
+
+/// Reads the value's type and data with `RegGetValueW`, which opens the key
+/// and reads the value in one call. `ERROR_FILE_NOT_FOUND` means the key or
+/// the value is missing.
+pub(crate) fn data(
+    key: &RegKey,
+    name: &str,
+) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, ProbeError> {
     let path = wide(key.path())?;
     let name = wide(name)?;
     let mut data = vec![0_u8; 256];
@@ -83,7 +93,7 @@ pub(crate) fn value(key: &RegKey, name: &str) -> Result<Option<RegValue>, ProbeE
         match status {
             ERROR_SUCCESS => {
                 data.truncate(size as usize);
-                break;
+                return Ok(Some((reg_type, data)));
             }
             // The value is larger than `data`, or grew since the last call.
             // `size` is the size it needs now.
@@ -95,7 +105,6 @@ pub(crate) fn value(key: &RegKey, name: &str) -> Result<Option<RegValue>, ProbeE
             error => return Err(win32_error(error)),
         }
     }
-    decode(reg_type, &data).map(Some)
 }
 
 /// Turns a value's type and data into a [`RegValue`].

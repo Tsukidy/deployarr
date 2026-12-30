@@ -143,12 +143,24 @@ struct Ran {
 /// Runs the start. An adapter is there, and `up` says whether it has an
 /// address.
 fn start(files: &Files, ui: &mut FakeScreen<'_>, up: &Cell<bool>) -> Ran {
+    start_with_reply(files, ui, up, &mut || Ok(None))
+}
+
+/// Runs the start, as [`start`] does, with `reply` as the read of
+/// `BootServerReply`.
+fn start_with_reply(
+    files: &Files,
+    ui: &mut FakeScreen<'_>,
+    up: &Cell<bool>,
+    reply: &mut dyn FnMut() -> io::Result<Option<Vec<u8>>>,
+) -> Ran {
     let mut problems = Vec::new();
     let mut log = Vec::new();
     let result = Start {
         ui,
         log: &mut |severity, text| log.push((severity, text.to_owned())),
         files,
+        boot_server_reply: reply,
         adapters: &mut || Ok(vec![adapter(up.get())]),
         network: NetworkWait {
             limit: Duration::from_millis(50),
@@ -277,6 +289,58 @@ fn an_image_with_no_drivers_and_a_missing_wpeinit_still_starts() {
         panic!("not one problem: {:?}", ran.problems);
     };
     assert!(problem.starts_with("cannot start wpeinit"), "{problem}");
+}
+
+/// The lines of the log that name the PXE server's reply.
+fn reply_lines(ran: &Ran) -> Vec<Severity> {
+    ran.log
+        .iter()
+        .filter(|(_, text)| text.contains("booted WinPE"))
+        .map(|(severity, _)| *severity)
+        .collect()
+}
+
+/// The reply names a server at `10.41.0.1`. Whatever it holds, the start goes
+/// on and gives the server of the config file.
+#[test]
+fn the_reply_of_the_pxe_server_changes_only_the_log() {
+    let dir = TestDir::create("winpe-boot-server");
+    let files = boot_image(&dir);
+    let config = fs::read_to_string(&files.config).expect("read the config file");
+    let mut reply = vec![0; 236];
+    reply[20..24].copy_from_slice(&[10, 41, 0, 1]);
+    reply.extend([99, 130, 83, 99, 255]);
+    type Reply = io::Result<Option<Vec<u8>>>;
+    let replies: [(Reply, &[Severity]); 4] = [
+        (Ok(Some(reply)), &[Severity::Info]),
+        (Ok(None), &[]),
+        (Ok(Some(vec![1, 2, 3])), &[Severity::Warning]),
+        (Err(io::Error::other("no access")), &[Severity::Warning]),
+    ];
+    for (reply, expected) in replies {
+        let mut reply = Some(reply);
+        let ran = start_with_reply(
+            &files,
+            &mut FakeScreen::default(),
+            &Cell::new(true),
+            &mut || reply.take().expect("one read"),
+        );
+        assert_eq!(reply_lines(&ran), expected, "{:?}", ran.log);
+        let url = ran.result.expect("the start succeeds");
+        assert!(
+            config.contains(url.trim_end_matches('/')),
+            "{url}: {config}"
+        );
+        // The driver that does not load is the only problem on the screen.
+        assert_eq!(ran.problems.len(), 1, "{:?}", ran.problems);
+    }
+}
+
+/// The Windows of the CI job did not boot from a PXE server.
+#[test]
+fn a_windows_that_no_pxe_server_booted_has_no_reply() {
+    let value = crate::winpe::boot_server::read().expect("read the registry");
+    assert_eq!(value, None);
 }
 
 #[test]
