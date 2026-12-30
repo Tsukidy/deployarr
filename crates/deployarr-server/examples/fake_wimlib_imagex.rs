@@ -13,10 +13,12 @@
 //!
 //! An export of an image whose XML holds `<FAIL/>` writes part of the new
 //! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
-//! of a file that holds `<HANG/>` runs for 10 minutes. An image
-//! holds the files that its XML lists as `<FILE PATH="<path>" SIZE="<bytes>"/>`,
-//! and a `dir` of an image whose XML holds `<UNREADABLE/>` fails. The commands `fail`, `flood`, and `sleep` serve the tests
-//! of the module that runs a tool.
+//! of a file that holds `<HANG/>` runs for 10 minutes. With `<CRASH/>` it ends
+//! with no exit code of its own, and with `<NOMEMORY/>` with the code that
+//! wimlib has for that. An image holds the files that its XML lists as
+//! `<FILE PATH="<path>" SIZE="<bytes>"/>`, and a `dir` of an image whose XML
+//! holds `<UNREADABLE/>` fails. The commands `fail`, `flood`, and `sleep`
+//! serve the tests of the module that runs a tool.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -181,6 +183,12 @@ fn verify(image: &str) -> Result<(), String> {
     let xml = read(image)?;
     if xml.contains("<HANG/>") {
         std::thread::sleep(Duration::from_secs(600));
+    }
+    if xml.contains("<CRASH/>") {
+        std::process::abort();
+    }
+    if xml.contains("<NOMEMORY/>") {
+        std::process::exit(39);
     }
     if xml.contains("<DAMAGED/>") {
         return Err(format!("\"{image}\" failed verification!"));
