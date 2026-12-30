@@ -67,6 +67,7 @@ fn customer_oobe_gives_the_stored_file() {
 fn each_variable_overrides_its_setting() {
     let cases = [
         ("OSDComputerName", "ComputerName", "PC-042"),
+        ("TimeZoneName", "TimeZone", "Central Standard Time"),
         ("KeyboardLocale", "InputLocale", "0407:00000407"),
         ("SystemLocale", "SystemLocale", "fr-FR"),
         ("UILanguage", "UILanguage", "de-DE"),
@@ -102,6 +103,67 @@ fn each_variable_overrides_its_setting() {
         assert_eq!(added, [format!("<{setting}>{value}</{setting}>")]);
         // An empty value counts as unset.
         assert_eq!(ready_to_use(&[(variable, "")]), defaults, "{variable}");
+    }
+}
+
+#[test]
+fn the_computer_name_and_the_time_zone_share_one_component() {
+    const NAME: (&str, &str) = ("OSDComputerName", "PC-042");
+    const ZONE: (&str, &str) = ("TimeZoneName", "Central Standard Time_dstoff");
+    const NAME_LINE: &str = "<ComputerName>PC-042</ComputerName>";
+    const ZONE_LINE: &str = "<TimeZone>Central Standard Time_dstoff</TimeZone>";
+
+    for end_state in [EndState::ReadyToUse, EndState::CustomerOobe] {
+        let render = |entries: &[_]| render(&vars_of(entries), end_state, ADMIN).unwrap();
+        // The lines of the component, or `None` when the pass leaves it out.
+        let shell_setup = |xml: &str| -> Option<Vec<String>> {
+            let (specialize, _) = xml.split_once("</settings>").expect("a specialize pass");
+            let mut parts = specialize.split("<component name=\"Microsoft-Windows-Shell-Setup\"");
+            parts.next();
+            let component = parts.next()?;
+            assert_eq!(parts.next(), None, "{xml}");
+            let (settings, _) = component.split_once("</component>").expect("a close tag");
+            Some(
+                settings
+                    .lines()
+                    .skip(1)
+                    .map(|line| line.trim().to_owned())
+                    .filter(|line| !line.is_empty())
+                    .collect(),
+            )
+        };
+
+        let neither = render(&[]);
+        assert_eq!(shell_setup(&neither), None);
+        let name_only = render(&[NAME]);
+        assert_eq!(shell_setup(&name_only).unwrap(), [NAME_LINE]);
+        assert_eq!(shell_setup(&render(&[ZONE])).unwrap(), [ZONE_LINE]);
+        assert_eq!(
+            shell_setup(&render(&[NAME, ZONE])).unwrap(),
+            [NAME_LINE, ZONE_LINE]
+        );
+
+        // An empty time zone counts as unset.
+        assert_eq!(render(&[("TimeZoneName", "")]), neither);
+        assert_eq!(render(&[NAME, ("TimeZoneName", "")]), name_only);
+    }
+}
+
+#[test]
+fn a_time_zone_that_is_a_list_fails_and_is_named() {
+    let mut vars = Vars::new();
+    set(
+        &mut vars,
+        "TimeZoneName",
+        vec!["Central Standard Time".to_owned()],
+        Sensitivity::Plain,
+    );
+
+    for end_state in [EndState::ReadyToUse, EndState::CustomerOobe] {
+        assert_eq!(
+            render(&vars, end_state, ADMIN).unwrap_err().to_string(),
+            "`TimeZoneName` holds a list, and the unattend file needs one text"
+        );
     }
 }
 

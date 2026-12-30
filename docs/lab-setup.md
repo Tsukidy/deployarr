@@ -145,6 +145,40 @@ The network does not survive a reboot. Run the command again after each reboot. 
 
 These commands act on the default lab network. `up` refuses to create it when the host has no room for one more lab VM, or while another lab network holds the host for a timing run. It then changes nothing, and its message says why, with the numbers for a host without room. If a command fails during `up` of a lab network that did not run before, the script names the command and removes what that `up` built. [Run several lab networks](#run-several-lab-networks) gives the limit, the hold, and how to start other lab networks.
 
+### Run the DHCP server on the lab host
+
+`LAB_HOST_DHCP=1` runs dnsmasq in the lab host's own network stack, bound only to `br-lab`, and makes it send option 60 `PXEClient`. Only the port 67 run of the [M4 check](roadmap.md#m4-pxe) uses this mode. That run tests deployarr with the setting that skips port 67, beside a DHCP server on the same host ([DHCP](architecture/pxe.md#dhcp)). Run every other check and experiment without it.
+
+```bash
+sudo env LAB_HOST_DHCP=1 tools/lab/network.sh up
+```
+
+The variable goes after `sudo env`, because `sudo` resets the environment. An empty value counts as `0`. `up` stops before it changes anything in these cases:
+
+- The value is not `0`, `1`, or empty.
+- `LAB_NET` picks another lab network. The mode works only on the default one.
+- `LAB_UPLINK=1` is set too. No run needs both.
+
+`up` builds the same network as without the variable, with the namespace and its veth pair, but dnsmasq does not run in the namespace. It hands out the same addresses, and its own address is `10.41.0.1`. `up` and `sudo tools/lab/network.sh status` then show these lines in place of the ones above:
+
+- `dnsmasq is running in the lab host's network stack on br-lab at 10.41.0.1`
+- `dnsmasq options: option:router,10.41.0.1 60,PXEClient`
+- `0.0.0.0%br-lab:67`
+
+In this mode, dnsmasq holds UDP port 67 on `br-lab`:
+
+- `check.sh` stops with a message that starts `dnsmasq holds UDP 67 on br-lab in the lab host's network stack`. `experiment.sh` reports the lab network as busy.
+- A program that binds port 67 without `SO_REUSEADDR` fails with `Address already in use`. When such a program holds the port first, `up` fails with `dnsmasq: failed to bind DHCP server socket: Address already in use`.
+- A program that sets `SO_REUSEADDR` binds port 67 with no error, and shares it with dnsmasq. The PXE prototype does that, and so does deployarr on Linux. A run in this mode then no longer tests a server that skips port 67. So start deployarr with the setting that skips port 67, and the prototype with `--dhcp-ports 4011`. Then check that `sudo ss -ulpn 'sport = :67'` lists only dnsmasq.
+
+To move dnsmasq back into its namespace, run `up` without the variable:
+
+```bash
+sudo tools/lab/network.sh up
+```
+
+`down` removes the network in either mode.
+
 ## 5. Check the lab
 
 ```bash
@@ -1314,7 +1348,7 @@ The first command writes the partition as a file. In a cloud session for #805, 7
 | The check stops at `dumpcap or the PXE prototype failed to start` | Read `dumpcap.log` and `prototype.out` in the evidence folder. Often another program holds UDP port 69 or 4011, such as a PXE prototype that still runs. `sudo ss -ulpn 'sport = :69 or sport = :4011'` shows it. |
 | `dumpcap` says that the file `could not be opened: Permission denied` | `dumpcap` cannot open a file in your home folder. Add `-w -` and redirect its output to the file, as in [Run an experiment](#run-an-experiment). |
 | `tshark` says `You don't have permission to read the file` | The AppArmor profile for `tshark` blocks the path. Give the file on standard input with `tshark -r - < <file>`, as in [Run an experiment](#run-an-experiment). |
-| The PXE prototype cannot bind port 67, or `sudo ss -ulpn 'sport = :67'` on the lab host shows a program | Another DHCP server holds port 67 in the lab host's network stack. The lab's dnsmasq runs in its own namespace and never shows here. Common ones are the `dnsmasq` service and libvirt's `default` network. Stop it, or bind it to its own interface as the [prototype README](../tools/pxe-prototype/README.md#share-port-67-with-dnsmasq) says. |
+| The PXE prototype cannot bind port 67, or `sudo ss -ulpn 'sport = :67'` on the lab host shows a program | Another DHCP server holds port 67 in the lab host's network stack. The lab's dnsmasq runs in its own namespace and never shows here, except after an `up` with `LAB_HOST_DHCP=1`. To end that mode, run `sudo tools/lab/network.sh up`, as [Run the DHCP server on the lab host](#run-the-dhcp-server-on-the-lab-host) says. Common ones are the `dnsmasq` service and libvirt's `default` network. Stop it, or bind it to its own interface as the [prototype README](../tools/pxe-prototype/README.md#share-port-67-with-dnsmasq) says. |
 | The check fails on `dnsmasq gave an address` for every VM | The lab host filters traffic that crosses the bridge. That happens when the `br_netfilter` module is loaded, which Docker does, and `cat /proc/sys/net/bridge/bridge-nf-call-iptables` prints `1`. Allow the bridged traffic with `sudo ufw route allow in on br-lab out on br-lab`, or set `net.bridge.bridge-nf-call-iptables` to `0`. |
 | The check fails on `the PXE prototype answered on port 4011` for every VM | A firewall on the lab host drops the requests to the prototype. If `sudo ufw status` says `active`, run `sudo ufw allow in on br-lab`. |
 | The check fails on `host CPU` | The line names each processor feature that the host's CPU lacks. The VMs use the host's CPU model, so Windows 11 in a lab VM lacks the same features. Use a host whose CPU has every feature in the [Test lab](roadmap.md#test-lab) section. |

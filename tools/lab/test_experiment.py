@@ -1162,6 +1162,10 @@ class StatusCheckTest(unittest.TestCase):
              "tap-bios2 is missing\n", "tap-bios2 of bios2 is missing or has a carrier"),
             ("dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2,", "dnsmasq is not running\nx",
              "dnsmasq is not running in deployarr-lab-dhcp at 10.41.0.2"),
+            ("dnsmasq is running in namespace deployarr-lab-dhcp at 10.41.0.2,",
+             "dnsmasq is running in the lab host's network stack on br-lab at 10.41.0.1,",
+             "dnsmasq runs in the lab host's network stack, the LAB_HOST_DHCP=1 mode. "
+             "Run sudo tools/lab/network.sh up without LAB_HOST_DHCP"),
             ("veth-lab-dhcp@if2 UP             02:e8:44:cd:27:3b <BROADCAST,MULTICAST,UP,LOWER_UP>",
              "veth-lab-dhcp is missing", "status says: veth-lab-dhcp is missing"),
             ("10.41.0.1/24 fe80", "10.41.0.10/24 fe80", "br-lab is not UP with 10.41.0.1/24"),
