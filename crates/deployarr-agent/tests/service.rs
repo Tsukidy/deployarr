@@ -684,6 +684,7 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
             sha256,
             size,
         }],
+        drivers: Vec::new(),
         credential,
     });
     answer

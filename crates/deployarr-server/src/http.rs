@@ -526,9 +526,9 @@ async fn authorized(state: &AppState, headers: &HeaderMap, id: &str) -> Result<C
 
 /// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
 /// bytes. Answers 401 without the deployment's credential, whether the
-/// deployment exists or not. Answers 404 when the deployment's manifest
-/// holds no blob with `sha256`, or when `sha256` is not 64 lowercase hex
-/// digits. A `Range` header asks for part of it.
+/// deployment exists or not. Answers 404 when neither the deployment's
+/// manifest nor its driver packages hold a blob with `sha256`, or when
+/// `sha256` is not 64 lowercase hex digits. A `Range` header asks for part of it.
 async fn get_blob(
     State(state): State<AppState>,
     Path((id, sha256)): Path<(String, String)>,
@@ -1093,6 +1093,7 @@ mod tests {
     const INDEX: &str = "<!DOCTYPE html><title>deployarr</title>";
     const SCRIPT: &str = "export default function init() {}";
 
+    mod deployment_drivers;
     mod deployment_vars;
 
     struct Api {
