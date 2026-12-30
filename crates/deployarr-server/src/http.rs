@@ -2776,7 +2776,7 @@ mod tests {
             "memory_mib": 16384,
             "processor_cores": 10,
             "adapters": [{ "description": "Contoso Gigabit", "mac": PC_MAC }],
-            "disks": [{ "size_bytes": 512_110_190_592_u64, "bus_type": 17, "removable": false }],
+            "disks": [{ "number": 0, "size_bytes": 512_110_190_592_u64, "bus_type": 17, "removable": false }],
             "devices": [
                 { "hardware_ids": ["PCI\\VEN_8086&DEV_15F9"], "compatible_ids": ["PCI\\CC_0200"] },
                 { "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] },

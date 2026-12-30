@@ -2,7 +2,7 @@
 //!
 //! The agent runs only on `x86_64-pc-windows-msvc`. On every other target this
 //! library holds only the model of the console screen, the text work of
-//! [`winpe`], the compare of [`readiness`], and the part of [`gather`] that
+//! [`winpe`], the choice of [`disk`], the compare of [`readiness`], and the part of [`gather`] that
 //! calls no Windows function, and the binary is a stub that exits with code 1,
 //! so `cargo build --workspace` works on Linux.
 
@@ -14,6 +14,7 @@ pub mod answer_files;
 pub mod content;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod deployment;
+pub mod disk;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod executor;
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]

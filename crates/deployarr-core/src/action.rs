@@ -921,7 +921,8 @@ pub enum RestartTarget {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskSelector {
-    /// The first internal, non-removable disk.
+    /// The only internal, non-removable disk. A PC with two or more of them
+    /// has no target disk, whatever their order is.
     #[default]
     FirstInternal,
 }
