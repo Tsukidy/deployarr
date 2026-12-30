@@ -20,7 +20,7 @@ fn a_name_that_windows_allows_parses_and_keeps_its_text() {
         " a.sys",
         "a..b",
         // Only the part before the first dot can name a device.
-        "nulls/COM0/COM10/console.txt/a.nul",
+        "nulls/COM0/COM10/console.txt/a.nul/conin",
     ] {
         let parsed: RelativePath = path.parse().unwrap();
         assert_eq!(parsed.as_str(), path);
@@ -69,7 +69,7 @@ fn a_name_that_windows_reserves_is_refused() {
     let numbered = ["COM", "LPT"]
         .into_iter()
         .flat_map(|port| "123456789¹²³".chars().map(move |n| format!("{port}{n}")));
-    let names = ["CON", "PRN", "AUX", "NUL"].map(str::to_owned);
+    let names = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].map(str::to_owned);
     for name in names.into_iter().chain(numbered) {
         for part in [
             name.clone(),

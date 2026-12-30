@@ -17,13 +17,15 @@ validated_string! {
     /// a space, so none is `.` or `..`, and none is a name that Windows
     /// reserves for a device, such as `NUL` or `nul.txt`. No part holds `\`,
     /// `:`, `<`, `>`, `"`, `|`, `?`, `*`, or a character below U+0020. The
-    /// rules are those of Microsoft's [Naming files] page. Every other name is
-    /// allowed, such as one with a space or an umlaut.
+    /// rules are those of Microsoft's [Naming files] page, and the reserved
+    /// names `CONIN$` and `CONOUT$` are from its page on [DOS device names].
+    /// Every other name is allowed, such as one with a space or an umlaut.
     ///
     /// Two paths can still differ only in case, and then name one file on
     /// Windows. [`case_key`] finds them.
     ///
     /// [Naming files]: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
+    /// [DOS device names]: https://learn.microsoft.com/en-us/windows/win32/devnotes/rtlisdosdevicename_u
     #[derive(PartialEq, Eq, Hash)]
     RelativePath, RelativePathError, check_relative_path
 }
