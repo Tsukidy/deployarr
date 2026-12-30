@@ -342,9 +342,9 @@ up_failed() {
     if [[ $fresh == 1 ]]; then
         echo "Removing what this up built of lab network $LAB_NUM." >&2
         remove_network >/dev/null
-        echo "Fix the cause, then run $LAB_SUDO $0 up again." >&2
+        echo "Fix the cause, then run the same up command again." >&2
     else
-        echo "Lab network $LAB_NUM ran before this up. Run $LAB_SUDO $0 up again, or $LAB_SUDO $0 down to remove it." >&2
+        echo "Lab network $LAB_NUM ran before this up. Run the same up command again, or $LAB_SUDO $0 down to remove it." >&2
     fi
     exit 1
 }
