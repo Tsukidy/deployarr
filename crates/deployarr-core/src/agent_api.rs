@@ -7,7 +7,8 @@
 //! identity facts, and optionally its other [`Facts`]. The server answers
 //! with a [`RegisterAnswer`]. A [`Registered`] answer holds the deployment's
 //! ID, its program, its variables, its content [`ManifestEntry`]s, its
-//! [`DriverPackage`]s, and its [`Credential`], which the agent sends with each later call on the agent
+//! [`DriverPackage`]s, its OS images as [`ImageEntry`]s, and its
+//! [`Credential`], which the agent sends with each later call on the agent
 //! API.
 //!
 //! While the deployment runs, the agent sends its events in an
@@ -26,10 +27,12 @@ use core::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::action::{ActionKind, ContentRef};
+use crate::action::{ActionKind, ContentRef, OsImageRef};
 use crate::deployment::DeploymentId;
+use crate::image::InstallationType;
 use crate::lookup::IdentityFact;
 use crate::program::Program;
+use crate::prompt::{Answers, PromptSpec};
 use crate::relative_path::{RelativePath, RelativePathError, check_relative_path};
 use crate::sequence::NodeId;
 use crate::store::Vars;
@@ -110,6 +113,34 @@ pub struct ManifestEntry {
     pub content: ContentRef,
     pub sha256: Sha256,
     pub size: u64,
+}
+
+/// An OS image that an `apply_os_image` step of the program names, as the
+/// server held it when it planned the deployment. The agent downloads the
+/// image as one blob.
+///
+/// It is written as `{"name", "sha256", "size", "installation_type", "build",
+/// "edition_id", "recovery_partition_size"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageEntry {
+    /// The name in the step. No two images of a deployment have the same
+    /// name.
+    pub name: OsImageRef,
+    /// The blob, a WIM that holds this edition alone.
+    pub sha256: Sha256,
+    /// The size of that WIM in bytes.
+    pub size: u64,
+    pub installation_type: InstallationType,
+    /// The build in the image's XML, such as 26100.
+    pub build: u32,
+    /// `None`, written as `null`, when the image has no edition ID. Such an
+    /// image counts as Home.
+    pub edition_id: Option<String>,
+    /// The size in bytes of the Recovery partition that the image needs.
+    /// `None`, written as `null`, when the server holds no size for it, such
+    /// as for an image with no `winre.wim`.
+    pub recovery_partition_size: Option<u64>,
 }
 
 /// A driver package that the server froze for a deployment, with each of its
@@ -225,7 +256,8 @@ impl<'de> Deserialize<'de> for Credential {
 }
 
 /// What the agent sends to register: the PC's identity facts, and optionally
-/// its other facts and the environment that the agent runs in.
+/// its other facts, the environment that the agent runs in, and what the
+/// technician typed at the prompt of a [`RegisterAnswer::Prompt`].
 ///
 /// It is written as `{"identity": [{"kind": "mac", "value":
 /// "00:15:5D:01:02:03"}]}`. In M2 the server matches only the `mac` facts
@@ -242,13 +274,19 @@ pub struct Registration {
     /// then left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<AgentEnvironment>,
+    /// The technician's answers to the prompt that the server sent. Empty in
+    /// the first registration, and the field is then left out. Its `Debug`
+    /// text holds no answer.
+    #[serde(default, skip_serializing_if = "Answers::is_empty")]
+    pub answers: Answers,
 }
 
 /// The server's answer to a [`Registration`].
 ///
 /// It is written in serde's externally tagged form, such as
 /// `{"registered": {...}}`, `{"failed": {...}}`, `"no_match"`,
-/// `{"ambiguous": {"macs": [...]}}`, `{"running": {"deployment_id"}}`, or
+/// `{"ambiguous": {"macs": [...]}}`, `{"running": {"deployment_id"}}`,
+/// `{"prompt": {"spec": {...}, "error"}}`, or
 /// `{"unreadable": {"path", "message"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -273,7 +311,18 @@ pub enum RegisterAnswer {
     /// with its credential. The server sends no new credential, so the
     /// agent keeps the one it stored.
     Running { deployment_id: DeploymentId },
-    /// The registration's JSON does not parse. `path` names the field.
+    /// The server needs typed input before it can plan, and created no
+    /// deployment. The agent shows the prompt and registers again with the
+    /// [`Answers`].
+    Prompt {
+        spec: PromptSpec,
+        /// Why the server refused the answers of this registration. `None`,
+        /// and left out, when it held none. It holds no answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The registration's JSON does not parse, or it answers a field that no
+    /// prompt has. `path` names the field.
     Unreadable { path: String, message: String },
 }
 
@@ -298,6 +347,11 @@ pub struct Registered {
     /// reads the answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drivers: Vec<DriverPackage>,
+    /// Each OS image that the program's `apply_os_image` steps name, once
+    /// each, in the order that the program first names it. Empty for a
+    /// program with no such step. An empty list is left out, as in `drivers`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageEntry>,
     pub credential: Credential,
 }
 

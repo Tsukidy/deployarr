@@ -461,7 +461,7 @@ fn parse_xml(bytes: &[u8]) -> anyhow::Result<Vec<SourceImage>> {
 
 /// The installation type as the table stores it, which is how its serde form
 /// writes it.
-fn stored_type(installation_type: InstallationType) -> &'static str {
+pub(crate) fn stored_type(installation_type: InstallationType) -> &'static str {
     match installation_type {
         InstallationType::Client => "client",
         InstallationType::Server => "server",
@@ -469,7 +469,7 @@ fn stored_type(installation_type: InstallationType) -> &'static str {
     }
 }
 
-fn read_type(text: &str) -> anyhow::Result<InstallationType> {
+pub(crate) fn read_type(text: &str) -> anyhow::Result<InstallationType> {
     [
         InstallationType::Client,
         InstallationType::Server,
@@ -577,20 +577,19 @@ pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<OsImage>> {
         .collect()
 }
 
-/// The facts of each stored image, by name, as the save check and planning
+/// The facts of each image in `stored`, by name, as the save check and planning
 /// read them.
-pub async fn facts(pool: &SqlitePool) -> anyhow::Result<Images> {
-    Ok(list(pool)
-        .await?
-        .into_iter()
+pub fn facts(stored: &[OsImage]) -> Images {
+    stored
+        .iter()
         .map(|image| {
             let facts = ImageFacts {
                 installation_type: image.installation_type,
                 build: image.build,
             };
-            (image.name, facts)
+            (image.name.clone(), facts)
         })
-        .collect())
+        .collect()
 }
 
 /// Stores a row with `facts` and no blob, for the tests of what reads only an

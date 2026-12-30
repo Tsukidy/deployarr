@@ -17,6 +17,8 @@
 //! max_len = 40
 //! ```
 
+use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::String;
 use core::fmt;
 use core::num::NonZeroU32;
@@ -112,8 +114,54 @@ pub struct PromptField {
     pub secret: bool,
 }
 
+impl PromptField {
+    /// Checks a typed answer against `max_len` and `pattern`.
+    ///
+    /// # Errors
+    ///
+    /// Why the field refuses the answer, as text for the technician. It never
+    /// holds the answer.
+    pub fn check(&self, answer: &str) -> Result<(), String> {
+        let count = answer.chars().count();
+        let max = self.max_len.get();
+        if count > max as usize {
+            return Err(format!(
+                "The value has {count} characters, and at most {max} are allowed."
+            ));
+        }
+        match &self.pattern {
+            Some(pattern) if !pattern.is_match(answer) => Err(format!(
+                "The whole value must match the pattern {}",
+                pattern.as_str()
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+/// The typed answers of a prompt, each under its field's key. Its `Debug`
+/// text holds the keys only.
+///
+/// It is written as an object, such as `{"order_no": "AB-1234"}`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Answers(pub BTreeMap<FieldKey, String>);
+
+impl Answers {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for Answers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Answers ")?;
+        f.debug_set().entries(self.0.keys()).finish()
+    }
 }
 
 /// Two fields of one prompt have this key.

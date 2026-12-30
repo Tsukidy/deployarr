@@ -685,6 +685,7 @@ fn install_registers_with_the_server_and_the_service_resumes_its_deployment_afte
             size,
         }],
         drivers: Vec::new(),
+        images: Vec::new(),
         credential,
     });
     answer

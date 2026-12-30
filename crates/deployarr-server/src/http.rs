@@ -128,8 +128,8 @@ pub struct AppState {
     /// The folder whose driver packages `PUT /drivers/scan` reads again.
     pub drivers: DriverFolder,
     /// The save check's inputs that stay the same while the server runs: the
-    /// catalog and the readiness defaults. Read them through
-    /// [`AppState::inputs`], which adds the stored images.
+    /// catalog and the readiness defaults. [`AppState::inputs`] adds the stored
+    /// images, which a save check needs too.
     pub check_inputs: Arc<CheckInputs>,
     /// Wakes the admin API's streams after a write, and ends them at a
     /// stop.
@@ -148,11 +148,12 @@ pub struct AppState {
 
 impl AppState {
     /// The one source of the save check's inputs: the catalog, the stored
-    /// images, and the readiness defaults. The save route, the planning of a
-    /// deployment, and `GET /check-inputs` all read them here.
+    /// images, and the readiness defaults. The save route and
+    /// `GET /check-inputs` read them here. The planning of a deployment takes
+    /// `check_inputs` and reads the stored images itself, with their blobs.
     pub async fn inputs(&self) -> anyhow::Result<CheckInputs> {
         let mut inputs = CheckInputs::clone(&self.check_inputs);
-        inputs.images = os_images::facts(&self.pool).await?;
+        inputs.images = os_images::facts(&os_images::list(&self.pool).await?);
         Ok(inputs)
     }
 }
@@ -449,11 +450,13 @@ async fn scan_drivers(State(state): State<AppState>) -> Response {
 /// credential while its agent has made no call, 409 with the running
 /// deployment's ID and no credential after that call, 201 with a new Failed
 /// deployment, 200 with the PC's latest Failed deployment when the plan
-/// failed the same way from the same inputs, 404 with no match, 409 when
-/// records match more than one MAC address or the PCs of more than one
-/// running deployment reported the matched one, 422 when the body does not
-/// parse, or 413 when it is larger than [`REGISTRATION_LIMIT`] or its
-/// deployment would store more than [`DEPLOYMENT_LIMIT`].
+/// failed the same way from the same inputs, 200 with a prompt when the plan
+/// needs the technician's answers, 404 with no match, 409 when records match
+/// more than one MAC address or the PCs of more than one running deployment
+/// reported the matched one, 422 when the body does not parse or answers a
+/// field that no prompt has, or 413 when it is larger than
+/// [`REGISTRATION_LIMIT`] or its deployment would store more than
+/// [`DEPLOYMENT_LIMIT`].
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -468,6 +471,11 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     }
     let registration = match parse_json::<Registration>(&body) {
         Ok(registration) => registration,
+        // The path and the message of a wrong answer could hold the product
+        // key.
+        Err((path, _)) if path.split('.').next() == Some("answers") => {
+            return refused_answers("the answers are an object of a field's key and its text");
+        }
         Err((path, message)) => {
             return json(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -475,13 +483,9 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
             );
         }
     };
-    let inputs = match state.inputs().await {
-        Ok(inputs) => inputs,
-        Err(error) => return internal(&error),
-    };
     let outcome = deployments::register(
         &state.pool,
-        &inputs,
+        &state.check_inputs,
         &state.local_admin,
         &registration,
         OffsetDateTime::now_utc(),
@@ -500,6 +504,12 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
         Ok(Outcome::FailedAgain(failed)) => (StatusCode::OK, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::Prompt { spec, error }) => {
+            (StatusCode::OK, RegisterAnswer::Prompt { spec, error })
+        }
+        Ok(Outcome::UnknownAnswer) => {
+            return refused_answers("an answer names a field that no prompt for this PC has");
+        }
         Ok(Outcome::TooLarge) => {
             return (
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -518,6 +528,18 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     };
     state.live.mark_changed();
     json(status, &answer)
+}
+
+/// The answer to a registration whose `answers` the server cannot take.
+/// `message` holds no part of them.
+fn refused_answers(message: &str) -> Response {
+    json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &RegisterAnswer::Unreadable {
+            path: "answers".to_owned(),
+            message: message.to_owned(),
+        },
+    )
 }
 
 /// Parses the JSON `body` as a `T`. An error gives the path of the field
@@ -571,8 +593,8 @@ async fn authorized(state: &AppState, headers: &HeaderMap, id: &str) -> Result<C
 
 /// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
 /// bytes. Answers 401 without the deployment's credential, whether the
-/// deployment exists or not. Answers 404 when neither the deployment's
-/// manifest nor its driver packages hold a blob with `sha256`, or when
+/// deployment exists or not. Answers 404 when none of the deployment's
+/// manifest, driver packages, and OS images hold a blob with `sha256`, or when
 /// `sha256` is not 64 lowercase hex digits. A `Range` header asks for part of it.
 async fn get_blob(
     State(state): State<AppState>,
@@ -1150,8 +1172,10 @@ mod tests {
     const SCRIPT: &str = "export default function init() {}";
 
     mod deployment_drivers;
+    mod deployment_images;
     mod deployment_vars;
     mod local_admin;
+    mod product_key;
 
     struct Api {
         _dir: TestDir,
