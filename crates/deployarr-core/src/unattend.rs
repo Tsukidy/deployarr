@@ -43,6 +43,15 @@ const WORKGROUP: &str = "WORKGROUP";
 /// The name of Windows' built-in Administrator account on an English image.
 const BUILT_IN_ADMINISTRATOR: &str = "Administrator";
 
+/// The variable that names the local admin account of a `ReadyToUse`
+/// deployment. The server sets it, and refuses a record or a sequence default
+/// that names it.
+pub const LOCAL_ADMIN_NAME_VAR: &str = "LocalAdminName";
+
+/// The secret variable that holds the local admin account's password. The
+/// server sets it, by the rule of [`LOCAL_ADMIN_NAME_VAR`].
+pub const LOCAL_ADMIN_PASSWORD_VAR: &str = "LocalAdminPassword";
+
 /// The local admin account that a `ReadyToUse` deployment creates. It has no
 /// `Debug`, because it holds the PC's password.
 #[derive(Clone, Copy)]
@@ -154,6 +163,26 @@ fn ready_to_use(xml: &mut Xml, vars: &Vars, admin: LocalAdmin<'_>) -> Result<(),
     Ok(())
 }
 
+/// The end state that the `EndState` variable holds, or `None` when it is
+/// unset or empty. Pure.
+///
+/// # Errors
+///
+/// An [`UnattendError`] when it holds anything but `ReadyToUse` or
+/// `CustomerOobe`.
+pub fn end_state(vars: &Vars) -> Result<Option<EndState>, UnattendError> {
+    if text(vars, END_STATE_VAR)?.is_none() {
+        return Ok(None);
+    }
+    let allowed = &["ReadyToUse", "CustomerOobe"];
+    Ok(Some(
+        match one_of(vars, END_STATE_VAR, allowed, "ReadyToUse")? {
+            "CustomerOobe" => EndState::CustomerOobe,
+            _ => EndState::ReadyToUse,
+        },
+    ))
+}
+
 /// Checks the variables that decide the unattend file and the end of a
 /// deployment. Pure. The server calls it with the deployment's variables,
 /// after the sequence's defaults and before the disk changes.
@@ -174,13 +203,9 @@ pub fn check_deployment_vars(
     vars: &Vars,
     environment: Option<AgentEnvironment>,
 ) -> Result<(), UnattendError> {
-    if environment == Some(AgentEnvironment::WinPe) && text(vars, END_STATE_VAR)?.is_none() {
+    if end_state(vars)?.is_none() && environment == Some(AgentEnvironment::WinPe) {
         return Err(UnattendError::NoEndState);
     }
-    // An unset variable passes here, and the default that this gives for it
-    // goes unused.
-    let end_states = &["ReadyToUse", "CustomerOobe"];
-    one_of(vars, END_STATE_VAR, end_states, "ReadyToUse")?;
     one_of(vars, JOIN_PROFILE_VAR, &["Workgroup"], "Workgroup")?;
     check_oobe_vars(vars)
 }
