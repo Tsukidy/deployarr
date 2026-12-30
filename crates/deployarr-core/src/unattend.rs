@@ -37,11 +37,12 @@ const WORKGROUP: &str = "WORKGROUP";
 const BUILT_IN_ADMINISTRATOR: &str = "Administrator";
 
 /// The variable that names the local admin account of a `ReadyToUse`
-/// deployment. Only the server sets it.
+/// deployment. The server sets it, and refuses a record or a sequence default
+/// that names it.
 pub const LOCAL_ADMIN_NAME_VAR: &str = "LocalAdminName";
 
-/// The secret variable that holds the local admin account's password. Only
-/// the server sets it.
+/// The secret variable that holds the local admin account's password. The
+/// server sets it, by the rule of [`LOCAL_ADMIN_NAME_VAR`].
 pub const LOCAL_ADMIN_PASSWORD_VAR: &str = "LocalAdminPassword";
 
 /// The local admin account that a `ReadyToUse` deployment creates. It has no
