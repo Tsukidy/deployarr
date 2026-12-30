@@ -1,0 +1,5 @@
+[[field]]
+key = "name"
+label = "Whom to greet"
+kind = "text"
+required = true

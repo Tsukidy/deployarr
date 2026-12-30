@@ -12,6 +12,10 @@
 
 <!-- Each line on main that the final diff against main deletes, shortens, or rewrites. Leave out rewrites between commits on this branch. A line that one branch commit added and a later one rewrote is not listed, and neither is a line on main that one branch commit changed and a later one restored. For each listed line, say who asked for it, the ticket or the owner, and where its content lives now. Write None when the change only adds. -->
 
+## Docs
+
+<!-- Each doc that you checked against this change, updated, or added, as Leave the docs current in AGENTS.md asks. Write None only when the change made no doc untrue and taught you nothing that a later agent needs. -->
+
 ## Merge danger
 
 <!-- The owner says, "I merge pull requests that are ready for review from the lowest number to the highest." -->
