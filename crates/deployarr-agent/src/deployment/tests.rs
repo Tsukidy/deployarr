@@ -2186,6 +2186,7 @@ fn install_beside_an_earlier_log(
             program: program(children),
             variables: Vars::new(),
             manifest: Vec::new(),
+            drivers: Vec::new(),
             credential: Credential::from_random_bytes([7; 32]),
         })
     })

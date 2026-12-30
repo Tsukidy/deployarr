@@ -6,8 +6,8 @@
 //! The agent registers with a [`Registration`], which holds the PC's
 //! identity facts, and optionally its other [`Facts`]. The server answers
 //! with a [`RegisterAnswer`]. A [`Registered`] answer holds the deployment's
-//! ID, its program, its variables, its content [`ManifestEntry`]s, and its
-//! [`Credential`], which the agent sends with each later call on the agent
+//! ID, its program, its variables, its content [`ManifestEntry`]s, its
+//! [`DriverPackage`]s, and its [`Credential`], which the agent sends with each later call on the agent
 //! API.
 //!
 //! While the deployment runs, the agent sends its events in an
@@ -107,6 +107,37 @@ impl<'de> Deserialize<'de> for Sha256 {
 pub struct ManifestEntry {
     pub content: ContentRef,
     pub sha256: Sha256,
+    pub size: u64,
+}
+
+/// A driver package that the server froze for a deployment, with each of its
+/// files. The agent downloads each file as one blob.
+///
+/// It is written as `{"name", "files": [{"path", "sha256", "size"}]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriverPackage {
+    /// The package's folder in the server's driver folder, split by `/`. `.`
+    /// is the driver folder itself. No two packages of a deployment have the
+    /// same name.
+    pub name: String,
+    /// The package's files, by path.
+    pub files: Vec<DriverFile>,
+}
+
+/// One file of a [`DriverPackage`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriverFile {
+    /// The path inside the package, split by `/`. The server takes each name
+    /// as its file system gives it, so a Linux server can send a name that
+    /// Windows does not allow, or one with a `\` or a `:`, such as
+    /// `..\..\a.sys`, which on Windows leaves the package's folder. Two names
+    /// can also differ only in case. The same holds for the package's name. So
+    /// check each name before you write a file.
+    pub path: String,
+    pub sha256: Sha256,
+    /// The size in bytes.
     pub size: u64,
 }
 
@@ -250,6 +281,12 @@ pub struct Registered {
     /// Each `ContentRef` of the program, with the blob that the server froze
     /// for it.
     pub manifest: Vec<ManifestEntry>,
+    /// The driver packages that the server froze for the program's
+    /// `apply_drivers` step, by name. Empty for a program with no such step.
+    /// An empty list is left out, so an agent that does not know the field
+    /// reads the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drivers: Vec<DriverPackage>,
     pub credential: Credential,
 }
 
