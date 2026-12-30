@@ -454,5 +454,49 @@ pub async fn list(pool: &SqlitePool) -> anyhow::Result<Drivers> {
     Ok(Drivers { packages, rejected })
 }
 
+/// A file of a stored driver package.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DriverFile {
+    /// The package's folder, as in [`DriverPackage::path`].
+    pub(crate) package: String,
+    /// The path inside the package, split by `/`.
+    pub(crate) path: String,
+    pub(crate) sha256: Sha256,
+}
+
+/// Each file of each stored package that holds an INF of one of `classes`.
+/// Class names have no case.
+pub(crate) async fn files_of_classes(
+    pool: &SqlitePool,
+    classes: &[&str],
+) -> anyhow::Result<Vec<DriverFile>> {
+    // One statement, so the classes and the files come from the same scan.
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT f.package, p.classes, f.path, f.sha256 FROM driver_package_files f \
+         JOIN driver_packages p ON p.path = f.package ORDER BY f.package, f.path",
+    )
+    .fetch_all(pool)
+    .await
+    .context("list the files of the driver packages")?;
+    let mut files = Vec::new();
+    for (package, held, path, sha256) in rows {
+        let held: Vec<String> = serde_json::from_str(&held)
+            .with_context(|| format!("the stored classes of the driver package {package}"))?;
+        if held
+            .iter()
+            .any(|held| classes.iter().any(|class| class.eq_ignore_ascii_case(held)))
+        {
+            files.push(DriverFile {
+                sha256: sha256.parse().with_context(|| {
+                    format!("the stored SHA-256 of `{path}` in the driver package {package}")
+                })?,
+                package,
+                path,
+            });
+        }
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests;

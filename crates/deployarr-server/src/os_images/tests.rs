@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::*;
+use crate::boot_images::AgentFiles;
 use crate::config::LocalAdmin;
 use crate::content;
 use crate::drivers::DriverFolder;
@@ -186,7 +187,7 @@ impl Tool {
 /// edition holds what `fill` leaves in the folder that it gets, which is the
 /// same one for each edition.
 #[cfg(target_os = "linux")]
-fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
+pub(crate) fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
     let dir = file.with_extension("files");
     std::fs::create_dir(&dir).unwrap();
     let captured = file.with_extension("captured");
@@ -241,7 +242,7 @@ pub(crate) fn write_xml(file: &Path, editions: &[Edition], first: &str) {
 
 /// Runs the real `wimlib-imagex`, and returns what it wrote.
 #[cfg(target_os = "linux")]
-fn wimlib(args: &[impl AsRef<std::ffi::OsStr>]) -> String {
+pub(crate) fn wimlib(args: &[impl AsRef<std::ffi::OsStr>]) -> String {
     let output = std::process::Command::new("wimlib-imagex")
         .args(args)
         .output()
@@ -295,10 +296,27 @@ pub(crate) struct Api {
 
 impl Api {
     pub(crate) async fn new(program: PathBuf) -> Self {
-        Self::with_seven_zip(program, "7z".into()).await
+        Self::with(program, "7z".into(), |_| AgentFiles::default()).await
     }
 
     pub(crate) async fn with_seven_zip(program: PathBuf, seven_zip: PathBuf) -> Self {
+        Self::with(program, seven_zip, |_| AgentFiles::default()).await
+    }
+
+    /// [`Api::new`] whose boot image builds take what `agent_files` gives for
+    /// the server's folder.
+    pub(crate) async fn with_agent(
+        program: PathBuf,
+        agent_files: impl FnOnce(&Path) -> AgentFiles,
+    ) -> Self {
+        Self::with(program, "7z".into(), agent_files).await
+    }
+
+    async fn with(
+        program: PathBuf,
+        seven_zip: PathBuf,
+        agent_files: impl FnOnce(&Path) -> AgentFiles,
+    ) -> Self {
         let dir = TestDir::create("os-images");
         let pool = db::open(dir.path()).await.unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -314,6 +332,7 @@ impl Api {
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: program.clone(),
             seven_zip,
+            agent_files: agent_files(dir.path()),
             local_admin: LocalAdmin::default(),
         });
         Self {

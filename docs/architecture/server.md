@@ -17,7 +17,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `seven_zip`, `local_admin_name`, and `local_admin_password` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `seven_zip`, `agent_exe`, `local_admin_name`, and `local_admin_password` are optional:
 
 ```toml
 data_dir = "data"
@@ -29,6 +29,7 @@ driver_dir = "drivers"
 server_url = "https://deploy.example.lan:8443"
 wimlib_imagex = "/usr/bin/wimlib-imagex"
 seven_zip = "/usr/bin/7z"
+agent_exe = "deployarr-agent.exe"
 local_admin_name = "LocalAdmin"
 local_admin_password = "<a password>"
 
@@ -55,8 +56,9 @@ tpm_2_0 = "warn"
   - `uefi`, `tpm_2_0`, and `secure_boot` are each a mode. A mode is `"fail"`, `"warn"`, or `"off"`.
   - A check that the file leaves out keeps the value that the server ships with.
   - The server reads the file at its start, so a change takes effect at the next start.
-- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import that cannot start it answers with an error that names this key.
+- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image) and builds [boot images](#boot-images). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import or a build that cannot start it answers with an error that names this key.
 - `seven_zip` is the path of the 7-Zip program, which reads a [Windows ISO](#windows-isos). The rules of `wimlib_imagex` apply to it too. When the file leaves it out, the server runs `7z` by name (design decision). Ubuntu's package `7zip` installs the program under that name. On Windows, name the full path of `7z.exe`, unless its folder is in the `PATH`.
+- `agent_exe` is the path of the agent's executable, `deployarr-agent.exe`, which a [boot image](boot-image.md#boot-image) build adds to the image. A relative path is relative to the config file's folder. When the file leaves it out, it is `deployarr-agent.exe` beside the server's executable, on Linux too (design decision). The server reads the file at each build and does not check for it at its start. A build that cannot read it answers with an error that names this key.
 - `local_admin_name` and `local_admin_password` give the local admin account of each `ReadyToUse` deployment from WinPE. Until M9, every such PC shares the one password ([Owner input on #8, M3 Q2](https://github.com/Tsukidy/deployarr/issues/8#issuecomment-8044630714)). A PC that was deployed before M9 keeps the shared password until someone changes it on the PC.
   - `local_admin_name` is `LocalAdmin` when the file leaves it out. It has 1 to 20 characters and does not end with a period. It holds more than periods and spaces, no control character, and none of `" / \ [ ] : ; | = , + * ? < > @ %`. These are the rules of [`NetUserAdd`](https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/nf-lmaccess-netuseradd), of [`New-LocalUser`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.localaccounts/new-localuser?view=powershell-5.1), and of the unattend file's [`Name`](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount-name) setting together.
   - The name is not `NONE`, which the `Name` setting reserves, and not one of Windows' [default local accounts](https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/local-accounts): `Administrator`, `Guest`, `DefaultAccount`, `WDAGUtilityAccount`, and `HelpAssistant`. Case does not matter. Windows also refuses a name that a group on the PC has, such as `Users`. The server does not check that, because group names differ by the image's language.
@@ -108,6 +110,8 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/isos` | Each imported Windows ISO as `{"name", "path", "boot_files", "missing_boot_files", "imported_at"}`, by name. See [Windows ISOs](#windows-isos). |
 | `POST /api/v1/admin/isos/editions` | The editions of the Windows ISO that the body names, as `{"editions": [...]}`. See [Windows ISOs](#windows-isos). |
 | `POST /api/v1/admin/isos/import` | Imports the editions that the body names, the WinPE base, and the boot files of a Windows ISO, and answers when the import ends, with what became of each part. See [Windows ISOs](#windows-isos). |
+| `GET /api/v1/admin/boot-images` | Each stored boot image as `{"id", "base", "base_sha256", "driver_packages", "f8", "sha256", "size", "built_at"}`, newest first. See [Boot images](#boot-images). |
+| `POST /api/v1/admin/boot-images` | Builds a boot image from the WinPE base that the body names, and answers when the build ends. See [Boot images](#boot-images). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
@@ -247,6 +251,22 @@ It answers 200 with what became of each part:
 - 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable ISO or holds no editions, its files are [too large](os-images.md#os-images) for its size, or a chosen edition breaks a rule of an OS image import. `path` names the field. `7z l` finds a fault with the file when it ends with exit code 2.
 - 500 with `{"failed": {"message"}}` when the server cannot run 7-Zip or `wimlib-imagex`, or when 7-Zip does not extract the files. 7-Zip gives a full disk and damaged data the same exit code, so the message holds its output and does not blame the path.
 - The other answers, and what a closed connection does, are those of an OS image import. With a 422 or a 500, the server stored nothing.
+
+### Boot images
+
+An admin builds a boot image from a stored WinPE base. [Boot image](boot-image.md#boot-image) gives the steps of a build, the files in the image, and the reasons.
+
+`POST /api/v1/admin/boot-images` takes the name of the base, such as `{"base": "adk-26100"}`. Two keys are optional:
+
+- `driver_classes` lists the device classes whose driver packages go in the image, such as `["Net", "SCSIAdapter", "HDC", "System"]`. It replaces the default list, which is the first three. Case does not matter. An empty list adds no drivers.
+- `f8` is `true` to let F8 open a command prompt in WinPE. It is `false` by default.
+
+It answers 200 with the image, as the list writes it. When the server holds an image of the same recipe, it answers that one and builds nothing.
+
+- `id` is the SHA-256 of the recipe. `base` is the name of the base at the build, and `base_sha256` its file, because a later import can give the name to another file. `driver_packages` lists the packages in the image by their paths in the driver folder. `sha256` and `size` are those of the `boot.wim` in the [content store](#content-store).
+- 422 with `{"refused": {"path": "base", "message"}}` when the server holds no base of that name, or when the base has an `Unattend.xml` or `Autounattend.xml` at its root.
+- 500 with `{"failed": {"message"}}` when a step of the build fails. The message holds the tool's output when `wimlib-imagex` failed. It names `agent_exe` when the server cannot read the agent's executable, and `server_url` when the config file has none.
+- The answers to a wrong body, and what a closed connection does, are those of an [OS image](#os-images) import. With a 422 or a 500, the server stored nothing.
 
 ### Pre-staged records
 
@@ -443,6 +463,7 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 - An import of an [OS image](os-images.md#os-images) also puts each exported WIM in the store. `wimlib-imagex` writes it to `content/tmp/`, and the server hashes it, flushes it, and renames it as it does an upload. The `os_images` table names the blob, not the content library.
 - An import of a [WinPE base](boot-image.md#boot-image) puts a copy of the file in the store in the same way, and the `winpe_bases` table names the blob.
 - An import of a [Windows ISO](#windows-isos) puts each of its boot files in the store too, and the `isos` table names the blobs.
+- A build of a [boot image](boot-image.md#boot-image) puts the finished `boot.wim` in the store in the same way, and the `boot_images` table names the blob.
 - The server never deletes a blob yet.
 
 ## Agent config file

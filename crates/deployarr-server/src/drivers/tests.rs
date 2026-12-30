@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::*;
+use crate::boot_images::AgentFiles;
 use crate::config::LocalAdmin;
 use crate::content::sha256_of;
 use crate::http::{ADMIN_API, AppState, router};
@@ -102,6 +103,7 @@ impl Fixture {
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: "wimlib-imagex".into(),
             seven_zip: "7z".into(),
+            agent_files: AgentFiles::default(),
             local_admin: LocalAdmin::default(),
         })
     }

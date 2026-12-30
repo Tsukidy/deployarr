@@ -48,6 +48,7 @@ use tokio::sync::watch;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
+use crate::boot_images::{self, AgentFiles};
 use crate::config::LocalAdmin;
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
@@ -139,6 +140,8 @@ pub struct AppState {
     pub wimlib_imagex: PathBuf,
     /// The 7-Zip program, from the config file.
     pub seven_zip: PathBuf,
+    /// What a boot image build takes of the agent.
+    pub agent_files: AgentFiles,
     /// The local admin account from the config file. It holds a secret, so it
     /// is not part of `check_inputs`, which `GET /check-inputs` answers.
     pub local_admin: LocalAdmin,
@@ -190,6 +193,7 @@ pub fn router(state: AppState) -> Router {
         .merge(os_images::routes::routes())
         .merge(winpe_bases::routes::routes())
         .merge(isos::routes::routes())
+        .merge(boot_images::routes::routes())
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))
@@ -1192,6 +1196,7 @@ mod tests {
                 pxe_changed: pxe_changed.clone(),
                 wimlib_imagex: "wimlib-imagex".into(),
                 seven_zip: "7z".into(),
+                agent_files: AgentFiles::default(),
                 local_admin: testing::local_admin("local_admin_password = \"0ne-For-All\""),
             };
             Self {
@@ -1832,6 +1837,7 @@ mod tests {
                 pxe_changed: watch::Sender::default(),
                 wimlib_imagex: "wimlib-imagex".into(),
                 seven_zip: "7z".into(),
+                agent_files: AgentFiles::default(),
                 local_admin: LocalAdmin::default(),
             });
             Self { _dir: dir, router }
