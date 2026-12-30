@@ -306,6 +306,7 @@ fn a_deployment_runs_over_https_and_both_streams_show_it() {
         variables,
         manifest,
         drivers: _,
+        images: _,
         credential,
     }) = parse(&answer)
     else {

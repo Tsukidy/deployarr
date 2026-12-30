@@ -127,8 +127,8 @@ pub struct AppState {
     /// The folder whose driver packages `PUT /drivers/scan` reads again.
     pub drivers: DriverFolder,
     /// The save check's inputs that stay the same while the server runs: the
-    /// catalog and the readiness defaults. Read them through
-    /// [`AppState::inputs`], which adds the stored images.
+    /// catalog and the readiness defaults. [`AppState::inputs`] adds the stored
+    /// images, which a save check needs too.
     pub check_inputs: Arc<CheckInputs>,
     /// Wakes the admin API's streams after a write, and ends them at a
     /// stop.
@@ -145,11 +145,12 @@ pub struct AppState {
 
 impl AppState {
     /// The one source of the save check's inputs: the catalog, the stored
-    /// images, and the readiness defaults. The save route, the planning of a
-    /// deployment, and `GET /check-inputs` all read them here.
+    /// images, and the readiness defaults. The save route and
+    /// `GET /check-inputs` read them here. The planning of a deployment takes
+    /// `check_inputs` and reads the stored images itself, with their blobs.
     pub async fn inputs(&self) -> anyhow::Result<CheckInputs> {
         let mut inputs = CheckInputs::clone(&self.check_inputs);
-        inputs.images = os_images::facts(&self.pool).await?;
+        inputs.images = os_images::facts(&os_images::list(&self.pool).await?);
         Ok(inputs)
     }
 }
@@ -471,13 +472,9 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
             );
         }
     };
-    let inputs = match state.inputs().await {
-        Ok(inputs) => inputs,
-        Err(error) => return internal(&error),
-    };
     let outcome = deployments::register(
         &state.pool,
-        &inputs,
+        &state.check_inputs,
         &state.local_admin,
         &registration,
         OffsetDateTime::now_utc(),
@@ -567,8 +564,8 @@ async fn authorized(state: &AppState, headers: &HeaderMap, id: &str) -> Result<C
 
 /// `GET /deployments/{id}/blobs/{sha256}` on the agent API: the blob's
 /// bytes. Answers 401 without the deployment's credential, whether the
-/// deployment exists or not. Answers 404 when neither the deployment's
-/// manifest nor its driver packages hold a blob with `sha256`, or when
+/// deployment exists or not. Answers 404 when none of the deployment's
+/// manifest, driver packages, and OS images hold a blob with `sha256`, or when
 /// `sha256` is not 64 lowercase hex digits. A `Range` header asks for part of it.
 async fn get_blob(
     State(state): State<AppState>,
@@ -1146,6 +1143,7 @@ mod tests {
     const SCRIPT: &str = "export default function init() {}";
 
     mod deployment_drivers;
+    mod deployment_images;
     mod deployment_vars;
     mod local_admin;
 

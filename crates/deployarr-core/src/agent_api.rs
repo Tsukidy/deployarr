@@ -7,7 +7,8 @@
 //! identity facts, and optionally its other [`Facts`]. The server answers
 //! with a [`RegisterAnswer`]. A [`Registered`] answer holds the deployment's
 //! ID, its program, its variables, its content [`ManifestEntry`]s, its
-//! [`DriverPackage`]s, and its [`Credential`], which the agent sends with each later call on the agent
+//! [`DriverPackage`]s, its OS images as [`ImageEntry`]s, and its
+//! [`Credential`], which the agent sends with each later call on the agent
 //! API.
 //!
 //! While the deployment runs, the agent sends its events in an
@@ -26,8 +27,9 @@ use core::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::action::{ActionKind, ContentRef};
+use crate::action::{ActionKind, ContentRef, OsImageRef};
 use crate::deployment::DeploymentId;
+use crate::image::InstallationType;
 use crate::lookup::IdentityFact;
 use crate::program::Program;
 use crate::relative_path::{RelativePath, RelativePathError, check_relative_path};
@@ -110,6 +112,34 @@ pub struct ManifestEntry {
     pub content: ContentRef,
     pub sha256: Sha256,
     pub size: u64,
+}
+
+/// An OS image that an `apply_os_image` step of the program names, as the
+/// server held it when it planned the deployment. The agent downloads the
+/// image as one blob.
+///
+/// It is written as `{"name", "sha256", "size", "installation_type", "build",
+/// "edition_id", "recovery_partition_size"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageEntry {
+    /// The name in the step. No two images of a deployment have the same
+    /// name.
+    pub name: OsImageRef,
+    /// The blob, a WIM that holds this edition alone.
+    pub sha256: Sha256,
+    /// The size of that WIM in bytes.
+    pub size: u64,
+    pub installation_type: InstallationType,
+    /// The build in the image's XML, such as 26100.
+    pub build: u32,
+    /// `None`, written as `null`, when the image has no edition ID. Such an
+    /// image counts as Home.
+    pub edition_id: Option<String>,
+    /// The size in bytes of the Recovery partition that the image needs.
+    /// `None`, written as `null`, when the server holds no size for it, such
+    /// as for an image with no `winre.wim`.
+    pub recovery_partition_size: Option<u64>,
 }
 
 /// A driver package that the server froze for a deployment, with each of its
@@ -298,6 +328,11 @@ pub struct Registered {
     /// reads the answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drivers: Vec<DriverPackage>,
+    /// Each OS image that the program's `apply_os_image` steps name, once
+    /// each, in the order that the program first names it. Empty for a
+    /// program with no such step. An empty list is left out, as in `drivers`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageEntry>,
     pub credential: Credential,
 }
 

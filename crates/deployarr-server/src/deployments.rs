@@ -9,7 +9,8 @@
 //! the record's task sequence, sets a variable for each other fact that is
 //! one value, applies the record's variables and then the sequence's
 //! defaults, checks the variables with [`check_deployment_vars`], plans the
-//! program with no expansions, and freezes the content manifest. For a program
+//! program with no expansions, and freezes the content manifest and the OS
+//! images that the program names. For a program
 //! with an `apply_drivers` step it also freezes every driver package that the
 //! latest scan of the driver folder stored. A default,
 //! the check, the plan, or the manifest that fails stores the deployment as
@@ -47,13 +48,15 @@
 //! When it stores a new one, it deletes the older ended ones in the same
 //! transaction: all but the 10 newest and the newest Succeeded one.
 
+mod images;
+
 use std::collections::BTreeSet;
 
 use anyhow::{Context, bail};
 use deployarr_core::action::BuiltinAction;
 use deployarr_core::agent_api::{
     AgentEnvironment, Credential, DeploymentResult, DriverFile, DriverPackage, Facts,
-    FailedDeployment, ManifestEntry, Registered, Registration, Sha256,
+    FailedDeployment, ImageEntry, ManifestEntry, Registered, Registration, Sha256,
 };
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::end_state::EndState;
@@ -74,6 +77,7 @@ use crate::config::LocalAdmin;
 use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
 use crate::http::{DEPLOYMENT_LIMIT, ENDED_DEPLOYMENTS_KEPT};
+use crate::os_images;
 use crate::pki;
 use crate::pre_staged::{self, Record};
 use crate::reports;
@@ -87,9 +91,10 @@ const REGISTER_ATTEMPTS: usize = 8;
 /// deployment's ID. A table with a foreign key to `deployments` needs its
 /// own statement before the last one. Without it, a PC's registration fails
 /// once the server has a deployment of that PC to delete.
-const DELETE_DEPLOYMENT: [&str; 5] = [
+const DELETE_DEPLOYMENT: [&str; 6] = [
     "DELETE FROM deployment_content WHERE deployment_id = ?",
     "DELETE FROM deployment_driver_files WHERE deployment_id = ?",
+    "DELETE FROM deployment_images WHERE deployment_id = ?",
     "DELETE FROM deployment_events WHERE deployment_id = ?",
     "DELETE FROM deployment_logs WHERE deployment_id = ?",
     "DELETE FROM deployments WHERE id = ?",
@@ -129,9 +134,11 @@ pub enum Outcome {
     Ambiguous(Vec<MacAddress>),
 }
 
-/// Registers the PC that sent `registration`. Planning reads its images and
-/// readiness defaults from `inputs`, the save check's inputs. A new
-/// `ReadyToUse` deployment from WinPE gets the account of `local_admin`.
+/// Registers the PC that sent `registration`. Planning reads its readiness
+/// defaults from `inputs`, the save check's inputs. It reads the images from
+/// the database and not from `inputs`, so the blobs that it freezes are those
+/// of the images that it planned with. A new `ReadyToUse` deployment from
+/// WinPE gets the account of `local_admin`.
 pub async fn register(
     pool: &SqlitePool,
     inputs: &CheckInputs,
@@ -197,15 +204,15 @@ pub async fn register(
 struct Planned {
     sequence_version: u32,
     variables: Vars,
-    result: Result<(Program, Vec<ManifestEntry>), String>,
+    result: Result<(Program, Vec<ManifestEntry>, Vec<ImageEntry>), String>,
 }
 
 /// Pins the latest version of the record's sequence, sets the variables of
 /// the PC's facts, applies the record's variables and then the sequence's
 /// defaults, checks the variables, plans the program, and freezes its
-/// manifest. No record's variable or default replaces a fact's variable. An
-/// error that the deployment's inputs cause goes in `result`. An error that
-/// the server causes, such as a database error, fails the call.
+/// manifest and its images. No record's variable or default replaces a fact's
+/// variable. An error that the deployment's inputs cause goes in `result`. An
+/// error that the server causes, such as a database error, fails the call.
 ///
 /// Only a deployment that plans gets the account of `local_admin`, so a
 /// changed name does not make a repeated failure a new one.
@@ -259,12 +266,14 @@ async fn plan_deployment(
             });
         }
     };
-    // Planning takes the save check's images and readiness defaults. Its
-    // expansions belong to each deployment.
+    // One read gives the facts that the program is planned with and the blobs
+    // that the deployment keeps, so an import at the same time cannot mix two
+    // images. The expansions belong to each deployment.
+    let stored_images = os_images::list(pool).await?;
     let program = match plan(
         &sequence,
         &Expansions::new(),
-        &inputs.images,
+        &os_images::facts(&stored_images),
         &inputs.readiness,
     ) {
         Ok(program) => program,
@@ -277,7 +286,10 @@ async fn plan_deployment(
         }
     };
     let result = match content::manifest(pool, &program).await {
-        Ok(manifest) => Ok((program, manifest)),
+        Ok(manifest) => {
+            let images = images::of_program(&program, &stored_images)?;
+            Ok((program, manifest, images))
+        }
         Err(error @ ManifestError::Unknown(_)) => Err(error.to_string()),
         Err(ManifestError::Library(error)) => return Err(error),
     };
@@ -394,9 +406,15 @@ async fn insert(
 ) -> anyhow::Result<Option<Outcome>> {
     let id = new_id()?;
     let credential = new_credential()?;
-    let (state, error, program, manifest) = match &planned.result {
-        Ok((program, manifest)) => ("running", None, Some(program), manifest.as_slice()),
-        Err(error) => ("failed", Some(error.as_str()), None, &[][..]),
+    let (state, error, program, manifest, images) = match &planned.result {
+        Ok((program, manifest, images)) => (
+            "running",
+            None,
+            Some(program),
+            manifest.as_slice(),
+            images.as_slice(),
+        ),
+        Err(error) => ("failed", Some(error.as_str()), None, &[][..], &[][..]),
     };
     let program_json = program
         .map(serde_json::to_string)
@@ -481,6 +499,7 @@ async fn insert(
         .await
         .context("store a deployment's manifest")?;
     }
+    images::insert(&mut write, &id.to_string(), images).await?;
     if program.is_some_and(applies_drivers) {
         // The blobs of an earlier scan stay in the content store, so each
         // frozen file keeps its blob.
@@ -500,12 +519,13 @@ async fn insert(
         variables, result, ..
     } = planned;
     Ok(Some(match result {
-        Ok((program, manifest)) => Outcome::Created(Registered {
+        Ok((program, manifest, images)) => Outcome::Created(Registered {
             deployment_id: DeploymentId(id),
             program,
             variables,
             manifest,
             drivers,
+            images,
             credential,
         }),
         Err(error) => Outcome::Failed(FailedDeployment {
@@ -548,7 +568,8 @@ async fn delete_older(
 }
 
 /// Deletes the deployment `id` and each row that belongs to it. The blobs
-/// that its manifest and its driver packages name stay in the content store.
+/// that its manifest, its driver packages, and its images name stay in the
+/// content store.
 async fn delete(write: &mut SqliteConnection, id: &str) -> anyhow::Result<()> {
     for statement in DELETE_DEPLOYMENT {
         sqlx::query(statement)
@@ -645,6 +666,7 @@ async fn resume(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Outcome>> 
             .with_context(|| format!("the stored variables of {id}"))?,
         manifest: manifest(pool, &id).await?,
         drivers: drivers(pool, &id).await?,
+        images: images::read(pool, &id).await?,
         credential,
     })))
 }
@@ -835,19 +857,21 @@ pub async fn end_by_admin(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<
         .transpose()
 }
 
-/// Whether the manifest or a driver package of the deployment `id` holds a
-/// blob with `sha256`.
+/// Whether the manifest, a driver package, or an OS image of the deployment
+/// `id` holds a blob with `sha256`.
 pub async fn holds_blob(pool: &SqlitePool, id: Uuid, sha256: &Sha256) -> anyhow::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM deployment_content WHERE deployment_id = ?1 AND sha256 = ?2) \
          OR EXISTS (SELECT 1 FROM deployment_driver_files \
+         WHERE deployment_id = ?1 AND sha256 = ?2) \
+         OR EXISTS (SELECT 1 FROM deployment_images \
          WHERE deployment_id = ?1 AND sha256 = ?2)",
     )
     .bind(id.to_string())
     .bind(sha256.to_string())
     .fetch_one(pool)
     .await
-    .context("read a deployment's manifest and driver packages")
+    .context("look for a blob of a deployment")
 }
 
 /// The hash that the server stores for `credential`: the SHA-256 of its
@@ -1323,13 +1347,23 @@ mod tests {
         let dir = TestDir::create("deployments-delete-tables");
         let pool = pre_staged_pool(&dir).await;
         let id = run_and_fail(&pool).await.id.to_string();
-        // The test's program has no `apply_drivers` step.
+        // The test's program has no `apply_drivers` step and no
+        // `apply_os_image` step.
         sqlx::query("INSERT INTO deployment_driver_files VALUES (?, 'net', 'net.inf', ?, 1)")
             .bind(&id)
             .bind("0".repeat(64))
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO deployment_images \
+             VALUES (?, 0, 'w11', ?, 1, 'client', 26100, NULL, NULL)",
+        )
+        .bind(&id)
+        .bind("0".repeat(64))
+        .execute(&pool)
+        .await
+        .unwrap();
         let rows = rows_by_table(&mut pool.acquire().await.unwrap(), &id).await;
         assert!(rows.contains_key("deployment_logs"), "{rows:?}");
         let empty: Vec<&String> = rows

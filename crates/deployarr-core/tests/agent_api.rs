@@ -5,12 +5,12 @@
 use deployarr_core::action::{ActionKind, ReadinessDefaults};
 use deployarr_core::agent_api::{
     AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, DeploymentResult,
-    DriverFile, DriverPackage, Event, EventBatch, Facts, FailedDeployment, ManifestEntry,
-    NumberedEvent, RegisterAnswer, Registered, Registration, ServerUrl, ServerUrlError, Severity,
-    Sha256, Sha256Error, StepEnd,
+    DriverFile, DriverPackage, Event, EventBatch, Facts, FailedDeployment, ImageEntry,
+    ManifestEntry, NumberedEvent, RegisterAnswer, Registered, Registration, ServerUrl,
+    ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
 };
 use deployarr_core::deployment::DeploymentId;
-use deployarr_core::image::Images;
+use deployarr_core::image::{Images, InstallationType};
 use deployarr_core::lookup::{IdentityFact, IdentityKind, Resolver};
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::sequence::{AuthoredSequence, NodeId};
@@ -175,6 +175,26 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
                 size: 3,
             }],
         }],
+        images: vec![
+            ImageEntry {
+                name: "win11-24h2-pro-x64".parse().unwrap(),
+                sha256: ABC.parse().unwrap(),
+                size: 3,
+                installation_type: InstallationType::Client,
+                build: 26100,
+                edition_id: Some("Professional".into()),
+                recovery_partition_size: Some(849_779_424),
+            },
+            ImageEntry {
+                name: "custom".parse().unwrap(),
+                sha256: ABC.parse().unwrap(),
+                size: 3,
+                installation_type: InstallationType::ServerCore,
+                build: 20348,
+                edition_id: None,
+                recovery_partition_size: None,
+            },
+        ],
         credential: Credential::from_random_bytes([1; 32]),
     });
 
@@ -196,6 +216,30 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
             "name": "NetKVM/w11",
             "files": [{ "path": "x64/netkvm.sys", "sha256": ABC, "size": 3 }],
         }])
+    );
+    // An unknown value is written as `null`, not left out.
+    assert_eq!(
+        registered["images"],
+        json!([
+            {
+                "name": "win11-24h2-pro-x64",
+                "sha256": ABC,
+                "size": 3,
+                "installation_type": "client",
+                "build": 26100,
+                "edition_id": "Professional",
+                "recovery_partition_size": 849_779_424,
+            },
+            {
+                "name": "custom",
+                "sha256": ABC,
+                "size": 3,
+                "installation_type": "server_core",
+                "build": 20348,
+                "edition_id": null,
+                "recovery_partition_size": null,
+            },
+        ])
     );
     assert_eq!(registered["credential"], "01".repeat(32));
     assert_eq!(
@@ -504,11 +548,13 @@ fn a_registered_answer_refuses_a_deployment_id_in_the_urn_or_simple_form() {
         variables: Vars::new(),
         manifest: vec![],
         drivers: vec![],
+        images: vec![],
         credential: Credential::from_random_bytes([1; 32]),
     });
     let written = serde_json::to_value(&answer).unwrap();
-    // An answer with no driver packages leaves the field out.
+    // An answer with no driver packages or no images leaves the field out.
     assert_eq!(written["registered"].get("drivers"), None);
+    assert_eq!(written["registered"].get("images"), None);
     for (text, reads) in [
         ("{E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21}", true),
         ("E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21", true),
