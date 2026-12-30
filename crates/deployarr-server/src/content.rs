@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
@@ -160,6 +161,20 @@ impl Store {
             .await
             .context("delete the temporary file of a blob that the store holds")?;
         Ok(blob)
+    }
+}
+
+/// The add-on host keeps packages and assets in the same store.
+impl deployarr_addons::ContentStore for Store {
+    fn put(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Sha256>> + Send + '_>> {
+        Box::pin(async move { Ok(self.put(Body::from(bytes)).await?.sha256) })
+    }
+
+    fn path(&self, sha256: &Sha256) -> PathBuf {
+        self.path(sha256)
     }
 }
 
@@ -402,6 +417,17 @@ mod tests {
 
     fn name(text: &str) -> ContentRef {
         text.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_add_on_host_reads_back_what_it_stores() {
+        let dir = TestDir::create("content-add-ons");
+        let store = Store::open(dir.path()).unwrap();
+        let host: &dyn deployarr_addons::ContentStore = &store;
+        let sha256 = host.put(b"abc".to_vec()).await.unwrap();
+        assert_eq!(sha256.to_string(), ABC);
+        assert_eq!(std::fs::read(host.path(&sha256)).unwrap(), b"abc");
+        assert_eq!(host.path(&sha256), store.path(&sha256));
     }
 
     #[test]

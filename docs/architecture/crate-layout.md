@@ -13,7 +13,8 @@ crates/
 	deployarr-server   server binary
 	deployarr-agent    Windows agent binary
 	deployarr-ui       Leptos web UI
-	deployarr-addons   the add-on host. `AddOnHost` is its only public item
+	deployarr-addons   the add-on host. Its public items are `AddOnHost`, and the `Deps`
+	                   that it opens with
 	deployarr-addon-sdk  what an add-on author builds against: one trait with default
 	                   bodies, the generated WIT bindings, and deployarr-core's types
 wit/                 the add-on API: one WIT package per capability, levels.toml,
@@ -37,5 +38,10 @@ xtask/               boot image builds, packaging, and the
 - the store of each add-on, connections, both egress paths, and the job queue
 
 Every module except `lib.rs` is private, so `deployarr-server` never sees a `wasmtime`, WIT, or package type.
+
+`AddOnHost::open` takes a `Deps` value, which holds the server's SQLite pool, the content store, the data folder, and the root keys. The server depends on `deployarr-addons`, so two parts of the host cannot use the server's own code (design decision):
+
+- **The content store.** `deployarr-addons` declares the trait `ContentStore`, which stores bytes and gives the path of a stored hash. The server implements it for its own store, and `Deps` holds it as an `Arc<dyn ContentStore>`. A crate for the store alone would also break the cycle, but the host needs only these two operations.
+- **The host's migrations.** They live in `crates/deployarr-addons/migrations/`, and `AddOnHost::open` runs them on the server's pool, after the server ran its own. `sqlx` records them in the table `_addons_migrations`, apart from the server's `_sqlx_migrations`, because each migrator refuses a table that holds a version it does not know. So the two folders number their files on their own, and the tests of `deployarr-addons` need no server. The host has no table yet. The first ticket that adds one adds the folder.
 
 An add-on author sees one trait with default bodies and the `deployarr-core` types. go-plugin's research asks for default bodies, so a new host function never breaks add-on code at compile time ([HashiCorp go-plugin 1.8.0 reference](../research/go-plugin-1.8.0.md#what-changes-in-deployarr) item 9). The SDK and the in-tree add-ons live in this repository and build in CI against the current API, because Jellyfin's plugin template lagged a major release behind its server ([Jellyfin plugins 12.4 reference](../research/jellyfin-plugins-12.4.md#what-changes-in-deployarr) item 16).

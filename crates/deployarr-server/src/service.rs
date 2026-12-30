@@ -185,9 +185,9 @@ fn serve(status: &mut Option<ServiceStatusHandle>) -> anyhow::Result<()> {
         server
             .run_until(async {
                 stop.notified().await;
-                // The stop can take up to the grace period, plus the time to
-                // close the database, which waits for a write that still
-                // waits for the write lock.
+                // The stop can take up to the grace period, plus a second for
+                // the add-on host, plus the time to close the database, which
+                // waits for a write that still waits for the write lock.
                 let wait = STOP_GRACE + BUSY_TIMEOUT + Duration::from_secs(5);
                 if let Err(error) = report(handle, ServiceState::StopPending, 0, 0, wait) {
                     error!("{error:#}");

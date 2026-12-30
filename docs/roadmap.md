@@ -187,7 +187,7 @@ Check:
 M-A starts when M2 passes and runs alongside M3 and M4. It needs only the server and the agent of M2. M5 waits for it, because SQL order lookup is an add-on. See [Add-ons](architecture/add-ons.md#add-ons).
 
 Scope:
-- The `deployarr-addons` crate, with `AddOnHost` as its only public item. It holds these:
+- The `deployarr-addons` crate, whose public items are `AddOnHost` and the `Deps` that it opens with. It holds these:
   - the `wasmtime` runtime on its own `tokio` runtime, with a new instance per call
   - the level 0 bindings and the scope table
   - the resource budget, and the compile queue with its `wasmparser` caps and its child process

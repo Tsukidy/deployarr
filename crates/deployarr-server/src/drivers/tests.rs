@@ -14,6 +14,7 @@ use crate::config::LocalAdmin;
 use crate::content::sha256_of;
 use crate::http::{ADMIN_API, AppState, router};
 use crate::monitor;
+use crate::open_add_ons;
 use crate::testing::{TestDir, times_out_then_succeeds};
 
 const LOOPBACK: &str = "127.0.0.1:50000";
@@ -87,9 +88,11 @@ impl Fixture {
             .collect()
     }
 
-    fn router(&self, admin_allow_remote: bool) -> Router {
+    async fn router(&self, admin_allow_remote: bool) -> Router {
+        let add_ons = open_add_ons(self.dir.path(), &self.pool, &self.store);
         router(AppState {
             pool: self.pool.clone(),
+            add_ons: add_ons.await.unwrap(),
             admin_allow_remote,
             ui_dir: self.dir.path().join("ui"),
             content: self.store.clone(),
@@ -390,7 +393,7 @@ async fn an_admin_scans_the_folder_and_lists_what_the_scan_stored() {
         &[("autorun.inf", AUTORUN), ("lan/lan.inf", &inf("Net"))],
     )
     .await;
-    let router = fixture.router(false);
+    let router = fixture.router(false).await;
     let get = async || {
         let (status, body) = send(&router, Method::GET, "/drivers", LOOPBACK).await;
         assert_eq!(status, StatusCode::OK);
@@ -421,7 +424,7 @@ async fn an_admin_scans_the_folder_and_lists_what_the_scan_stored() {
         })
     );
     assert_eq!(get().await, answer);
-    let (status, _) = send(&fixture.router(true), Method::GET, "/drivers", REMOTE).await;
+    let (status, _) = send(&fixture.router(true).await, Method::GET, "/drivers", REMOTE).await;
     assert_eq!(status, StatusCode::OK);
     fixture.pool.close().await;
 }

@@ -12,12 +12,14 @@
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use axum_server::Handle;
+use deployarr_addons::{AddOnHost, Deps, RootKeys};
 use deployarr_core::agent_api::AgentConfig;
 use deployarr_core::save::CheckInputs;
 use sqlx::SqlitePool;
@@ -62,10 +64,11 @@ pub struct Server {
     listeners: JoinSet<io::Result<()>>,
     pool: SqlitePool,
     live: monitor::Live,
+    add_ons: AddOnHost,
 }
 
 /// Creates or reuses the CA and the server certificate, opens and migrates
-/// the database, and binds each listen address.
+/// the database, opens the add-on host, and binds each listen address.
 pub async fn start(config: &Config) -> anyhow::Result<Server> {
     start_with(config, &mut || Ok(())).await
 }
@@ -101,8 +104,10 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
     if let Err(error) = drivers.scan(&pool, &content).await {
         error!("the driver scan failed: {error:#}");
     }
+    let add_ons = open_add_ons(&config.data_dir, &pool, &content).await?;
     let state = http::AppState {
         pool: pool.clone(),
+        add_ons: add_ons.clone(),
         admin_allow_remote: config.admin_allow_remote,
         ui_dir: config.ui_dir.clone(),
         content,
@@ -135,7 +140,31 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         listeners,
         pool,
         live,
+        add_ons,
     })
+}
+
+/// How many root keys must sign a trust bundle.
+const ROOT_KEY_THRESHOLD: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
+/// Opens the add-on host. The server embeds no root key until M9 makes them,
+/// so no trust bundle passes yet.
+pub(crate) async fn open_add_ons(
+    data_dir: &Path,
+    pool: &SqlitePool,
+    content: &content::Store,
+) -> anyhow::Result<AddOnHost> {
+    AddOnHost::open(Deps {
+        db: pool.clone(),
+        content: Arc::new(content.clone()),
+        data_dir: data_dir.to_owned(),
+        root_keys: RootKeys {
+            keys: Vec::new(),
+            threshold: ROOT_KEY_THRESHOLD,
+        },
+    })
+    .await
+    .context("open the add-on host")
 }
 
 /// What the save check and planning read besides a sequence and the stored
@@ -225,11 +254,13 @@ impl Server {
     }
 
     /// Ends the admin API's event streams, stops every listener, gives open
-    /// connections up to [`STOP_GRACE`] to finish, and closes the database.
+    /// connections up to [`STOP_GRACE`] to finish, stops the add-on host, and
+    /// closes the database.
     pub async fn shutdown(mut self) {
         self.live.stop();
         self.handle.graceful_shutdown(Some(STOP_GRACE));
         while self.listeners.join_next().await.is_some() {}
+        self.add_ons.stop().await;
         self.pool.close().await;
         info!("stopped");
     }

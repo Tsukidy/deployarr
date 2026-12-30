@@ -26,6 +26,7 @@ use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum_server::tls_rustls::RustlsConfig;
+use deployarr_addons::AddOnHost;
 use deployarr_core::action::ContentRef;
 use deployarr_core::agent_api::{
     Credential, DeploymentResult, EventBatch, RegisterAnswer, Registration,
@@ -115,6 +116,7 @@ pub const EVENT_ROW_BYTES: usize = 128;
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
+    pub add_ons: AddOnHost,
     /// Whether the admin API and the web UI answer a client at any address.
     /// When it is off, they answer only `127.0.0.1` and `::1`.
     pub admin_allow_remote: bool,
@@ -1117,6 +1119,7 @@ pub fn tls_config(pki: &Pki) -> anyhow::Result<RustlsConfig> {
 mod tests {
     use super::*;
     use crate::db;
+    use crate::open_add_ons;
     use crate::testing::{self, TestDir, script_sequence_json, sequence_json};
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
@@ -1174,6 +1177,7 @@ mod tests {
             let pxe_changed = watch::Sender::default();
             let state = AppState {
                 pool: pool.clone(),
+                add_ons: open_add_ons(dir.path(), &pool, &store).await.unwrap(),
                 admin_allow_remote,
                 // The folder does not exist. These tests read the admin API.
                 ui_dir: dir.path().join("ui"),
@@ -1810,10 +1814,12 @@ mod tests {
             std::fs::create_dir(&ui_dir).unwrap();
             std::fs::write(ui_dir.join("index.html"), INDEX).unwrap();
             std::fs::write(ui_dir.join("deployarr_ui.js"), SCRIPT).unwrap();
+            let content = content::Store::open(dir.path()).unwrap();
             let router = router(AppState {
+                add_ons: open_add_ons(dir.path(), &pool, &content).await.unwrap(),
                 pool,
                 admin_allow_remote,
-                content: content::Store::open(dir.path()).unwrap(),
+                content,
                 drivers: DriverFolder::default(),
                 ui_dir,
                 check_inputs: Arc::new(CheckInputs::default()),
