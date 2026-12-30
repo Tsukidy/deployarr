@@ -1,0 +1,30 @@
+id = "fixture.hello"
+version = "0.0.0"
+
+[[resolver]]
+id = "nobody"
+label = "Match no PC"
+input = "identity"
+
+[[step_kind]]
+id = "greet"
+label = "Set Greeting"
+run_in = "either"
+config_version = 1
+schema = "schemas/greet.toml"
+
+[[event]]
+kind = "deployment.finished"
+
+[[job]]
+id = "greet"
+
+[[action]]
+id = "greet"
+label = "Say hello"
+schema = "schemas/greet.toml"
+
+[[importer]]
+id = "empty"
+label = "Empty task sequence"
+extensions = ["txt"]
