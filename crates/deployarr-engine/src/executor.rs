@@ -248,6 +248,17 @@ impl<'a> StepVars<'a> {
             .set(name, value, sensitivity, SetSource::Step(self.node))
     }
 
+    /// Sets a plain variable for the agent itself, such as the result of a
+    /// check. This is the only way for the executor to set a name that starts
+    /// with `_`, which no step can change. The value's source is
+    /// [`Source::Agent`](deployarr_core::store::Source::Agent). A request
+    /// from the step's process goes through [`StepVars::set`] instead.
+    pub fn set_by_agent(&mut self, name: VarName, value: impl Into<Value>) {
+        self.state
+            .vars
+            .set_by_agent(name, value, Sensitivity::Plain);
+    }
+
     /// Writes a line to the run's log, as an [`Event::Log`] for this step,
     /// such as a line of a process's output.
     ///
