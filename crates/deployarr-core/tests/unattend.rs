@@ -164,6 +164,7 @@ fn a_computer_name_that_windows_cannot_use_fails() {
     const LONG: &str = "it has more than 15 bytes";
     const BARRED: &str =
         "it holds white space, a control character, or ASCII punctuation other than `-` and `_`";
+    const NOT_XML: &str = "it holds a character that an XML file cannot hold";
     const DIGITS: &str = "it holds only digits";
     let mut cases = vec![
         ("ABCDEFGHIJKLMNOP".to_owned(), LONG),
@@ -174,6 +175,8 @@ fn a_computer_name_that_windows_cannot_use_fails() {
         ("PC\u{a0}042".to_owned(), BARRED),
         ("PC\0".to_owned(), BARRED),
         ("**".to_owned(), BARRED),
+        ("PC\u{fffe}".to_owned(), NOT_XML),
+        ("PC\u{ffff}".to_owned(), NOT_XML),
         ("12345".to_owned(), DIGITS),
     ];
     // The characters that Microsoft's page lists, in its order.
@@ -246,11 +249,18 @@ fn a_computer_name_that_is_a_list_or_a_secret_fails_and_is_named() {
         "`OSDComputerName` holds a list, and the unattend file needs one text"
     );
 
-    for secret in ["hunter2 and more", "hunter 2", "4815162342"] {
+    for secret in [
+        "hunter2 and more",
+        "hunter 2",
+        "hunter2\u{fffe}",
+        "4815162342",
+    ] {
         let mut vars = Vars::new();
         set(&mut vars, "OSDComputerName", secret, Sensitivity::Secret);
         let error = refused_name(&vars);
 
+        // The error text would escape U+FFFE, so look for the part before it.
+        let secret = secret.trim_end_matches('\u{fffe}');
         assert!(!format!("{error} {error:?}").contains(secret), "{error}");
         assert!(error.to_string().contains("OSDComputerName"));
     }

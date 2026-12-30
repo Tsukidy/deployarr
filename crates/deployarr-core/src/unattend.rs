@@ -204,7 +204,9 @@ pub fn check_oobe_vars(vars: &Vars) -> Result<(), UnattendError> {
 ///
 /// The rule is the one on Microsoft's `ComputerName` page, which
 /// `docs/architecture/end-state.md` links. The characters that the page bars
-/// are the space and all ASCII punctuation except `-` and `_`.
+/// are the space and all ASCII punctuation except `-` and `_`. The check also
+/// refuses every character that [`Xml::element`] refuses, so such a name fails
+/// before the disk changes.
 fn computer_name(vars: &Vars) -> Result<Option<&str>, UnattendError> {
     let Some(name) = text(vars, COMPUTER_NAME_VAR)? else {
         return Ok(None);
@@ -218,6 +220,8 @@ fn computer_name(vars: &Vars) -> Result<Option<&str>, UnattendError> {
         "it has more than 15 bytes"
     } else if name.contains(barred) {
         "it holds white space, a control character, or ASCII punctuation other than `-` and `_`"
+    } else if name.contains(['\u{fffe}', '\u{ffff}']) {
+        "it holds a character that an XML file cannot hold"
     } else if name.bytes().all(|byte| byte.is_ascii_digit()) {
         "it holds only digits"
     } else {
