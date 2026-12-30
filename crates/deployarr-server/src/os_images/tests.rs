@@ -117,50 +117,81 @@ impl Tool {
         }
     }
 
+    /// Writes an image file with `editions` at `file`, and damages the data
+    /// of the first one. The real file is LZX, whose export does not check
+    /// the data.
+    fn write_damaged_image(self, file: &Path, editions: &[Edition]) {
+        match self {
+            Self::Fake => write_xml(file, editions, "<DAMAGED/>"),
+            #[cfg(target_os = "linux")]
+            Self::Wimlib => {
+                // wimlib stores a tiny file plain, and an export checks such
+                // data. So each edition's file is large enough to compress.
+                capture(file, editions, |edition| {
+                    (0..50_000)
+                        .map(|line| format!("{} {line}\n", edition.name))
+                        .collect()
+                });
+                // The first edition's file follows the header, which is 208
+                // bytes, and takes more than 40 KB.
+                let mut bytes = std::fs::read(file).unwrap();
+                for byte in &mut bytes[20_000..20_003] {
+                    *byte = !*byte;
+                }
+                std::fs::write(file, bytes).unwrap();
+            }
+        }
+    }
+
     /// Writes an image file with `editions` at `file`. A `.esd` file from
     /// the real tool is solid and LZMS.
     fn write_image(self, file: &Path, editions: &[Edition]) {
         match self {
             Self::Fake => write_xml(file, editions, ""),
             #[cfg(target_os = "linux")]
-            Self::Wimlib => {
-                let dir = file.with_extension("files");
-                std::fs::create_dir(&dir).unwrap();
-                let captured = file.with_extension("captured");
-                for (at, edition) in editions.iter().enumerate() {
-                    // Each edition holds one file with its own name in it.
-                    std::fs::write(dir.join("edition.txt"), edition.name).unwrap();
-                    let command = if at == 0 { "capture" } else { "append" };
-                    let mut args: Vec<String> = [
-                        command,
-                        dir.to_str().unwrap(),
-                        captured.to_str().unwrap(),
-                        edition.name,
-                    ]
-                    .map(Into::into)
-                    .into();
-                    for (path, value) in edition.properties() {
-                        args.push(format!("--image-property={path}={value}"));
-                    }
-                    wimlib(&args);
-                }
-                if file.extension().is_some_and(|extension| extension == "esd") {
-                    let (captured, file) = (captured.to_str().unwrap(), file.to_str().unwrap());
-                    wimlib(&["export", captured, "all", file, "--solid"]);
-                } else {
-                    std::fs::rename(captured, file).unwrap();
-                }
-            }
+            Self::Wimlib => capture(file, editions, |edition| edition.name.into()),
         }
     }
 }
 
-/// Writes the fake tool's image file. `extra` goes in each image's XML.
-fn write_xml(file: &Path, editions: &[Edition], extra: &str) {
+/// Writes an image file with `editions` at `file` with the real tool. Each
+/// edition holds one file, `edition.txt`, with the text that `text` gives.
+#[cfg(target_os = "linux")]
+fn capture(file: &Path, editions: &[Edition], text: impl Fn(&Edition) -> String) {
+    let dir = file.with_extension("files");
+    std::fs::create_dir(&dir).unwrap();
+    let captured = file.with_extension("captured");
+    for (at, edition) in editions.iter().enumerate() {
+        std::fs::write(dir.join("edition.txt"), text(edition)).unwrap();
+        let command = if at == 0 { "capture" } else { "append" };
+        let mut args: Vec<String> = [
+            command,
+            dir.to_str().unwrap(),
+            captured.to_str().unwrap(),
+            edition.name,
+        ]
+        .map(Into::into)
+        .into();
+        for (path, value) in edition.properties() {
+            args.push(format!("--image-property={path}={value}"));
+        }
+        wimlib(&args);
+    }
+    if file.extension().is_some_and(|extension| extension == "esd") {
+        let (captured, file) = (captured.to_str().unwrap(), file.to_str().unwrap());
+        wimlib(&["export", captured, "all", file, "--solid"]);
+    } else {
+        std::fs::rename(captured, file).unwrap();
+    }
+}
+
+/// Writes the fake tool's image file. `first` goes in the first image's XML.
+fn write_xml(file: &Path, editions: &[Edition], first: &str) {
     let mut xml = "\u{feff}<WIM><TOTALBYTES>1</TOTALBYTES>".to_owned();
     for (at, edition) in editions.iter().enumerate() {
         let index = at + 1;
         let name = edition.name;
+        let extra = if at == 0 { first } else { "" };
         xml += &format!("<IMAGE INDEX=\"{index}\"><NAME>{name}</NAME>{extra}<WINDOWS>");
         let mut version = String::new();
         for (path, value) in edition.properties() {
@@ -181,7 +212,7 @@ fn write_xml(file: &Path, editions: &[Edition], extra: &str) {
 
 /// Runs the real `wimlib-imagex`, and returns what it wrote.
 #[cfg(target_os = "linux")]
-fn wimlib(args: &[impl AsRef<OsStr>]) -> String {
+fn wimlib(args: &[impl AsRef<std::ffi::OsStr>]) -> String {
     let output = std::process::Command::new("wimlib-imagex")
         .args(args)
         .output()
@@ -218,6 +249,8 @@ with_each_tool! {
     a_crash_at_each_point_leaves_no_row_without_its_blob
     an_import_under_a_stored_name_replaces_the_image
     a_file_that_is_no_image_is_refused_with_the_tool_s_output
+    a_damaged_edition_is_not_stored
+    a_damaged_edition_keeps_the_stored_image_and_the_others_import
 }
 
 struct Api {
@@ -337,9 +370,17 @@ impl Api {
             .collect()
     }
 
-    /// The names of the files in the store's temporary folder.
+    /// How many files the store's temporary folder holds.
     fn temporary_files(&self) -> usize {
-        std::fs::read_dir(self.dir.path().join("content/tmp"))
+        self.files_in("content/tmp")
+    }
+
+    fn blobs(&self) -> usize {
+        self.files_in("content/blobs")
+    }
+
+    fn files_in(&self, folder: &str) -> usize {
+        std::fs::read_dir(self.dir.path().join(folder))
             .unwrap()
             .count()
     }
@@ -678,23 +719,57 @@ async fn a_file_that_is_no_image_is_refused_with_the_tool_s_output(tool: Tool) {
     assert_eq!(api.temporary_files(), 0);
 }
 
+/// Checks that the edition at `at` failed because its data is damaged.
+fn assert_damaged(answer: &Value, at: usize) {
+    let message = answer["editions"][at]["result"]["failed"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(message.contains("the image data is damaged"), "{message}");
+    // The tool's output.
+    assert!(message.contains("failed verification!"), "{message}");
+}
+
+async fn a_damaged_edition_is_not_stored(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.dir.path().join("install.wim");
+    tool.write_damaged_image(&file, &[PRO]);
+
+    let (status, answer) = api.import(&file, &[(1, "w11")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_damaged(&answer, 0);
+    assert_eq!(api.list().await, [] as [Value; 0]);
+    assert_eq!(api.blobs(), 0);
+    assert_eq!(api.temporary_files(), 0);
+}
+
+async fn a_damaged_edition_keeps_the_stored_image_and_the_others_import(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let file = api.image(tool, "good.wim", &[PRO]);
+    api.import(&file, &[(1, "w11")]).await;
+    let before = api.list().await;
+    let file = api.dir.path().join("install.wim");
+    tool.write_damaged_image(&file, &[PRO, SERVER_CORE]);
+
+    let (status, answer) = api.import(&file, &[(1, "w11"), (2, "server")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_damaged(&answer, 0);
+    let list = api.list().await;
+    assert_eq!(list.len(), 2, "{answer}");
+    assert_eq!(answer["editions"][1]["result"]["imported"], list[0]);
+    assert_eq!(api.blob_editions(&list[0]).await, [SERVER_CORE.name]);
+    assert_eq!(list[1], before[0]);
+    assert_eq!(api.blob_editions(&list[1]).await, [PRO.name]);
+    assert_eq!(api.blobs(), 2);
+    assert_eq!(api.temporary_files(), 0);
+}
+
 #[tokio::test]
 async fn a_failed_export_gives_the_tool_s_output_and_the_others_import() {
     let api = Api::new(fake_wimlib_imagex()).await;
     let broken = api.dir.path().join("broken.wim");
     write_xml(&broken, &[PRO, SERVER_CORE], "<FAIL/>");
-    // Only the first edition's export fails.
-    let text = std::fs::read(&broken).unwrap();
-    let marker: Vec<u8> = "<FAIL/>"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let last = text
-        .windows(marker.len())
-        .rposition(|window| window == marker)
-        .unwrap();
-    let text = [&text[..last], &text[last + marker.len()..]].concat();
-    std::fs::write(&broken, text).unwrap();
 
     let (status, answer) = api.import(&broken, &[(1, "w11"), (2, "server")]).await;
 

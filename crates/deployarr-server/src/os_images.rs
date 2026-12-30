@@ -1,10 +1,10 @@
 //! The OS images: the editions that an admin imports from a WIM or ESD file.
 //!
 //! The admin names a file on the server host by its path. `wimlib-imagex`
-//! reads the file's XML and exports each chosen edition into its own WIM, and
-//! the content store keeps that WIM. The `os_images` table maps the name that
-//! the admin gives an edition to its blob and its facts. An
-//! [`OsImageRef`] in a task sequence is such a name.
+//! reads the file's XML, exports each chosen edition into its own WIM, and
+//! verifies that WIM's data. The content store then keeps it. The `os_images`
+//! table maps the name that the admin gives an edition to its blob and its
+//! facts. An [`OsImageRef`] in a task sequence is such a name.
 //!
 //! An import writes the blob before the row, so a crash leaves no row
 //! without its blob. The import can then run again.
@@ -14,7 +14,6 @@ pub(crate) mod routes;
 mod tests;
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,7 +31,7 @@ use tracing::{error, info};
 use crate::content::{Blob, Store};
 use crate::db;
 use crate::pre_staged::Refusal;
-use crate::tool::{self, ToolError};
+use crate::tool::{ToolError, wimlib};
 
 /// How long `wimlib-imagex info` may run. It reads only the file's header
 /// and XML.
@@ -94,9 +93,9 @@ pub enum Outcome {
     /// The edition is outside the installed set. The message is an
     /// [`ImageRefusal`]'s.
     Refused { message: String },
-    /// The export or the write of the image failed, and the server stored
-    /// no row for it. The message holds the tool's output when the tool
-    /// failed.
+    /// The export, the check of the exported data, or the write of the image
+    /// failed, and the server stored no row for it. The message holds the
+    /// tool's output when the tool failed.
     Failed { message: String },
 }
 
@@ -274,7 +273,8 @@ impl Importer<'_> {
         Ok(done)
     }
 
-    /// Exports one edition into the content store, and then stores its row.
+    /// Exports one edition, verifies the exported data, moves it into the
+    /// content store, and then stores its row.
     async fn import_edition(
         &self,
         source: &Path,
@@ -287,7 +287,8 @@ impl Importer<'_> {
         let exported = self.store.temp_file();
         // The WIM is LZX, whatever the source is, so an edition of a solid
         // LZMS ESD becomes an ordinary WIM.
-        self.wimlib_imagex(
+        wimlib::run(
+            self.wimlib_imagex,
             &[
                 "export".as_ref(),
                 source.as_ref(),
@@ -299,6 +300,11 @@ impl Importer<'_> {
         )
         .await
         .with_context(|| format!("export edition {}", choice.index))?;
+        // An export from an LZX file copies the compressed data and does not
+        // check it.
+        wimlib::verify(self.wimlib_imagex, exported.path())
+            .await
+            .with_context(|| format!("check edition {}", choice.index))?;
         checkpoint();
         let blob = self
             .store
@@ -337,12 +343,16 @@ impl Importer<'_> {
         let xml = self.store.temp_file();
         let mut option = std::ffi::OsString::from("--extract-xml=");
         option.push(xml.path());
-        self.wimlib_imagex(&["info".as_ref(), source.as_ref(), &option], INFO_LIMIT)
-            .await
-            .map_err(|error| match error.downcast_ref::<ToolError>() {
-                Some(ToolError::Failed { .. }) => refuse("path", format!("{error:#}")),
-                _ => ImportError::Failed(error),
-            })?;
+        wimlib::run(
+            self.wimlib_imagex,
+            &["info".as_ref(), source.as_ref(), &option],
+            INFO_LIMIT,
+        )
+        .await
+        .map_err(|error| match error.downcast_ref::<ToolError>() {
+            Some(ToolError::Failed { .. }) => refuse("path", format!("{error:#}")),
+            _ => ImportError::Failed(error),
+        })?;
         let bytes = tokio::fs::read(xml.path())
             .await
             .context("read the XML that `wimlib-imagex` wrote")?;
@@ -352,18 +362,6 @@ impl Importer<'_> {
                 format!("the XML of {} does not read: {error:#}", source.display()),
             )
         })
-    }
-
-    async fn wimlib_imagex(&self, args: &[&OsStr], limit: Duration) -> anyhow::Result<()> {
-        // wimlib 1.14 takes `--quiet` only after the command's name.
-        let args: Vec<&OsStr> = args.iter().copied().chain(["--quiet".as_ref()]).collect();
-        match tool::run(self.wimlib_imagex, &args, limit).await {
-            Ok(()) => Ok(()),
-            Err(error @ ToolError::Start { .. }) => Err(anyhow::Error::from(error).context(
-                "install wimlib, or set `wimlib_imagex` in the config file to the path of `wimlib-imagex`",
-            )),
-            Err(error) => Err(error.into()),
-        }
     }
 }
 

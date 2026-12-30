@@ -140,7 +140,7 @@ An admin imports the editions of a WIM or ESD file on the server host. [OS image
 }
 ```
 
-- It answers 200 with `{"editions": [{"index", "name", "result"}]}`, in the order of the request. `result` is `{"imported": {...}}` with the image as the list writes it, `{"refused": {"message"}}` for an edition outside the installed set, or `{"failed": {"message"}}` when the export or the write failed. One edition that is refused or that fails does not stop the others (design decision).
+- It answers 200 with `{"editions": [{"index", "name", "result"}]}`, in the order of the request. `result` is `{"imported": {...}}` with the image as the list writes it, `{"refused": {"message"}}` for an edition outside the installed set, or `{"failed": {"message"}}` when the export, the check of the exported data, or the write failed. One edition that is refused or that fails does not stop the others (design decision).
 - `edition_id` of a stored image is `null` when the image has none. `installation_type` is `client`, `server`, or `server_core`. `sha256` and `size` are those of the exported WIM in the [content store](#content-store).
 - The answer comes when the import ends, which can take many minutes. A client that closes the connection stops the import, and so does a stop of the server after its 10 seconds (design decision). The images stored before then stay.
 - Both routes need `Content-Type: application/json`, for the reason that a save does, and answer 415 without it and 413 for a body larger than 2 MiB. So a web page on another origin cannot make the server open a file.
