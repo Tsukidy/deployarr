@@ -15,6 +15,11 @@
 //! the check, the plan, or the manifest that fails stores the deployment as
 //! Failed.
 //!
+//! A program that activates Windows needs the product key. A registration
+//! from WinPE that holds none, or a wrong one, gets a prompt for it, and the
+//! server stores nothing. One from a running Windows stores the deployment as
+//! Failed.
+//!
 //! A `ReadyToUse` deployment from WinPE also gets the config's local admin
 //! account's name as a variable, once it plans. Any deployment fails when its
 //! record or a default names that variable.
@@ -61,6 +66,7 @@ use deployarr_core::lookup::{IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::{Instr, Program};
+use deployarr_core::prompt::PromptSpec;
 use deployarr_core::save::CheckInputs;
 use deployarr_core::sequence::{AuthoredSequence, DefaultVars};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
@@ -76,6 +82,7 @@ use crate::db;
 use crate::http::{DEPLOYMENT_LIMIT, ENDED_DEPLOYMENTS_KEPT};
 use crate::pki;
 use crate::pre_staged::{self, Record};
+use crate::product_key::{self, PRODUCT_KEY_VAR, Refused};
 use crate::reports;
 use crate::sequences;
 
@@ -117,6 +124,15 @@ pub enum Outcome {
     /// same error. That deployment also failed before the server planned
     /// it, so it never ran. It stored nothing, and holds that deployment.
     FailedAgain(FailedDeployment),
+    /// The server needs the technician's answers to the prompt `spec`. `error`
+    /// says why it refused the ones of this registration. It stored nothing.
+    Prompt {
+        spec: PromptSpec,
+        error: Option<String>,
+    },
+    /// The registration answers a field that no prompt for the PC has. It
+    /// stored nothing.
+    UnknownAnswer,
     /// The deployment would store more than [`DEPLOYMENT_LIMIT`]. It created
     /// no deployment.
     TooLarge,
@@ -177,7 +193,11 @@ pub async fn register(
             },
             _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
-        let planned = plan_deployment(pool, inputs, local_admin, registration, &record).await?;
+        let planned =
+            match plan_deployment(pool, inputs, local_admin, registration, &record).await? {
+                Ok(planned) => planned,
+                Err(outcome) => return Ok(outcome),
+            };
         if let Err(error) = &planned.result
             && let Some(failed) = failed_again(pool, &record, &planned, error).await?
         {
@@ -201,21 +221,24 @@ struct Planned {
 }
 
 /// Pins the latest version of the record's sequence, sets the variables of
-/// the PC's facts, applies the record's variables and then the sequence's
-/// defaults, checks the variables, plans the program, and freezes its
-/// manifest. No record's variable or default replaces a fact's variable. An
-/// error that the deployment's inputs cause goes in `result`. An error that
-/// the server causes, such as a database error, fails the call.
+/// the PC's facts, applies the record's variables, the typed product key, and
+/// then the sequence's defaults, checks the variables, plans the program, and
+/// freezes its manifest. No record's variable or default replaces a fact's
+/// variable. An error that the deployment's inputs cause goes in `result`. An
+/// error that the server causes, such as a database error, fails the call.
 ///
 /// Only a deployment that plans gets the account of `local_admin`, so a
 /// changed name does not make a repeated failure a new one.
+///
+/// The inner error is the outcome of a registration whose answers the server
+/// asks for or refuses, and nothing is stored for it.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
     local_admin: &LocalAdmin,
     registration: &Registration,
     record: &Record,
-) -> anyhow::Result<Planned> {
+) -> anyhow::Result<Result<Planned, Outcome>> {
     let (sequence_version, document) = sequences::latest(pool, &record.task_sequence)
         .await?
         .with_context(|| {
@@ -235,12 +258,47 @@ async fn plan_deployment(
         .as_ref()
         .map(Facts::vars)
         .unwrap_or_default();
+    // Planning takes the save check's images and readiness defaults. Its
+    // expansions belong to each deployment. It reads no variable, so it comes
+    // before the defaults, which can read the product key.
+    let program = plan(
+        &sequence,
+        &Expansions::new(),
+        &inputs.images,
+        &inputs.readiness,
+    );
+    // A program that does not plan fails below, with no prompt.
+    let typed = program.as_ref().map_or(Ok(None), |program| {
+        product_key::typed(program, &registration.answers)
+    });
+    let product_key = match typed {
+        Ok(key) => key,
+        Err(Refused::UnknownField) => return Ok(Err(Outcome::UnknownAnswer)),
+        Err(Refused::Ask { spec, error })
+            if registration.environment == Some(AgentEnvironment::WinPe) =>
+        {
+            return Ok(Err(Outcome::Prompt { spec, error }));
+        }
+        Err(Refused::Ask { .. }) => {
+            return Ok(Ok(Planned {
+                sequence_version,
+                variables,
+                result: Err(format!(
+                    "the task sequence activates Windows and needs a product key in `{PRODUCT_KEY_VAR}`, and only an agent in WinPE can ask the technician for it"
+                )),
+            }));
+        }
+    };
     let checked = match sets_local_admin(record, &sequence.default_vars) {
         Some(error) => Err(error),
         None => {
             record
                 .apply(&mut variables)
                 .with_context(|| format!("the stored variables of {}", record.mac))?;
+            if let Some(key) = product_key {
+                let name = PRODUCT_KEY_VAR.parse().context("a variable's name")?;
+                variables.set(name, key, Sensitivity::Secret, SetSource::Prompt)?;
+            }
             match sequence.default_vars.apply(&mut variables) {
                 Ok(_) => check_deployment_vars(&variables, registration.environment)
                     .map_err(|error| error.to_string())
@@ -252,28 +310,21 @@ async fn plan_deployment(
     let creates_local_admin = match checked {
         Ok(creates) => creates,
         Err(error) => {
-            return Ok(Planned {
+            return Ok(Ok(Planned {
                 sequence_version,
                 variables,
                 result: Err(error),
-            });
+            }));
         }
     };
-    // Planning takes the save check's images and readiness defaults. Its
-    // expansions belong to each deployment.
-    let program = match plan(
-        &sequence,
-        &Expansions::new(),
-        &inputs.images,
-        &inputs.readiness,
-    ) {
+    let program = match program {
         Ok(program) => program,
         Err(errors) => {
-            return Ok(Planned {
+            return Ok(Ok(Planned {
                 sequence_version,
                 variables,
                 result: Err(format!("the task sequence does not plan: {errors}")),
-            });
+            }));
         }
     };
     let result = match content::manifest(pool, &program).await {
@@ -286,11 +337,11 @@ async fn plan_deployment(
         let name = local_admin.name.as_str();
         variables.set(variable, name, Sensitivity::Plain, SetSource::Server)?;
     }
-    Ok(Planned {
+    Ok(Ok(Planned {
         sequence_version,
         variables,
         result,
-    })
+    }))
 }
 
 /// The error of a record or a sequence default that names the variable of the
@@ -897,6 +948,7 @@ mod tests {
     use axum::body::Body;
     use deployarr_core::agent_api::NumberedEvent;
     use deployarr_core::lookup::IdentityFact;
+    use deployarr_core::prompt::Answers;
     use std::collections::BTreeMap;
     use std::time::Duration;
 
@@ -910,6 +962,7 @@ mod tests {
             }],
             facts: None,
             environment: None,
+            answers: Answers::default(),
         }
     }
 

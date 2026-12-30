@@ -1,6 +1,7 @@
-//! The whole server and the local admin password of earlier builds: a
-//! deployment that one stored still answers it, no log line holds it, and a
-//! config file that holds it stops the start.
+//! The whole server and its secrets. The local admin password of earlier
+//! builds: a deployment that one stored still answers it, no log line holds
+//! it, and a config file that holds it stops the start. The product key that
+//! a technician types: no log line holds it.
 
 mod common;
 
@@ -184,6 +185,83 @@ async fn a_deployment_of_an_earlier_build_answers_its_password_and_no_log_line_h
     assert!(log.contains("DEBUG"), "{log}");
     for line in log.lines() {
         assert!(!line.contains(PASSWORD), "{line}");
+    }
+}
+
+#[test]
+fn no_log_line_and_no_answer_to_a_wrong_key_holds_the_product_key() {
+    const KEY: &str = "W269N-WFGWX-YVC9B-4J6C9-T83GX";
+    let dir = TestDir::create("product-key");
+    let config = dir.write_config("127.0.0.1:0");
+    let log = config.with_extension("log");
+    let child = server(&config, "serve")
+        .stdout(Stdio::null())
+        .stderr(File::create(&log).unwrap())
+        .spawn()
+        .expect("start the server");
+    let _server = Server(child);
+    let addr = listening(&log);
+
+    let meta = |id: &str| {
+        let id = format!("00000000-0000-4000-8000-{id:0>12}");
+        json!({ "id": id, "name": "x", "enabled": true, "continue_on_error": false })
+    };
+    let sequence = json!({
+        "schema_version": 1, "id": "W11", "version": 1, "name": "W11",
+        "default_vars": [{ "name": "EndState", "value": "ReadyToUse" }],
+        "root": { "meta": meta("1"), "children": [{ "step": {
+            "meta": meta("2"), "run_in": "full_os",
+            "action": { "activate_windows": { "online": false } },
+        } }] },
+    });
+    let saved = send(&dir, addr, "POST", "admin/task-sequences", &sequence);
+    assert!(saved.starts_with("HTTP/1.1 201"), "{saved}");
+    let record = json!({ "mac": MAC, "task_sequence": "W11" });
+    let stored = send(&dir, addr, "POST", "admin/pre-staged-records", &record);
+    assert!(stored.starts_with("HTTP/1.1 201"), "{stored}");
+    let register = |environment: &str, answers: Value| {
+        let registration = json!({
+            "identity": [{ "kind": "mac", "value": MAC }],
+            "environment": environment,
+            "answers": answers,
+        });
+        send(&dir, addr, "POST", "agent/registrations", &registration)
+    };
+    for (environment, answers, status) in [
+        ("win_pe", json!({ "product_key": format!("{KEY}X") }), "200"),
+        ("win_pe", json!({ "product_key": format!(" {KEY}") }), "200"),
+        ("win_pe", json!({ "order_no": KEY }), "422"),
+        ("win_pe", json!({ "product_key": [KEY] }), "422"),
+        ("win_pe", json!({ KEY: KEY }), "422"),
+        ("win_pe", json!(KEY), "422"),
+        (
+            "full_os",
+            json!({ "product_key": format!("{KEY}X") }),
+            "201",
+        ),
+    ] {
+        let answer = register(environment, answers);
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{answer}"
+        );
+        assert!(!answer.contains(KEY), "{answer}");
+    }
+    let answer = register("win_pe", json!({ "product_key": KEY }));
+    assert!(answer.starts_with("HTTP/1.1 201"), "{answer}");
+    let id = json_of(&answer)["registered"]["deployment_id"].clone();
+    let secrets = format!("admin/deployments/{}/secrets", id.as_str().unwrap());
+    let secrets = send(&dir, addr, "GET", &secrets, &json!({}));
+    assert_eq!(
+        json_of(&secrets),
+        json!([{ "name": "ProductKey", "value": { "scalar": KEY }, "source": "prompt" }])
+    );
+
+    // The server logs before it answers, so the log holds each request.
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(log.contains("DEBUG"), "{log}");
+    for line in log.lines() {
+        assert!(!line.contains(KEY), "{line}");
     }
 }
 

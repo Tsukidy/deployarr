@@ -441,11 +441,13 @@ async fn scan_drivers(State(state): State<AppState>) -> Response {
 /// credential while its agent has made no call, 409 with the running
 /// deployment's ID and no credential after that call, 201 with a new Failed
 /// deployment, 200 with the PC's latest Failed deployment when the plan
-/// failed the same way from the same inputs, 404 with no match, 409 when
-/// records match more than one MAC address or the PCs of more than one
-/// running deployment reported the matched one, 422 when the body does not
-/// parse, or 413 when it is larger than [`REGISTRATION_LIMIT`] or its
-/// deployment would store more than [`DEPLOYMENT_LIMIT`].
+/// failed the same way from the same inputs, 200 with a prompt when the plan
+/// needs the technician's answers, 404 with no match, 409 when records match
+/// more than one MAC address or the PCs of more than one running deployment
+/// reported the matched one, 422 when the body does not parse or answers a
+/// field that no prompt has, or 413 when it is larger than
+/// [`REGISTRATION_LIMIT`] or its deployment would store more than
+/// [`DEPLOYMENT_LIMIT`].
 ///
 /// A body that is not marked `application/json` gets 415. A web page on
 /// another origin cannot send that content type without a CORS preflight,
@@ -460,6 +462,11 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     }
     let registration = match parse_json::<Registration>(&body) {
         Ok(registration) => registration,
+        // The path and the message of a wrong answer could hold the product
+        // key.
+        Err((path, _)) if path.split('.').next() == Some("answers") => {
+            return refused_answers("the answers are an object of a field's key and its text");
+        }
         Err((path, message)) => {
             return json(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -492,6 +499,12 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
         ),
         Ok(Outcome::Failed(failed)) => (StatusCode::CREATED, RegisterAnswer::Failed(failed)),
         Ok(Outcome::FailedAgain(failed)) => (StatusCode::OK, RegisterAnswer::Failed(failed)),
+        Ok(Outcome::Prompt { spec, error }) => {
+            (StatusCode::OK, RegisterAnswer::Prompt { spec, error })
+        }
+        Ok(Outcome::UnknownAnswer) => {
+            return refused_answers("an answer names a field that no prompt for this PC has");
+        }
         Ok(Outcome::TooLarge) => {
             return (
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -510,6 +523,18 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     };
     state.live.mark_changed();
     json(status, &answer)
+}
+
+/// The answer to a registration whose `answers` the server cannot take.
+/// `message` holds no part of them.
+fn refused_answers(message: &str) -> Response {
+    json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &RegisterAnswer::Unreadable {
+            path: "answers".to_owned(),
+            message: message.to_owned(),
+        },
+    )
 }
 
 /// Parses the JSON `body` as a `T`. An error gives the path of the field
@@ -1144,6 +1169,7 @@ mod tests {
     mod deployment_drivers;
     mod deployment_vars;
     mod local_admin;
+    mod product_key;
 
     struct Api {
         _dir: TestDir,
