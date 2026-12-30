@@ -79,7 +79,7 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `PUT /api/v1/admin/content/{name}` | Stores the body in the [content store](#content-store) and names it `{name}` in the content library. The name may hold `/`, such as `scripts/append.ps1`. 201 with `{"name", "sha256", "size"}`, where `sha256` is 64 lowercase hex digits and `size` counts bytes. |
 | `GET /api/v1/admin/drivers` | What the latest scan of the [driver folder](drivers.md#driver-folder) stored, as `{"packages", "rejected"}`. Each package is `{"path", "classes"}`, and each rejected INF file is `{"path", "reason"}`, both by path. |
 | `PUT /api/v1/admin/drivers/scan` | Scans the driver folder that the config names and answers 200 as `GET /api/v1/admin/drivers` does. The request needs no body. 500 when the scan fails, and then the packages of the last scan stay. |
-| `GET /api/v1/admin/os-images` | Each stored OS image as `{"name", "edition_id", "installation_type", "build", "sha256", "size", "imported_at"}`, by name. See [OS images](#os-images). |
+| `GET /api/v1/admin/os-images` | Each stored OS image as `{"name", "edition_id", "installation_type", "build", "sha256", "size", "recovery_partition_size", "imported_at"}`, by name. See [OS images](#os-images). |
 | `POST /api/v1/admin/os-images/editions` | The editions of the WIM or ESD file that the body names, as `{"editions": [...]}`. See [OS images](#os-images) for the body and each error. |
 | `POST /api/v1/admin/os-images/import` | Imports the editions that the body names, and answers when the import ends, with what became of each one. See [OS images](#os-images). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
