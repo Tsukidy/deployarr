@@ -1,6 +1,6 @@
 //! The runs of `wimlib-imagex` that more than one part of the server needs.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -13,6 +13,13 @@ use super::ToolError;
 /// How long `wimlib-imagex dir` may run. It reads only the file's header, its
 /// lists, and the folder tree of one image.
 const DIR_LIMIT: Duration = Duration::from_secs(2 * 60);
+
+/// On Linux, wimlib tells upper from lower case without this.
+const IGNORE_CASE: [(&str, &str); 1] = [("WIMLIB_IMAGEX_IGNORE_CASE", "1")];
+
+/// How long `wimlib-imagex update` may run. It compresses only the files that
+/// it adds. The limit only stops a tool that hangs.
+const UPDATE_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 /// The exit code of `wimlib-imagex` when the image holds nothing at a path,
 /// `WIMLIB_ERR_PATH_DOES_NOT_EXIST`.
@@ -98,13 +105,40 @@ async fn dir(
     let path = format!("--path={path}");
     let mut args: Vec<&OsStr> = vec!["dir".as_ref(), wim.as_ref(), "1".as_ref(), path.as_ref()];
     args.extend(options.iter().map(OsStr::new));
-    // On Linux, wimlib tells upper from lower case without this.
-    let envs = [("WIMLIB_IMAGEX_IGNORE_CASE", "1")];
-    match super::read(program, &args, &envs, DIR_LIMIT).await {
+    match super::read(program, &args, &IGNORE_CASE, DIR_LIMIT).await {
         Ok(output) => Ok(Some(String::from_utf8_lossy(&output).into_owned())),
         Err(ToolError::Failed { status, .. }) if status.code() == Some(NO_SUCH_PATH) => Ok(None),
         Err(error) => Err(explain(error)),
     }
+}
+
+/// Adds what `folder` holds to the root of the first image of the WIM file at
+/// `wim`. A file replaces the one at its path, in any letter case, and a
+/// folder of the image keeps its own attributes and its other files.
+pub(crate) async fn add_folder(program: &Path, wim: &Path, folder: &Path) -> anyhow::Result<()> {
+    // The tool reads the command itself and has no escape for a quote.
+    let quote = if folder.to_string_lossy().contains('"') {
+        "'"
+    } else {
+        "\""
+    };
+    // The files take no permissions from the server's own folder.
+    let mut command = OsString::from("--command=add --no-acls ");
+    command.push(quote);
+    command.push(folder);
+    command.push(quote);
+    command.push(" /");
+    let args = [
+        "update".as_ref(),
+        wim.as_ref(),
+        "1".as_ref(),
+        command.as_ref(),
+        "--quiet".as_ref(),
+    ];
+    super::read(program, &args, &IGNORE_CASE, UPDATE_LIMIT)
+        .await
+        .map_err(explain)?;
+    Ok(())
 }
 
 /// The check of an image ran to its end and found damaged data. It is in the

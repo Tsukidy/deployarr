@@ -48,6 +48,7 @@ use tokio::sync::watch;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
+use crate::boot_images::{self, AgentFiles};
 use crate::config::LocalAdmin;
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
@@ -136,6 +137,8 @@ pub struct AppState {
     pub pxe_changed: watch::Sender<()>,
     /// The `wimlib-imagex` program, from the config file.
     pub wimlib_imagex: PathBuf,
+    /// What a boot image build takes of the agent.
+    pub agent_files: AgentFiles,
     /// The local admin account from the config file.
     pub local_admin: LocalAdmin,
 }
@@ -185,6 +188,7 @@ pub fn router(state: AppState) -> Router {
         )
         .merge(os_images::routes::routes())
         .merge(winpe_bases::routes::routes())
+        .merge(boot_images::routes::routes())
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))
@@ -1186,6 +1190,7 @@ mod tests {
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
                 wimlib_imagex: "wimlib-imagex".into(),
+                agent_files: AgentFiles::default(),
                 local_admin: LocalAdmin::default(),
             };
             Self {
@@ -1825,6 +1830,7 @@ mod tests {
                 live: monitor::Live::default(),
                 pxe_changed: watch::Sender::default(),
                 wimlib_imagex: "wimlib-imagex".into(),
+                agent_files: AgentFiles::default(),
                 local_admin: LocalAdmin::default(),
             });
             Self { _dir: dir, router }
