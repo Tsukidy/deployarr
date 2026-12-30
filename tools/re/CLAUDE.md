@@ -26,7 +26,7 @@ The MCP server holds one open binary at a time, and every subagent shares it.
 Use the `mcp__rea__*` tools only from the main conversation. Give each
 subagent its own binary through the `rea` terminal command instead. For a large
 binary, run `rea decompile-all` once and let the subagents search the exported
-files (see [Reproduce the MDT research](README.md)).
+files (see [Reproduce the research](README.md)).
 
 ## Installed tools
 
