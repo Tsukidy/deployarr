@@ -160,3 +160,39 @@ async fn a_value_that_a_default_sets_is_checked() {
         api.assert_fails(None, error).await;
     }
 }
+
+#[tokio::test]
+async fn a_computer_name_that_windows_cannot_use_fails() {
+    let error = "`OSDComputerName` is not a computer name that Windows can use, because it holds only digits: \"12345\"";
+    let variables = one_var("OSDComputerName", "12345");
+    let api = Api::with_record("http-vars-name", END_STATE, variables).await;
+    api.assert_fails(Some("win_pe"), error).await;
+
+    let defaults = json!([
+        { "name": "EndState", "value": "ReadyToUse" },
+        { "name": "Site", "value": "LONDON" },
+        { "name": "OSDComputerName", "value": "%Site%-LAPTOP-042" },
+    ]);
+    let api = Api::with_record("http-vars-name-default", &defaults.to_string(), json!([])).await;
+    let error = "`OSDComputerName` is not a computer name that Windows can use, because it has more than 15 bytes: \"LONDON-LAPTOP-042\"";
+    api.assert_fails(Some("win_pe"), error).await;
+}
+
+#[tokio::test]
+async fn an_asterisk_in_a_record_clears_a_default_computer_name() {
+    let defaults = json!([
+        { "name": "EndState", "value": "ReadyToUse" },
+        { "name": "OSDComputerName", "value": "PC-042" },
+    ]);
+    let variables = one_var("OSDComputerName", "*");
+    let api = Api::with_record("http-vars-name-random", &defaults.to_string(), variables).await;
+
+    let (status, answer) = api.register_in(Some("win_pe")).await;
+
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(
+        var(&answer["registered"], "OSDComputerName").0,
+        &json!({ "scalar": "*" })
+    );
+    assert_eq!(api.stored().await, [("running".to_owned(), None)]);
+}
