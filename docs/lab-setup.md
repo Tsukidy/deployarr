@@ -16,7 +16,7 @@ Read a page by outline first and then by section. A how-to for the lab runs of a
 
 ## Old anchors
 
-The guide was one page, and issues and old comments link to its anchors. This table gives the page that now holds each of them. `python3 tools/doc_section.py docs/lab-setup.md <anchor>` reads the table and prints the section from its page. The variables of `vm.sh`, such as `LAB_DISK_BYTES`, were under `run-an-experiment` too, and [VM options](lab/vm-options.md) now holds them.
+The guide was one page, and issues and old comments link to its anchors. This table gives the page that now holds each of them. `python3 tools/doc_section.py docs/lab-setup.md <anchor>` reads the table and prints the section from its page. The variables of `vm.sh`, such as `LAB_DISK_BYTES`, were under `run-an-experiment` too, and [VM options](lab/vm-options.md) now holds them, with the steps that reset a VM. The steps that check a capture were there as well, and [Check and commit a capture](lab/pxe-experiment.md#check-and-commit-a-capture) now holds them.
 
 | Old anchor | Page |
 | --- | --- |

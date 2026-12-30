@@ -9,7 +9,7 @@ The [M1 check](../roadmap.md#m1-engine-and-agent-in-a-running-windows) and the [
 You need:
 
 - The lab network from [step 4](setup.md#4-start-the-lab-network). `vm.sh` connects the VM to the tap device that `up` creates.
-- The Windows 11 ISO from [step 6](windows-files.md#get-the-windows-files), with its SHA-256 checked.
+- The Windows 11 ISO from [step 6](windows-files.md#the-windows-11-iso-and-the-tftp-folders), with its SHA-256 checked.
 - The virtio-win ISO from [The virtio drivers](windows-files.md#the-virtio-drivers), with its SHA-256 checked. Setup reads the drivers from this ISO, which holds the virtio packages of the lab driver folder.
 - No PXE server on the bridge, such as the PXE prototype, the [lab check](setup.md#5-check-the-lab), or deployarr. Setup and its restarts run without `LAB_DISK_FIRST`, so `vm.sh` puts the network device ahead of the disk in the boot order. With a PXE server running, the VM then boots from the network instead of from Windows. The starts after the install set `LAB_DISK_FIRST=1`, as [Start the VM after the install](#start-the-vm-after-the-install) says, so the firmware tries the disk first. A PXE server on the bridge then does not take the boot from Windows (inferred, not run).
 
@@ -133,7 +133,7 @@ You need:
 
 ### Get the agent build
 
-The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.github/workflows/rust.yml`) builds `deployarr-agent.exe` in release mode, checks its imports with `cargo xtask agent-imports`, and uploads it as the `deployarr-agent` artifact. So the exe in the lab is the one whose imports CI checked, and the lab host needs no Windows toolchain. The BCD stores of [step 6](windows-files.md#get-the-windows-files) also come from a CI artifact.
+The agent for a lab run comes from CI. The Windows job of the Rust workflow (`.github/workflows/rust.yml`) builds `deployarr-agent.exe` in release mode, checks its imports with `cargo xtask agent-imports`, and uploads it as the `deployarr-agent` artifact. So the exe in the lab is the one whose imports CI checked, and the lab host needs no Windows toolchain. The BCD stores of [step 6](windows-files.md#the-windows-11-iso-and-the-tftp-folders) also come from a CI artifact.
 
 1. Find the successful Rust run of the commit under test. Put the full commit hash in place of `<commit>`:
 

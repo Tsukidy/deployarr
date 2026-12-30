@@ -4,7 +4,7 @@ This page lists the build order for deployarr. Each milestone ends in a check th
 
 ## Test lab
 
-From milestone 1 on, every check that needs a PC or a VM runs in a lab that the scripts in [`tools/lab/`](../tools/lab/) drive, as [Set up the PXE lab](lab-setup.md) says. M-A's checks, and other checks that need only containers, run in CI. The lab is a separate network, so a mistake cannot erase a real PC.
+From milestone 1 on, every check that needs a PC or a VM runs in a lab that the scripts in [`tools/lab/`](../tools/lab/) drive, as [Set up the PXE lab](lab/setup.md) says. M-A's checks, and other checks that need only containers, run in CI. The lab is a separate network, so a mistake cannot erase a real PC.
 
 - The lab host is a Linux machine with KVM. Hyper-V is not a lab host, for two reasons. The [M3 check](#m3-bare-metal-deployment-from-boot-media) needs a BIOS VM that finishes with Windows 11. Microsoft's page [Should I create a generation 1 or 2 virtual machine in Hyper-V?](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/plan/should-i-create-a-generation-1-or-2-virtual-machine-in-hyper-v) shows that a BIOS VM on Hyper-V is a generation 1 VM. The page marks Windows 11 as unsupported on generation 1. The [M6 check](#m6-drivers) needs virtio disk, network, and balloon devices. The page's device table lists no virtio device.
 - UEFI test VMs use QEMU with OVMF firmware that has Secure Boot on and Microsoft's keys enrolled. Legacy BIOS test VMs use SeaBIOS.

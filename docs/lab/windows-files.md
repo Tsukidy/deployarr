@@ -1,5 +1,7 @@
 # Get the Windows files
 
+This page says how to get the Windows 11, Windows 10, and Windows Server images and the virtio drivers, and how to build the TFTP folders. It is step 6 of [Set up the PXE lab](setup.md).
+
 The experiments serve Microsoft's boot programs and WinPE, and the repository never holds them.
 
 ## The Windows 11 ISO and the TFTP folders
@@ -14,7 +16,7 @@ The experiments serve Microsoft's boot programs and WinPE, and the repository ne
 	sha256sum ~/Downloads/<Windows ISO>.iso
 	```
 
-	Run this check before you build the TFTP folders in item 4. When an agent works on the lab host, the agent runs the check. The agent does not read the expected value from Microsoft's page. The person who gets the ISO copies the English 64-bit line and gives it to the agent. For the known ISO, `Windows11_Client_x64_en-us_26300_9457.iso`, the agent can compare against the SHA-256 in the table later in this step instead.
+	Run this check before you build the TFTP folders in item 4. When an agent works on the lab host, the agent runs the check. The agent does not read the expected value from Microsoft's page. The person who gets the ISO copies the English 64-bit line and gives it to the agent. For the known ISO, `Windows11_Client_x64_en-us_26300_9457.iso`, the agent can compare against the SHA-256 in the table later in this section instead.
 
 3. Download the BCD stores. In GitHub, open Actions, then the BCD workflow, and choose Run workflow on `main`. When the run finishes, download its `bcd-stores` artifact. The run from the pull request that added the stores also has one, until 2027-02-10: [run 43169481137](https://github.com/Tsukidy/deployarr/actions/runs/43169481137).
 4. Build the TFTP folders. Use the paths of your two downloads:
@@ -87,7 +89,7 @@ The Windows Server SHA-256 comes from a download of the file that `https://go.mi
 
 ## The virtio drivers
 
-The lab VMs have virtio disk and network devices. [Test lab](../roadmap.md#test-lab) says where their drivers come from. Until the [M6 check](../roadmap.md#m6-drivers), the M1 to M5 runs take them from the lab driver folder that the [M3 check](../roadmap.md#m3-bare-metal-deployment-from-boot-media) names. This step fills that folder. It also fills a folder of its own with the `Balloon` packages, for the virtio balloon device that `LAB_BALLOON=1` gives a UEFI VM ([`LAB_BALLOON`](vm-options.md#lab_balloon)). Only the M6 check uses them. The PXE experiments use neither folder.
+The lab VMs have virtio disk and network devices. [Test lab](../roadmap.md#test-lab) says where their drivers come from. Until the [M6 check](../roadmap.md#m6-drivers), the M1 to M5 runs take them from the lab driver folder that the [M3 check](../roadmap.md#m3-bare-metal-deployment-from-boot-media) names. This section fills that folder. It also fills a folder of its own with the `Balloon` packages, for the virtio balloon device that `LAB_BALLOON=1` gives a UEFI VM ([`LAB_BALLOON`](vm-options.md#lab_balloon)). Only the M6 check uses them. The PXE experiments use neither folder.
 
 The drivers come from the virtio-win project. Its [README](https://github.com/virtio-win/virtio-win-pkg-scripts/blob/master/README.md) links a stable ISO and says "The `stable` builds of virtio-win roughly correlate to what was shipped with the most recent Red Hat Enterprise Linux release." On 2026-12-10, the README's stable ISO link redirected to version 0.1.302, which the lab uses.
 

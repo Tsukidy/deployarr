@@ -1,6 +1,6 @@
 # Set up the PXE lab
 
-This page builds the lab that every lab run and PXE experiment uses. [Run the M1 and M2 checks](m1-m2-runs.md) says how to run those checks in it. It is a how-to for the lab host. The [Test lab](../roadmap.md#test-lab) section of the roadmap says what the lab must provide. Every step is safe to run again.
+This page builds the lab that every lab run and PXE experiment uses. It is a how-to for the lab host. [Run the M1 and M2 checks](m1-m2-runs.md) says how to run those checks in the lab. The [Test lab](../roadmap.md#test-lab) section of the roadmap says what the lab must provide. Every step is safe to run again.
 
 The lab has six VMs on an isolated bridge:
 
@@ -27,7 +27,7 @@ The lab host has a full GitHub login, so the cloud session limits in [GitHub fro
 - A CPU with every processor feature that the [Test lab](../roadmap.md#test-lab) section lists, such as SSE4.2 and PrefetchW. The VMs use the host's CPU model, and Windows 11 needs these features. The check in step 5 tests them.
 - 16 GB of memory and 100 GB of free disk. The check runs the six VMs at once. Each one only network-boots, so it gets the size that `WINPE_MEM_MIB=1024` and `WINPE_CORES=1` in `lab.conf` set. A VM that finishes a deployment takes 4096 MiB and 2 cores.
 - For the full check, 6 logical CPUs, as `nproc` counts them, and 8192 MiB of `MemTotal` in `/proc/meminfo`. That is 6 VMs of 1024 MiB and 1 core each, plus 2048 MiB for the host. [The limit on lab VMs](networks.md#the-limit-on-lab-vms) gives the rule. A smaller host can check fewer VMs at a time, such as with `sudo tools/lab/check.sh uefi`.
-- Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the page on Ubuntu 24.04.
+- Ubuntu 26.04 LTS, desktop or server. The steps ran on Ubuntu 26.04.1 LTS, and the scripts use its package versions and file paths. Nobody has run this version of the lab guide on Ubuntu 24.04.
 - An account that can run `sudo`.
 - About 10 GB of downloads for the PXE experiments, of which the Windows 11 ISO is 9 GB. The [Windows 10 and Windows Server images](windows-files.md#the-windows-10-and-windows-server-images) that the M3 check deploys add more, such as 6 GB for the Windows Server ISO. The [virtio drivers](windows-files.md#the-virtio-drivers) add a 0.9 GB ISO.
 
