@@ -81,11 +81,18 @@ fn option(mut options: &[u8], code: u8) -> Option<&[u8]> {
     }
 }
 
-/// The text up to the first NUL. Any device on the network can send a reply,
-/// so a control character, such as a line break, does not reach the log.
+/// The text up to the first NUL, with U+FFFD for each byte that is not
+/// printable ASCII. Any device on the network can send a reply, so nothing in
+/// it, such as a line break, can make the log look like it has another line.
 fn text(bytes: &[u8]) -> String {
-    let bytes = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
-    String::from_utf8_lossy(bytes).replace(char::is_control, "\u{FFFD}")
+    bytes
+        .iter()
+        .take_while(|&&byte| byte != 0)
+        .map(|&byte| match byte {
+            b' '..=b'~' => char::from(byte),
+            _ => char::REPLACEMENT_CHARACTER,
+        })
+        .collect()
 }
 
 /// The log line for the value that the agent read, or `None` for a PC that

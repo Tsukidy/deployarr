@@ -158,12 +158,18 @@ fn the_line_names_each_part_of_the_reply() {
     );
 }
 
+/// A line break, a line separator, and a right-to-left override could each
+/// make the line look like something else.
 #[test]
-fn a_control_character_does_not_reach_the_log() {
-    let line = line(Ok(Some(message("02", "a\r\nb", &[]))));
-    let line = line.expect("a reply").expect("a line");
-    assert!(!line.contains(char::is_control), "{line:?}");
-    assert!(line.contains("option 252 missing"), "{line:?}");
+fn only_printable_ascii_reaches_the_log() {
+    for boot_file in ["a\r\nb", "a\u{2028}b", "a\u{202E}b"] {
+        let line = line(Ok(Some(message("02", boot_file, &[]))));
+        let line = line.expect("a reply").expect("a line");
+        let allowed = |char| matches!(char, ' '..='~' | '\u{FFFD}');
+        assert!(line.chars().all(allowed), "{line:?}");
+        assert!(line.contains("boot file a\u{FFFD}"), "{line:?}");
+        assert!(line.contains("option 252 missing"), "{line:?}");
+    }
 }
 
 #[test]
