@@ -2,6 +2,9 @@ use deployarr_core::action::{DiskCheck, MemoryCheck, ProcessorCheck};
 
 use super::*;
 
+/// The number of `BusTypeUsb` in Windows' `STORAGE_BUS_TYPE`.
+const BUS_TYPE_USB: u32 = 7;
+
 /// The Windows 11 minimums, with every check in `mode`.
 fn checks(mode: CheckMode) -> ReadinessChecks {
     ReadinessChecks {
@@ -19,6 +22,7 @@ fn checks(mode: CheckMode) -> ReadinessChecks {
 
 fn internal(size_bytes: u64) -> Disk {
     Disk {
+        number: Some(0),
         size_bytes: Some(size_bytes),
         bus_type: Some(17),
         removable: Some(false),
@@ -151,18 +155,13 @@ fn a_disk_of_32_000_000_000_bytes_is_32_gb() {
 }
 
 #[test]
-fn the_disk_check_reads_the_first_disk_that_is_not_usb_and_not_removable() {
+fn the_disk_check_reads_the_only_disk_that_is_not_usb_and_not_removable() {
     let removable = Disk {
         removable: Some(true),
         ..internal(500 * GB)
     };
     assert_eq!(
-        disk_of(vec![
-            usb(500 * GB),
-            removable.clone(),
-            internal(20 * GB),
-            internal(500 * GB)
-        ]),
+        disk_of(vec![usb(500 * GB), removable.clone(), internal(20 * GB)]),
         (false, "20".to_owned())
     );
     assert_eq!(
@@ -175,22 +174,68 @@ fn the_disk_check_reads_the_first_disk_that_is_not_usb_and_not_removable() {
 #[test]
 fn a_disk_that_the_agent_could_not_read_makes_the_disk_unknown() {
     let unknown = (false, UNKNOWN.to_owned());
-    // The unread disk can be the first internal one.
+    // The unread disk can be a second internal one.
     assert_eq!(disk_of(vec![Disk::default(), internal(500 * GB)]), unknown);
+    assert_eq!(disk_of(vec![internal(500 * GB), Disk::default()]), unknown);
     let no_size = Disk {
         size_bytes: None,
         ..internal(0)
     };
     assert_eq!(disk_of(vec![no_size]), unknown);
-    // It comes after the first internal one, or it is known to be USB.
     let unread_usb = Disk {
         bus_type: Some(BUS_TYPE_USB),
         ..Disk::default()
     };
     assert_eq!(
-        disk_of(vec![unread_usb, internal(500 * GB), Disk::default()]),
+        disk_of(vec![unread_usb, internal(500 * GB)]),
         (true, "500".to_owned())
     );
+}
+
+/// The disk check of a PC with a disk of each size, in gigabytes, with the
+/// disk numbers from 0.
+fn disk_check(mode: CheckMode, sizes_gb: &[u64]) -> Checked {
+    let disks = (0..)
+        .zip(sizes_gb)
+        .map(|(number, size)| Disk {
+            number: Some(number),
+            ..internal(size * GB)
+        })
+        .collect();
+    let facts = Facts {
+        disks: Some(disks),
+        ..good_pc()
+    };
+    compare(&checks(mode), &facts)
+        .expect("every check is set")
+        .remove(1)
+}
+
+#[test]
+fn two_internal_disks_do_not_meet_the_disk_check_whatever_their_sizes_are() {
+    for sizes in [[500, 4000], [4000, 500], [20, 500], [20, 20]] {
+        let checked = disk_check(CheckMode::Fail, &sizes);
+        assert_eq!(checked.check, ReadinessCheck::Disk);
+        assert_eq!(checked.result, CheckResult::Failed);
+        assert_eq!(checked.found, "several");
+        assert_eq!(
+            checked.line(),
+            "the `disk` check failed: the required value is 64 GB, and the value found is several"
+        );
+        assert_eq!(
+            checked.targets,
+            [0, 1].map(|number| format!(
+                "possible target: disk {number}, {} GB, bus type 17 (NVMe)",
+                sizes[number]
+            ))
+        );
+        assert_eq!(
+            disk_check(CheckMode::Warn, &sizes).result,
+            CheckResult::Warned
+        );
+    }
+    let targets = disk_check(CheckMode::Fail, &[500]).targets;
+    assert_eq!(targets, [""; 0]);
 }
 
 /// The log lines of every check.

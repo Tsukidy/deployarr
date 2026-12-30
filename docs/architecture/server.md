@@ -320,7 +320,7 @@ A registration holds the PC's identity facts, and optionally its other facts and
     "memory_mib": 16384,
     "processor_cores": 10,
     "adapters": [{ "description": "Contoso Gigabit", "mac": "00:15:5D:01:02:03" }],
-    "disks": [{ "size_bytes": 512110190592, "bus_type": 17, "removable": false }],
+    "disks": [{ "number": 0, "size_bytes": 512110190592, "bus_type": 17, "removable": false }],
     "devices": [{ "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] }]
   }
 }
@@ -328,7 +328,7 @@ A registration holds the PC's identity facts, and optionally its other facts and
 
 - `environment` is `"win_pe"` or `"full_os"`, a running Windows. The agent of M2 sends neither `environment` nor `facts`, and its registration gets the same answer as before.
 - Each fact can be unknown. An unknown fact is `null` or left out. It differs from `false`, from empty text, and from an empty list. Each value of an adapter and of a disk can be unknown too.
-- `chassis_type` is `{"type": <number>}`, or `"absent"` when the SMBIOS table holds no type 3 structure for the PC itself. `firmware_type` is `"bios"` or `"uefi"`, `tpm_version` is `"1.2"` or `"2.0"`, and `secure_boot` is `true` when Secure Boot is on. `bus_type` is the number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB.
+- `chassis_type` is `{"type": <number>}`, or `"absent"` when the SMBIOS table holds no type 3 structure for the PC itself. `firmware_type` is `"bios"` or `"uefi"`, `tpm_version` is `"1.2"` or `"2.0"`, and `secure_boot` is `true` when Secure Boot is on. `bus_type` is the number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB. `number` is the disk number that Windows gave the disk when the agent registered, and a restart can change it. An agent from before the field leaves it out, which means unknown.
 - The body is at most 2 MiB, the limit of an event batch too (design decision). A larger one gets 413. A value of the wrong type or an unknown key gets 422 with the path of the value, such as `facts.disks[0].size_bytes`. Neither creates a deployment.
 - The server sets a variable for each fact that is one value, as [Fact variables](task-sequence-engine.md#fact-variables) says.
 - The deployment stores the facts and the environment as the registration that created it sent them, in the same transaction as the deployment. A registration that answers a running deployment, or an earlier Failed one, changes neither.

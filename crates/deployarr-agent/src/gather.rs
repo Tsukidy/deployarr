@@ -94,6 +94,8 @@ pub struct ReadDisk {
 /// What the agent read from an open disk.
 #[derive(Debug)]
 pub struct DiskReads {
+    /// The disk number, such as 0 for `PhysicalDrive0`.
+    pub number: io::Result<u32>,
     pub device: io::Result<StorageDevice>,
     pub size_bytes: io::Result<u64>,
 }
@@ -205,6 +207,7 @@ fn disk_fact(disk: ReadDisk, log: &mut dyn FnMut(&str)) -> Disk {
         log,
     );
     Disk {
+        number: known(format_args!("number of disk {path}"), reads.number, log),
         size_bytes: known(format_args!("size of disk {path}"), reads.size_bytes, log),
         bus_type: device.map(|device| device.bus_type),
         removable: device.map(|device| device.removable),

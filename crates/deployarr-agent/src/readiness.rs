@@ -8,13 +8,11 @@ use deployarr_core::action::{CheckMode, ReadinessCheck, ReadinessChecks};
 use deployarr_core::agent_api::{Disk, Facts, FirmwareType, TpmVersion};
 use deployarr_core::variable::VarName;
 
+use crate::disk::{self, GB, Target};
+
 #[cfg(test)]
 mod tests;
 
-/// The bytes of a decimal gigabyte, the unit of `DiskCheck::min_gb`.
-const GB: u64 = 1_000_000_000;
-/// The number of `BusTypeUsb` in Windows' `STORAGE_BUS_TYPE`.
-const BUS_TYPE_USB: u32 = 7;
 /// The value found of a fact that the agent could not read.
 const UNKNOWN: &str = "unknown";
 
@@ -51,6 +49,9 @@ pub struct Checked {
     pub required: String,
     /// The value that the PC has. Empty when the check is off.
     pub found: String,
+    /// One log line for each possible target, when the disk check found
+    /// several.
+    pub targets: Vec<String>,
     /// What follows a number in the log line, such as ` MiB`.
     unit: &'static str,
 }
@@ -147,6 +148,7 @@ pub fn compare(checks: &ReadinessChecks, facts: &Facts) -> Result<Vec<Checked>, 
                     result: CheckResult::Off,
                     required: String::new(),
                     found: String::new(),
+                    targets: Vec::new(),
                     unit: "",
                 });
             }
@@ -159,6 +161,7 @@ pub fn compare(checks: &ReadinessChecks, facts: &Facts) -> Result<Vec<Checked>, 
             result,
             required: measured.required,
             found: measured.found,
+            targets: measured.targets,
             unit: measured.unit,
         })
     };
@@ -174,6 +177,7 @@ struct Measured {
     met: bool,
     required: String,
     found: String,
+    targets: Vec<String>,
     unit: &'static str,
 }
 
@@ -182,6 +186,7 @@ fn at_least(min: u32, found: Option<u32>, unit: &'static str) -> Measured {
         met: found.is_some_and(|found| found >= min),
         required: min.to_string(),
         found: found.map_or_else(|| UNKNOWN.to_owned(), |found| found.to_string()),
+        targets: Vec::new(),
         unit,
     }
 }
@@ -191,6 +196,7 @@ fn equals(required: &str, found: Option<&str>) -> Measured {
         met: found == Some(required),
         required: required.to_owned(),
         found: found.unwrap_or(UNKNOWN).to_owned(),
+        targets: Vec::new(),
         unit: "",
     }
 }
@@ -198,42 +204,27 @@ fn equals(required: &str, found: Option<&str>) -> Measured {
 /// The size found is in whole gigabytes, rounded down. That never changes the
 /// result, because the minimum is a whole number of gigabytes.
 fn disk(min_gb: u32, disks: Option<&[Disk]>) -> Measured {
-    let target = disks.map_or(Target::Unknown, first_internal);
-    let size_gb = match target {
-        Target::Disk(disk) => disk.size_bytes.map(|bytes| bytes / GB),
-        Target::NoDisk | Target::Unknown => None,
+    let target = disk::target(disks);
+    let size_gb = match &target {
+        Target::One(disk) => disk.size_bytes.map(|bytes| bytes / GB),
+        Target::NoDisk | Target::Several(_) | Target::Unknown => None,
     };
     Measured {
         met: size_gb.is_some_and(|size| size >= u64::from(min_gb)),
         required: min_gb.to_string(),
-        found: match (size_gb, target) {
+        found: match (size_gb, &target) {
             (Some(size), _) => size.to_string(),
             (None, Target::NoDisk) => "none".to_owned(),
-            (None, _) => UNKNOWN.to_owned(),
+            (None, Target::Several(_)) => "several".to_owned(),
+            (None, Target::One(_) | Target::Unknown) => UNKNOWN.to_owned(),
+        },
+        targets: match target {
+            Target::Several(disks) => disks
+                .into_iter()
+                .map(|disk| format!("possible target: {}", disk::describe(disk)))
+                .collect(),
+            _ => Vec::new(),
         },
         unit: " GB",
     }
-}
-
-/// What `DiskSelector::FirstInternal` picks from a list of disks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target<'a> {
-    Disk(&'a Disk),
-    /// Every disk is a USB disk or removable, or the list is empty.
-    NoDisk,
-    /// The bus type or the removable flag of a disk is unknown, and that disk
-    /// can be the one to pick.
-    Unknown,
-}
-
-/// The first disk that is neither a USB disk nor removable.
-fn first_internal(disks: &[Disk]) -> Target<'_> {
-    disks
-        .iter()
-        .find_map(|disk| match (disk.bus_type, disk.removable) {
-            (Some(BUS_TYPE_USB), _) | (_, Some(true)) => None,
-            (Some(_), Some(false)) => Some(Target::Disk(disk)),
-            (None, _) | (_, None) => Some(Target::Unknown),
-        })
-        .unwrap_or(Target::NoDisk)
 }

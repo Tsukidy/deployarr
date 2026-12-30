@@ -79,6 +79,20 @@ fn an_unknown_fact_differs_from_a_false_or_an_empty_one() {
     }
 }
 
+/// An agent from before the disk number sends none.
+#[test]
+fn a_disk_without_a_number_still_parses() {
+    let facts = |disk: &str| {
+        let facts = format!(r#"{{"disks": [{disk}]}}"#);
+        let facts: Facts = serde_json::from_str(&facts).unwrap();
+        facts.disks.unwrap().remove(0)
+    };
+    let mut disk = facts(r#"{"size_bytes": 500, "bus_type": 17, "removable": false}"#);
+    assert_eq!((disk.number, disk.size_bytes), (None, Some(500)));
+    disk.number = Some(1);
+    assert_eq!(facts(&serde_json::to_string(&disk).unwrap()), disk);
+}
+
 #[test]
 fn a_registration_with_no_facts_is_written_as_the_m2_agent_writes_it() {
     let text = r#"{"identity":[{"kind":"mac","value":"00:15:5D:01:02:03"}]}"#;

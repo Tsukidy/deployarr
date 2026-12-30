@@ -198,7 +198,7 @@ async fn a_late_call_on_a_deleted_deployment_gets_401() {
 async fn a_registration_that_would_store_over_8_mib_is_refused() {
     assert_eq!(DEPLOYMENT_LIMIT, 8 * 1024 * 1024);
     let api = Api::with_record("http-limits-registration", "[]", json!([])).await;
-    // The server stores each empty disk as three unknown values.
+    // The server stores each empty disk as four unknown values.
     let empty_disks = |count: usize| {
         let mut facts = every_fact();
         facts["disks"] = json!(vec![json!({}); count]);

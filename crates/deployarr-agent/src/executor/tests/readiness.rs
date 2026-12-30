@@ -26,6 +26,7 @@ fn small_pc(log: &mut dyn FnMut(&str)) -> Gathered {
         facts: Facts {
             memory_mib: Some(2048),
             disks: Some(vec![Disk {
+                number: Some(0),
                 size_bytes: Some(32_000_000_000),
                 bus_type: Some(17),
                 removable: Some(false),
@@ -37,6 +38,25 @@ fn small_pc(log: &mut dyn FnMut(&str)) -> Gathered {
         },
         ..Gathered::default()
     }
+}
+
+/// A PC that meets every check but the disk check, because it has two internal
+/// disks.
+fn two_disk_pc(_: &mut dyn FnMut(&str)) -> Gathered {
+    let disk = |number, size_bytes, bus_type| Disk {
+        number: Some(number),
+        size_bytes: Some(size_bytes),
+        bus_type: Some(bus_type),
+        removable: Some(false),
+    };
+    let mut gathered = small_pc(&mut |_| ());
+    gathered.facts.memory_mib = Some(4096);
+    gathered.facts.secure_boot = Some(true);
+    gathered.facts.disks = Some(vec![
+        disk(0, 500_000_000_000, 17),
+        disk(1, 4_000_000_000_000, 11),
+    ]);
+    gathered
 }
 
 /// Runs one `CheckReadiness` step, node 2, on the PC of `gather`. The memory
@@ -119,6 +139,37 @@ fn a_check_that_is_off_does_not_fail_the_step() {
     assert_eq!(stop, Stop::Finished, "{events:#?}");
     assert_eq!(lines(&events, Severity::Warning), [SECURE_BOOT_LINE]);
     assert_variable(&state, "_ReadinessMemory", "off");
+}
+
+const TWO_DISKS_LINES: [&str; 3] = [
+    "the `disk` check failed: the required value is 32 GB, and the value found is several",
+    "possible target: disk 0, 500 GB, bus type 17 (NVMe)",
+    "possible target: disk 1, 4000 GB, bus type 11 (SATA)",
+];
+
+#[test]
+fn two_internal_disks_fail_the_step_and_the_reason_lists_both() {
+    let (stop, state, events) = check(two_disk_pc, "fail", "fail");
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(
+        state.last.as_ref().map(|last| &last.outcome),
+        Some(&StepOutcome::Failed(StepFailure::Reason {
+            code: E_FAIL.0,
+            reason: TWO_DISKS_LINES.join(". "),
+        }))
+    );
+    assert_eq!(errors(&events), TWO_DISKS_LINES);
+    assert_variable(&state, "_ReadinessDisk", "failed");
+    assert_variable(&state, "_ReadinessDiskFound", "several");
+}
+
+#[test]
+fn two_internal_disks_in_warn_mode_log_a_warning_and_the_step_succeeds() {
+    let (stop, state, events) = check(two_disk_pc, "warn", "warn");
+    assert_eq!(stop, Stop::Finished, "{events:#?}");
+    assert_eq!(lines(&events, Severity::Warning), TWO_DISKS_LINES);
+    assert_variable(&state, "_ReadinessDisk", "warned");
+    assert_variable(&state, "_ReadinessDiskFound", "several");
 }
 
 /// The runner has cores, so the step has read the real facts.
