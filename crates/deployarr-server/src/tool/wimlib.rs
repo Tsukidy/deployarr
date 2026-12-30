@@ -59,6 +59,23 @@ pub(crate) async fn file_size(
         .with_context(|| format!("`wimlib-imagex dir` gave no size for `{path}`: {entry}"))
 }
 
+/// Whether the first image of the WIM file at `wim` holds a file or a folder at
+/// `path`, in any letter case.
+pub(crate) async fn exists(program: &Path, wim: &Path, path: &str) -> anyhow::Result<bool> {
+    Ok(dir(program, wim, path, &["--one-file-only"])
+        .await?
+        .is_some())
+}
+
+/// The path of each file and folder at and below `path`, in any letter case,
+/// in the first image of the WIM file at `wim`. Empty when the image holds
+/// nothing there. The tool separates the parts of a path with `\` on Windows
+/// and with `/` elsewhere.
+pub(crate) async fn list(program: &Path, wim: &Path, path: &str) -> anyhow::Result<Vec<String>> {
+    let paths = dir(program, wim, path, &[]).await?.unwrap_or_default();
+    Ok(paths.lines().map(Into::into).collect())
+}
+
 /// What `wimlib-imagex dir` writes about `path` in the first image of the WIM
 /// file at `wim`, or `None` when the image holds nothing there.
 async fn dir(

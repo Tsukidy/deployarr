@@ -49,7 +49,7 @@ tpm_2_0 = "warn"
   - `uefi`, `tpm_2_0`, and `secure_boot` are each a mode. A mode is `"fail"`, `"warn"`, or `"off"`.
   - A check that the file leaves out keeps the value that the server ships with.
   - The server reads the file at its start, so a change takes effect at the next start.
-- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import that cannot start it answers with an error that names this key.
+- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import that cannot start it answers with an error that names this key.
 - An unknown key at any level, a readiness check without its minimum or its mode, a value of the wrong type, a name that is neither a DNS name nor an IP address, or a `server_url` that breaks its rule stops the start.
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
@@ -82,6 +82,8 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `GET /api/v1/admin/os-images` | Each stored OS image as `{"name", "edition_id", "installation_type", "build", "sha256", "size", "recovery_partition_size", "imported_at"}`, by name. See [OS images](#os-images). |
 | `POST /api/v1/admin/os-images/editions` | The editions of the WIM or ESD file that the body names, as `{"editions": [...]}`. See [OS images](#os-images) for the body and each error. |
 | `POST /api/v1/admin/os-images/import` | Imports the editions that the body names, and answers when the import ends, with what became of each one. See [OS images](#os-images). |
+| `GET /api/v1/admin/winpe-bases` | Each stored WinPE base as `{"name", "arch", "version", "report", "sha256", "size", "imported_at"}`, by name. See [WinPE bases](#winpe-bases). |
+| `POST /api/v1/admin/winpe-bases/import` | Imports the WIM file that the body names as a WinPE base, and answers when the import ends. See [WinPE bases](#winpe-bases). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
@@ -147,6 +149,32 @@ An admin imports the editions of a WIM or ESD file on the server host. [OS image
 - 422 with `{"unreadable": {"path", "message"}}` when the body does not parse. 422 with `{"refused": {"path", "message"}}` when the path is not absolute, the file is no readable image, an index is not in the file, or two editions have one name. `path` names the field, such as `path` or `editions[1].index`. The message holds the tool's output when `wimlib-imagex` refused the file.
 - 500 with `{"failed": {"message"}}` when the server cannot run `wimlib-imagex`. The message says how to fix it.
 - With a 422 or a 500, the server stored nothing.
+
+### WinPE bases
+
+An admin imports a WIM file on the server host as a WinPE base. [Boot image](boot-image.md#boot-image) gives the rules of an import and the reasons.
+
+`POST /api/v1/admin/winpe-bases/import` takes the file's absolute path and the name of the base, such as `{"path": "/srv/winpe.wim", "name": "adk-26100"}`. It answers 200 with the base, as the list writes it:
+
+```json
+{
+  "name": "adk-26100",
+  "arch": "x64",
+  "version": "10.0.26100",
+  "report": {
+    "bootmgfw_ex": true,
+    "fonts_ex": true,
+    "optional_components": ["WinPE-NetFx", "WinPE-WMI"]
+  },
+  "sha256": "fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197",
+  "size": 340134390,
+  "imported_at": 1798614386
+}
+```
+
+- `arch` is always `x64`, because the server refuses any other. `bootmgfw_ex` says whether the base holds `Windows\Boot\EFI_EX\bootmgfw_EX.efi`, and `fonts_ex` whether it holds `Windows\Boot\Fonts_EX`. `sha256` and `size` are those of the file in the [content store](#content-store), which is the imported file byte for byte.
+- 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable image, its first image is outside the WinPE set, or its data is damaged. `path` names the field. For an image outside the set, the message names the architecture, the version with its build, and the installation type that the server found.
+- The other answers, and what a closed connection does, are those of an [OS image](#os-images) import. With a 422 or a 500, the server stored nothing.
 
 ### Pre-staged records
 
@@ -327,6 +355,7 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 - A `ContentRef` names a file in the content library, and planning a deployment resolves it ([Owner input on #7, Q3](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The library is the `content_library` table. It maps each name to the SHA-256 and size of a blob. An upload under a name that the library holds points the name at the new blob, and the old blob stays (design decision).
 - `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. [Registration](#registration) keeps the manifest with the deployment in the `deployment_content` table, so a later upload under the same name does not change it. The agent reads only the blobs of its own deployment's manifest ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
 - An import of an [OS image](os-images.md#os-images) also puts each exported WIM in the store. `wimlib-imagex` writes it to `content/tmp/`, and the server hashes it, flushes it, and renames it as it does an upload. The `os_images` table names the blob, not the content library.
+- An import of a [WinPE base](boot-image.md#boot-image) puts a copy of the file in the store in the same way, and the `winpe_bases` table names the blob.
 - The server never deletes a blob yet.
 
 ## Agent config file

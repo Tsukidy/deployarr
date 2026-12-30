@@ -1,4 +1,5 @@
-//! Tests of the import, which send requests to the router.
+//! Tests of the import, which send requests to the router. The tests of the
+//! WinPE bases use the same helpers.
 //!
 //! Each test in [`with_each_tool`]'s list runs with the fake
 //! `wimlib-imagex`, on each OS. On Linux it also runs with the real one, on
@@ -24,22 +25,22 @@ use crate::http::{self, AppState};
 use crate::monitor;
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
 
-const LOOPBACK: &str = "127.0.0.1:50000";
-const REMOTE: &str = "192.0.2.7:50000";
-const ADMIN: &str = "/api/v1/admin";
+pub(crate) const LOOPBACK: &str = "127.0.0.1:50000";
+pub(crate) const REMOTE: &str = "192.0.2.7:50000";
+pub(crate) const ADMIN: &str = "/api/v1/admin";
 
 /// The values of one edition in a test's image file. An element whose value
 /// is `None` is left out.
 #[derive(Debug, Clone, Copy)]
-struct Edition {
-    name: &'static str,
-    edition_id: Option<&'static str>,
-    installation_type: Option<&'static str>,
-    arch: Option<&'static str>,
-    version: Option<[&'static str; 3]>,
+pub(crate) struct Edition {
+    pub(crate) name: &'static str,
+    pub(crate) edition_id: Option<&'static str>,
+    pub(crate) installation_type: Option<&'static str>,
+    pub(crate) arch: Option<&'static str>,
+    pub(crate) version: Option<[&'static str; 3]>,
 }
 
-const PRO: Edition = Edition {
+pub(crate) const PRO: Edition = Edition {
     name: "Windows 11 Pro",
     edition_id: Some("Professional"),
     installation_type: Some("Client"),
@@ -58,7 +59,7 @@ const NO_EDITION_ID: Edition = Edition {
     version: Some(["10", "0", "19041"]),
     ..PRO
 };
-const WINPE: Edition = Edition {
+pub(crate) const WINPE: Edition = Edition {
     name: "Windows PE",
     edition_id: Some("WindowsPE"),
     installation_type: Some("WindowsPE"),
@@ -69,7 +70,7 @@ const WINDOWS_8_1: Edition = Edition {
     version: Some(["6", "3", "9600"]),
     ..PRO
 };
-const ARM64: Edition = Edition {
+pub(crate) const ARM64: Edition = Edition {
     name: "Windows 11 Pro ARM",
     arch: Some("12"),
     ..PRO
@@ -102,14 +103,14 @@ impl Edition {
 
 /// The `wimlib-imagex` that a test runs.
 #[derive(Debug, Clone, Copy)]
-enum Tool {
+pub(crate) enum Tool {
     Fake,
     #[cfg(target_os = "linux")]
     Wimlib,
 }
 
 impl Tool {
-    fn program(self) -> PathBuf {
+    pub(crate) fn program(self) -> PathBuf {
         match self {
             Self::Fake => fake_wimlib_imagex(),
             #[cfg(target_os = "linux")]
@@ -120,7 +121,7 @@ impl Tool {
     /// Writes an image file with `editions` at `file`, and damages the data
     /// of the first one. The real file is LZX, whose export does not check
     /// the data.
-    fn write_damaged_image(self, file: &Path, editions: &[Edition]) {
+    pub(crate) fn write_damaged_image(self, file: &Path, editions: &[Edition]) {
         match self {
             Self::Fake => write_xml(file, editions, "<DAMAGED/>"),
             #[cfg(target_os = "linux")]
@@ -158,7 +159,7 @@ impl Tool {
 
     /// Writes an image file at `file` whose one image is `edition` and holds
     /// `files`, each a path and its size in bytes.
-    fn write_files(self, file: &Path, edition: Edition, files: &[(&str, usize)]) {
+    pub(crate) fn write_files(self, file: &Path, edition: Edition, files: &[(&str, usize)]) {
         match self {
             Self::Fake => {
                 let files: String = files
@@ -212,7 +213,7 @@ fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
 }
 
 /// Writes the fake tool's image file. `first` goes in the first image's XML.
-fn write_xml(file: &Path, editions: &[Edition], first: &str) {
+pub(crate) fn write_xml(file: &Path, editions: &[Edition], first: &str) {
     let mut xml = "\u{feff}<WIM><TOTALBYTES>1</TOTALBYTES>".to_owned();
     for (at, edition) in editions.iter().enumerate() {
         let index = at + 1;
@@ -253,18 +254,20 @@ macro_rules! with_each_tool {
         mod fake {
             $(#[tokio::test]
             async fn $name() {
-                super::$name(super::Tool::Fake).await;
+                super::$name($crate::os_images::tests::Tool::Fake).await;
             })*
         }
         #[cfg(target_os = "linux")]
         mod wimlib {
             $(#[tokio::test]
             async fn $name() {
-                super::$name(super::Tool::Wimlib).await;
+                super::$name($crate::os_images::tests::Tool::Wimlib).await;
             })*
         }
     };
 }
+
+pub(crate) use with_each_tool;
 
 with_each_tool! {
     the_editions_route_lists_each_edition_with_its_values
@@ -280,16 +283,16 @@ with_each_tool! {
     a_damaged_edition_keeps_the_stored_image_and_the_others_import
 }
 
-struct Api {
-    dir: TestDir,
-    pool: SqlitePool,
-    store: Store,
+pub(crate) struct Api {
+    pub(crate) dir: TestDir,
+    pub(crate) pool: SqlitePool,
+    pub(crate) store: Store,
     program: PathBuf,
     router: Router,
 }
 
 impl Api {
-    async fn new(program: PathBuf) -> Self {
+    pub(crate) async fn new(program: PathBuf) -> Self {
         let dir = TestDir::create("os-images");
         let pool = db::open(dir.path()).await.unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -313,7 +316,7 @@ impl Api {
         }
     }
 
-    fn importer(&self) -> Importer<'_> {
+    pub(crate) fn importer(&self) -> Importer<'_> {
         Importer {
             pool: &self.pool,
             store: &self.store,
@@ -322,20 +325,25 @@ impl Api {
     }
 
     /// Writes an image file with `editions`, and returns its path.
-    fn image(&self, tool: Tool, name: &str, editions: &[Edition]) -> PathBuf {
+    pub(crate) fn image(&self, tool: Tool, name: &str, editions: &[Edition]) -> PathBuf {
         let file = self.dir.path().join(name);
         tool.write_image(&file, editions);
         file
     }
 
-    async fn send(&self, method: Method, uri: &str, body: &Value) -> (StatusCode, Value) {
+    pub(crate) async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
         let (status, body) = self
             .send_as(method, uri, body, LOOPBACK, "application/json")
             .await;
         (status, serde_json::from_str(&body).expect("a JSON answer"))
     }
 
-    async fn send_as(
+    pub(crate) async fn send_as(
         &self,
         method: Method,
         uri: &str,
@@ -398,11 +406,11 @@ impl Api {
     }
 
     /// How many files the store's temporary folder holds.
-    fn temporary_files(&self) -> usize {
+    pub(crate) fn temporary_files(&self) -> usize {
         self.files_in("content/tmp")
     }
 
-    fn blobs(&self) -> usize {
+    pub(crate) fn blobs(&self) -> usize {
         self.files_in("content/blobs")
     }
 
