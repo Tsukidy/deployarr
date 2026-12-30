@@ -1,4 +1,4 @@
-# Reproduce the MDT research
+# Reproduce the research
 
 This page is for every agent that downloads, unpacks, or decompiles a research source. Set `SCRATCH` to a directory outside the repository, and run the scripts from the repository root.
 
@@ -15,6 +15,8 @@ This page is for every agent that downloads, unpacks, or decompiles a research s
 | Windows Server 2016 evaluation ISO, English (`Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO`) | `https://go.microsoft.com/fwlink/p/?LinkID=2195174` | `1ce702a578a3cb1ac3d14873980838590f06d5b7101c5daaccbac9d73f1fb50f` |
 
 The research on `iswalnum` reads `msvcr120.dll` from the MDT 8450 installer ([MDT 8450 sources](../../docs/research/mdt-8450-binaries.md#sources)). The research on the `PROCESS` environment reads the `WinPE-Scripting` package from the WinPE add-on, as [The WinPE-Scripting package](#the-winpe-scripting-package) says. Neither is a new source.
+
+Two other tables list more sources. [Windows images](#windows-images) gives the links that its script starts from, and [Virtio INF search](#virtio-inf-search) gives the Windows Server 2025 ISO and the Windows 10 22H2 and Windows 11 24H2 ESDs with their hashes.
 
 The MDT 8456 installer is gone. Its download link returned HTTP 404 on 2026-11-11. The DeployShared copy of the 8450 scripts matches the 8450 installer's scripts file for file.
 
