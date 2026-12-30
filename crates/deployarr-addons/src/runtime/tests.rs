@@ -297,6 +297,40 @@ async fn a_start_function_that_loops_ends_at_the_deadline_too() {
     assert_eq!(ended, Err(CallError::Timeout));
 }
 
+/// The epoch alone ends a looping guest, with no `tokio` timeout around it.
+#[tokio::test]
+async fn the_epoch_traps_a_looping_guest_past_its_deadline() {
+    let _machine = MACHINE.read().await;
+    let guest = Guest::start();
+    let slot = Arc::clone(&guest.add_on.slots).try_acquire_owned().unwrap();
+    let deadline = Instant::now() + Duration::from_millis(100);
+    let mut store = guest.runtime.store(deadline, slot);
+    let component = guest.add_on.component.clone();
+    let looping = guest.runtime.handle.spawn(async move {
+        let instance = component.instantiate_async(&mut store).await?;
+        let spin = instance.get_typed_func::<(), (u32,)>(&mut store, "spin")?;
+        spin.call_async(&mut store, ()).await
+    });
+    let ended = timeout(LONG, looping).await.expect("the guest loops on");
+    let error = ended.unwrap().unwrap_err();
+    assert_eq!(error.downcast_ref(), Some(&Trap::Interrupt));
+}
+
+/// The timing test passes when calls share the server's threads, because
+/// looping guests yield. The attack run in the Runtime section of
+/// `docs/architecture/add-ons.md` shows why they must not.
+#[tokio::test]
+async fn a_call_and_its_driver_work_run_on_the_hosts_own_threads() {
+    let _machine = MACHINE.read().await;
+    let guest = Guest::start();
+    let name = || std::thread::current().name().map(str::to_owned);
+    let names = guest.runtime.call(&guest.add_on, LONG, move |store, _| {
+        Box::pin(async move { Ok((name(), store.data().blocking_driver(LONG, name).await?)) })
+    });
+    let own = Some("add-on".to_owned());
+    assert_eq!(names.await, Ok((own.clone(), Ok(own))));
+}
+
 /// More failed calls than there are slots, of each kind.
 #[tokio::test]
 async fn no_failed_call_disables_an_add_on() {
@@ -502,6 +536,36 @@ async fn the_wrapper_stops_waiting_at_its_own_limit() {
     assert_eq!(ended, Ok(TIMED_OUT));
     let ended = guest.call(LONG, "block", (1_u32, 60_000_u32)).await;
     assert_eq!(ended, Ok(DONE));
+}
+
+/// A slot bounds the calls. This bounds what one call can leave running.
+#[tokio::test]
+async fn a_call_starts_no_driver_work_while_its_earlier_work_blocks() {
+    let _machine = MACHINE.read().await;
+    let guest = Guest::start();
+    let gate = Arc::clone(&guest.gate);
+    let ended = guest.runtime.call(&guest.add_on, LONG, |store, _| {
+        Box::pin(async move {
+            let mut ended = Vec::new();
+            for limit in [Duration::from_secs(2), Duration::from_millis(50)] {
+                let passed = Arc::clone(&gate);
+                let work = store.data().blocking_driver(limit, move || passed.pass());
+                ended.push(work.await?);
+            }
+            gate.open();
+            let passed = Arc::clone(&gate);
+            let work = store.data().blocking_driver(LONG, move || passed.pass());
+            ended.push(work.await?);
+            Ok(ended)
+        })
+    });
+    let ended = timeout(2 * LONG, ended).await.expect("the call hangs");
+    assert_eq!(
+        ended,
+        Ok(vec![Err(DriverTimeout), Err(DriverTimeout), Ok(())])
+    );
+    // The second never started.
+    assert_eq!(guest.gate.entered.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

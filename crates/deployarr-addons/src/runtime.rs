@@ -129,6 +129,7 @@ impl Runtime {
             &self.engine,
             CallState {
                 slot: Arc::new(slot),
+                driver: Arc::new(Semaphore::new(1)),
                 budget: Budget::default(),
                 wasi: wasi_context(),
                 resources,
@@ -244,6 +245,8 @@ impl std::error::Error for CallError {}
 pub struct CallState {
     /// The call's slot. Driver work holds a clone.
     slot: Arc<OwnedSemaphorePermit>,
+    /// Holds one permit, for the driver work that runs now.
+    driver: Arc<Semaphore>,
     budget: Budget,
     wasi: WasiCtx,
     resources: ResourceTable,
@@ -255,9 +258,10 @@ impl CallState {
     /// ends at its deadline.
     ///
     /// `tokio` cannot stop work that has started, so the work can outlive
-    /// the call. It holds the call's slot until it ends, so a guest that
-    /// keeps timing out cannot pile up threads. Work that has not started
-    /// when the wait ends never starts.
+    /// the call. It holds the call's slot until it ends, and one call runs one
+    /// piece of work at a time. So a guest that keeps timing out cannot pile
+    /// up threads. The wait for the call's earlier work counts against
+    /// `limit`. Work that has not started when the wait ends never starts.
     pub fn blocking_driver<T, F>(
         &self,
         limit: Duration,
@@ -268,16 +272,21 @@ impl CallState {
         F: FnOnce() -> T + Send + 'static,
     {
         let slot = Arc::clone(&self.slot);
+        let driver = Arc::clone(&self.driver);
         async move {
             // The set aborts its task when this future ends or is dropped.
             let mut task = JoinSet::new();
-            task.spawn_blocking(move || {
-                let _slot = slot;
-                work()
+            let done = timeout(limit, async {
+                let turn = driver.acquire_owned().await?;
+                task.spawn_blocking(move || {
+                    let _held = (slot, turn);
+                    work()
+                });
+                let done = task.join_next().await.expect("the set holds one task");
+                Ok(done?)
             });
-            match timeout(limit, task.join_next()).await {
-                Ok(Some(done)) => Ok(Ok(done?)),
-                Ok(None) => unreachable!("the set holds one task"),
+            match done.await {
+                Ok(done) => done.map(Ok),
                 Err(_) => Ok(Err(DriverTimeout)),
             }
         }
