@@ -94,11 +94,13 @@ pub struct Imported {
     pub result: Outcome,
 }
 
+/// What became of a part of an import: an edition, or one of the other parts of
+/// an [ISO](crate::isos).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Outcome {
+pub enum Outcome<T = OsImage> {
     /// The server stored the image.
-    Imported(OsImage),
+    Imported(T),
     /// The edition is outside the installed set. The message is an
     /// [`ImageRefusal`]'s.
     Refused { message: String },
@@ -233,18 +235,7 @@ impl Importer<'_> {
         now: OffsetDateTime,
         checkpoint: &mut (dyn FnMut() + Send),
     ) -> Result<Vec<Imported>, ImportError> {
-        if choices.is_empty() {
-            return Err(refuse("editions", "the import names no edition"));
-        }
-        let mut names = BTreeSet::new();
-        for (at, choice) in choices.iter().enumerate() {
-            if !names.insert(&choice.name) {
-                return Err(refuse(
-                    format!("editions[{at}].name"),
-                    format!("two editions have the name `{}`", choice.name),
-                ));
-            }
-        }
+        check_choices(choices)?;
         let images = self.read(source).await?;
         let mut chosen = Vec::with_capacity(choices.len());
         for (at, choice) in choices.iter().enumerate() {
@@ -363,24 +354,7 @@ impl Importer<'_> {
 
     /// Reads the images that the XML of the file at `source` lists.
     pub(crate) async fn read(&self, source: &Path) -> Result<Vec<SourceImage>, ImportError> {
-        // The server's working folder means nothing to an admin. An absolute
-        // path also never reads as an option of the tool.
-        if !source.is_absolute() {
-            return Err(refuse(
-                "path",
-                "the path of an image file on the server host is absolute",
-            ));
-        }
-        match tokio::fs::metadata(source).await {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err(refuse("path", format!("{} is no file", source.display()))),
-            Err(error) => {
-                return Err(refuse(
-                    "path",
-                    format!("the server cannot read {}: {error}", source.display()),
-                ));
-            }
-        }
+        check_source(source).await?;
         let xml = self.store.temp_file();
         let mut option = std::ffi::OsString::from("--extract-xml=");
         option.push(xml.path());
@@ -407,6 +381,43 @@ impl Importer<'_> {
                 format!("the XML of {} does not read: {error:#}", source.display()),
             )
         })
+    }
+}
+
+/// Refuses the choices of an import when there are none or two have one name.
+pub(crate) fn check_choices(choices: &[Choice]) -> Result<(), ImportError> {
+    if choices.is_empty() {
+        return Err(refuse("editions", "the import names no edition"));
+    }
+    let mut names = BTreeSet::new();
+    for (at, choice) in choices.iter().enumerate() {
+        if !names.insert(&choice.name) {
+            return Err(refuse(
+                format!("editions[{at}].name"),
+                format!("two editions have the name `{}`", choice.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a path that is not absolute or that names no file.
+pub(crate) async fn check_source(source: &Path) -> Result<(), ImportError> {
+    // The server's working folder means nothing to an admin. An absolute
+    // path also never reads as an option of the tool.
+    if !source.is_absolute() {
+        return Err(refuse(
+            "path",
+            "the path of an image file on the server host is absolute",
+        ));
+    }
+    match tokio::fs::metadata(source).await {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(refuse("path", format!("{} is no file", source.display()))),
+        Err(error) => Err(refuse(
+            "path",
+            format!("the server cannot read {}: {error}", source.display()),
+        )),
     }
 }
 

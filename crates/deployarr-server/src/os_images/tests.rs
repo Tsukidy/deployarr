@@ -49,7 +49,7 @@ pub(crate) const PRO: Edition = Edition {
     arch: Some("9"),
     version: Some(["10", "0", "26100"]),
 };
-const SERVER_CORE: Edition = Edition {
+pub(crate) const SERVER_CORE: Edition = Edition {
     name: "Windows Server 2025 Standard",
     edition_id: Some("ServerStandard"),
     installation_type: Some("Server Core"),
@@ -149,7 +149,7 @@ impl Tool {
 
     /// Writes an image file with `editions` at `file`. A `.esd` file from
     /// the real tool is solid and LZMS.
-    fn write_image(self, file: &Path, editions: &[Edition]) {
+    pub(crate) fn write_image(self, file: &Path, editions: &[Edition]) {
         match self {
             Self::Fake => write_xml(file, editions, ""),
             #[cfg(target_os = "linux")]
@@ -295,6 +295,10 @@ pub(crate) struct Api {
 
 impl Api {
     pub(crate) async fn new(program: PathBuf) -> Self {
+        Self::with_seven_zip(program, "7z".into()).await
+    }
+
+    pub(crate) async fn with_seven_zip(program: PathBuf, seven_zip: PathBuf) -> Self {
         let dir = TestDir::create("os-images");
         let pool = db::open(dir.path()).await.unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -309,6 +313,7 @@ impl Api {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: program.clone(),
+            seven_zip,
             local_admin: LocalAdmin::default(),
         });
         Self {
@@ -385,7 +390,7 @@ impl Api {
             .await
     }
 
-    async fn list(&self) -> Vec<Value> {
+    pub(crate) async fn list(&self) -> Vec<Value> {
         let (status, list) = self
             .send(Method::GET, &format!("{ADMIN}/os-images"), &Value::Null)
             .await;
@@ -396,7 +401,7 @@ impl Api {
     /// The names of the editions in the blob that `image`, an entry of the
     /// list, names. Checks that the blob has the hash and size that the
     /// entry gives.
-    async fn blob_editions(&self, image: &Value) -> Vec<String> {
+    pub(crate) async fn blob_editions(&self, image: &Value) -> Vec<String> {
         let sha256: Sha256 = image["sha256"].as_str().unwrap().parse().unwrap();
         let path = self.store.path(&sha256);
         let bytes = std::fs::read(&path).unwrap();

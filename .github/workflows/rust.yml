@@ -46,12 +46,14 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The server's OS image tests build and import small WIM files with
-      # wimlib-imagex. On Windows they run only with a fake tool.
-      - name: Install wimtools
+      # wimlib-imagex. Its ISO tests build small ISOs with genisoimage, which
+      # writes UDF, and with xorriso, which does not, and read them with 7-Zip.
+      # On Windows they run only with fake tools.
+      - name: Install wimtools, 7-Zip, and the ISO writers
         if: matrix.wimlib
         run: |
           sudo apt-get update
-          sudo apt-get install -y wimtools
+          sudo apt-get install -y wimtools 7zip xorriso genisoimage
       - name: Test
         run: cargo test --workspace
       # The test installs the DeployarrAgent service and runs a deployment at

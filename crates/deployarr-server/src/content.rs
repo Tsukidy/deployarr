@@ -119,6 +119,15 @@ impl Store {
         TempFile(self.temp_path())
     }
 
+    /// Creates a temporary folder for the files that a tool writes.
+    pub(crate) async fn temp_dir(&self) -> anyhow::Result<TempDir> {
+        let dir = TempDir(self.temp_path());
+        tokio::fs::create_dir(dir.path())
+            .await
+            .with_context(|| format!("create {}", dir.path().display()))?;
+        Ok(dir)
+    }
+
     /// Hashes the file that a tool wrote at `file`, flushes it to disk, and
     /// renames it to its hash. A test uses `checkpoint` to stop between the
     /// flush and the rename.
@@ -193,6 +202,24 @@ impl Drop for TempFile {
     fn drop(&mut self) {
         // The next open deletes the file if this fails.
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A folder in the store's temporary folder. Dropping it deletes the folder
+/// with its files.
+#[derive(Debug)]
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // The next open deletes the folder if this fails.
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

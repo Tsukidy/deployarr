@@ -34,6 +34,7 @@ pub mod db;
 pub mod deployments;
 pub mod drivers;
 pub mod http;
+pub mod isos;
 pub mod monitor;
 pub mod os_images;
 pub mod pki;
@@ -116,6 +117,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         live: monitor::Live::default(),
         pxe_changed: watch::Sender::default(),
         wimlib_imagex: config.wimlib_imagex.clone(),
+        seven_zip: config.seven_zip.clone(),
         local_admin: config.local_admin.clone(),
     };
     let live = state.live.clone();

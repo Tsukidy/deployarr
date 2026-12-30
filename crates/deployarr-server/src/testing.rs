@@ -202,13 +202,23 @@ pub fn script_sequence_json(id: &str, default_vars: &str) -> String {
 /// The path of the fake `wimlib-imagex`, which `cargo test` builds from
 /// `examples/fake_wimlib_imagex.rs`.
 pub fn fake_wimlib_imagex() -> PathBuf {
+    example("fake_wimlib_imagex")
+}
+
+/// The path of the fake 7-Zip, which `cargo test` builds from
+/// `examples/fake_7z.rs`.
+pub fn fake_7z() -> PathBuf {
+    example("fake_7z")
+}
+
+/// The path of the program that `cargo test` builds from the example `name`.
+fn example(name: &str) -> PathBuf {
     // The test runs from the target folder's `debug/deps`.
     let exe = std::env::current_exe().expect("the test's executable");
     let debug = exe.parent().and_then(Path::parent).expect("a build folder");
-    let fake = debug.join("examples").join(format!(
-        "fake_wimlib_imagex{}",
-        std::env::consts::EXE_SUFFIX
-    ));
+    let fake = debug
+        .join("examples")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     assert!(
         fake.is_file(),
         "{} is missing. `cargo test -p deployarr-server` with no target option such as `--lib` builds it",

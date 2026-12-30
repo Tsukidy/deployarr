@@ -1,6 +1,23 @@
 # OS images
 
-- To import an ISO, the server extracts `sources\install.wim` or `sources\install.esd` with 7-Zip. 7-Zip reads the UDF file system that Windows ISOs use and runs on Windows and Linux. The server also keeps `sources\boot.wim` as a possible WinPE base, plus the PXE boot files.
+- To import an ISO, the server extracts `sources\install.wim` or `sources\install.esd` with 7-Zip. 7-Zip reads the UDF file system that Windows ISOs use and runs on Windows and Linux. The server also keeps `sources\boot.wim` as a possible WinPE base, plus the media's boot files.
+  - One import takes all three parts. [Windows ISOs](server.md#windows-isos) gives the routes. The admin names the ISO by its absolute path on the server host, as for a WIM, and gives it a name. The boot files and the WinPE base get that name (design decision).
+  - The parts are separate. A refused `boot.wim` does not stop the editions, and a refused edition does not stop the base. An ISO with no `install.wim` and no `install.esd` is refused as a whole.
+  - The server runs `7z l` to find the files, in any letter case, and then `7z x` for only the files that it needs. No shell reads the arguments. `7z l` may run for 2 minutes and `7z x` for 1 hour, and then the server stops the tool (design decision). [Config file](server.md#config-file) says where the server finds 7-Zip.
+  - The extracted files go in a scratch folder under `content/tmp/` in the data folder. The server deletes it when the import ends or fails, and the next start deletes one that a crash left. So during an import the data folder needs room for the ISO's image files beside the stored images. The list of an ISO's editions also extracts the whole `install.wim` or `install.esd`, because `wimlib-imagex` does not read a file inside an ISO.
+  - The server keeps these boot files in the content store. It records them with the name and the path of the ISO that they came from, and reports each one that the ISO lacks:
+
+    | Path in the ISO | What it is |
+    | --- | --- |
+    | `boot\etfsboot.com` | The El Torito boot file for BIOS |
+    | `efi\microsoft\boot\efisys.bin` | The El Torito boot file for UEFI, which waits for a key press |
+    | `efi\microsoft\boot\efisys_noprompt.bin` | The one that does not wait, which the [boot ISO](boot-image.md#boot-image) uses |
+    | `bootmgr`, `bootmgr.efi`, `efi\boot\bootx64.efi` | The boot managers |
+    | `boot\boot.sdi` | The RAM disk file that the boot manager loads with `boot.wim` |
+    | `boot\bcd`, `efi\microsoft\boot\bcd` | The BCD stores for BIOS and for UEFI |
+    | `boot\fonts\*.ttf`, `efi\microsoft\boot\fonts\*.ttf` | The boot fonts |
+
+  - The Windows Server 2016 and 2025 evaluation ISOs in [Supported Windows releases](supported-windows-releases.md#supported-windows-releases) hold each of these files, with 20 fonts in each folder. The BIOS and UEFI boot images that their El Torito catalogs name have the same bytes as `etfsboot.com` and `efisys.bin`. This was measured on 2026-12-30 with pycdlib 1.14.0 through HTTP range requests. That the Windows 10 and Windows 11 ISOs hold them too is inferred.
 - To import a WIM or ESD, the server takes the file directly. The admin names the file by its absolute path on the server host (design decision). An image is several GB, and the server only needs to read it, so it takes no upload and does not copy the source file. The server's account must be able to read the file. The systemd unit's `DynamicUser=yes` gives the service its own `/tmp` and hides nothing in `/srv`, so `/srv` is a good place for the file on Linux.
 - `wimlib-imagex info` lists the editions in the image. The server exports each chosen edition into its own WIM with `wimlib-imagex export`, so the agent downloads only that edition.
 - The server runs `wimlib-imagex info <file> --extract-xml=<file>` and reads the values from the XML itself, because the printed list replaces some values, such as an `ARCH` of 9. Then it runs `wimlib-imagex export <file> <index> <new file> --compress=LZX` for each chosen edition. No shell reads the arguments. `info` may run for 2 minutes, one export for 4 hours, and one `verify` for 1 hour, and then the server stops the tool (design decision). [Config file](server.md#config-file) says where the server finds `wimlib-imagex`.

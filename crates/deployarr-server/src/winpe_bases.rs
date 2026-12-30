@@ -140,7 +140,7 @@ async fn import_with(
 /// Copies the data of the file at `source` to the new file `copy`. The copy
 /// does not take the source's permissions, because the store must be able to
 /// write to it and delete it.
-async fn copy_data(source: &Path, copy: &Path) -> std::io::Result<()> {
+pub(crate) async fn copy_data(source: &Path, copy: &Path) -> std::io::Result<()> {
     let from = tokio::fs::File::open(source).await?;
     let mut from = tokio::io::BufReader::with_capacity(1024 * 1024, from);
     let mut to = tokio::fs::File::create_new(copy).await?;

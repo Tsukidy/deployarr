@@ -16,7 +16,7 @@
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `local_admin_name`, and `local_admin_password` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `seven_zip`, `local_admin_name`, and `local_admin_password` are optional:
 
 ```toml
 data_dir = "data"
@@ -27,6 +27,7 @@ ui_dir = "ui"
 driver_dir = "drivers"
 server_url = "https://deploy.example.lan:8443"
 wimlib_imagex = "/usr/bin/wimlib-imagex"
+seven_zip = "/usr/bin/7z"
 local_admin_name = "LocalAdmin"
 local_admin_password = "<a password>"
 
@@ -54,6 +55,7 @@ tpm_2_0 = "warn"
   - A check that the file leaves out keeps the value that the server ships with.
   - The server reads the file at its start, so a change takes effect at the next start.
 - `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import that cannot start it answers with an error that names this key.
+- `seven_zip` is the path of the 7-Zip program, which reads a [Windows ISO](#windows-isos). The rules of `wimlib_imagex` apply to it too. When the file leaves it out, the server runs `7z` by name (design decision). Ubuntu's package `7zip` installs the program under that name. On Windows, name the full path of `7z.exe`, unless its folder is in the `PATH`.
 - `local_admin_name` and `local_admin_password` give the local admin account of each `ReadyToUse` deployment from WinPE. Until M9, every such PC shares the one password ([Owner input on #8, M3 Q2](https://github.com/Tsukidy/deployarr/issues/8#issuecomment-8044630714)). A PC that was deployed before M9 keeps the shared password until someone changes it on the PC.
   - `local_admin_name` is `LocalAdmin` when the file leaves it out. It has 1 to 20 characters and does not end with a period. It holds more than periods and spaces, no control character, and none of `" / \ [ ] : ; | = , + * ? < > @ %`. These are the rules of [`NetUserAdd`](https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/nf-lmaccess-netuseradd), of [`New-LocalUser`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.localaccounts/new-localuser?view=powershell-5.1), and of the unattend file's [`Name`](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount-name) setting together.
   - The name is not `NONE`, which the `Name` setting reserves, and not one of Windows' [default local accounts](https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/local-accounts): `Administrator`, `Guest`, `DefaultAccount`, `WDAGUtilityAccount`, and `HelpAssistant`. Case does not matter. Windows also refuses a name that a group on the PC has, such as `Users`. The server does not check that, because group names differ by the image's language.
@@ -95,6 +97,9 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `POST /api/v1/admin/os-images/import` | Imports the editions that the body names, and answers when the import ends, with what became of each one. See [OS images](#os-images). |
 | `GET /api/v1/admin/winpe-bases` | Each stored WinPE base as `{"name", "arch", "version", "report", "sha256", "size", "imported_at"}`, by name. See [WinPE bases](#winpe-bases). |
 | `POST /api/v1/admin/winpe-bases/import` | Imports the WIM file that the body names as a WinPE base, and answers when the import ends. See [WinPE bases](#winpe-bases). |
+| `GET /api/v1/admin/isos` | Each imported Windows ISO as `{"name", "path", "boot_files", "missing_boot_files", "imported_at"}`, by name. See [Windows ISOs](#windows-isos). |
+| `POST /api/v1/admin/isos/editions` | The editions of the Windows ISO that the body names, as `{"editions": [...]}`. See [Windows ISOs](#windows-isos). |
+| `POST /api/v1/admin/isos/import` | Imports the editions that the body names, the WinPE base, and the boot files of a Windows ISO, and answers when the import ends, with what became of each part. See [Windows ISOs](#windows-isos). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
@@ -188,6 +193,52 @@ An admin imports a WIM file on the server host as a WinPE base. [Boot image](boo
 - `arch` is always `x64`, because the server refuses any other. `bootmgfw_ex` says whether the base holds `Windows\Boot\EFI_EX\bootmgfw_EX.efi`, and `fonts_ex` whether it holds `Windows\Boot\Fonts_EX`. `optional_components` names each WinPE optional component that the base holds, such as `WinPE-WMI`. The ADK's own `winpe.wim`, which the example shows, holds none. `sha256` and `size` are those of the file in the [content store](#content-store), which is the imported file byte for byte.
 - 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable image, its first image is outside the WinPE set, or its data is damaged. `path` names the field. For an image outside the set, the message names the architecture, the version with its build, and the installation type that the server found.
 - The other answers, and what a closed connection does, are those of an [OS image](#os-images) import. A check of the data that does not reach its end answers 500, not 422, because it does not show that the data is damaged. With a 422 or a 500, the server stored nothing.
+
+### Windows ISOs
+
+An admin imports a Windows ISO on the server host in one call. [OS images](os-images.md#os-images) gives the rules of an import, the reasons, and the list of the boot files.
+
+`POST /api/v1/admin/isos/editions` takes the ISO's absolute path, such as `{"path": "/srv/windows.iso"}`, and lists the editions of its `install.wim` or `install.esd` as the list of a [WIM file](#os-images) does. It extracts that file first, so it can take minutes.
+
+`POST /api/v1/admin/isos/import` takes the path, a name for the ISO, and the chosen editions:
+
+```json
+{
+  "path": "/srv/windows.iso",
+  "name": "win11-24h2",
+  "editions": [{ "index": 6, "name": "win11-24h2-pro-x64" }]
+}
+```
+
+It answers 200 with what became of each part:
+
+```json
+{
+  "editions": [{ "index": 6, "name": "win11-24h2-pro-x64", "result": { "imported": {} } }],
+  "winpe_base": { "refused": { "message": "the ISO holds no `sources/boot.wim`" } },
+  "boot_files": {
+    "imported": {
+      "name": "win11-24h2",
+      "path": "/srv/windows.iso",
+      "boot_files": {
+        "bootmgr": {
+          "sha256": "fbcbdb1c6651ab3a69384e9d4f95f2c02321318603849453b252e21e827c8197",
+          "size": 473364
+        }
+      },
+      "missing_boot_files": ["boot/bcd", "boot/fonts"],
+      "imported_at": 1798614386
+    }
+  }
+}
+```
+
+- `editions` is the answer of an [OS image](#os-images) import, whose image the example leaves out.
+- `winpe_base` is `{"imported": {...}}` with the base as the [list](#winpe-bases) writes it, `{"refused": {"message"}}` when the ISO has no `boot.wim` or the server refuses it, or `{"failed": {"message"}}`. The base gets the name of the ISO, and replaces a base that has it.
+- `boot_files` is `{"imported": {...}}` with the ISO as `GET /api/v1/admin/isos` writes it, or `{"failed": {"message"}}`. Each path is in lowercase and has `/`. `missing_boot_files` lists each file of the list that the ISO lacks, and each fonts folder with no font. An import under a stored name replaces that ISO's row.
+- 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable ISO or holds no editions, or a chosen edition breaks a rule of an OS image import. `path` names the field. `7z l` finds a fault with the file when it ends with exit code 2.
+- 500 with `{"failed": {"message"}}` when the server cannot run 7-Zip or `wimlib-imagex`, or when 7-Zip does not extract the files. 7-Zip gives a full disk and damaged data the same exit code, so the message holds its output and does not blame the path.
+- The other answers, and what a closed connection does, are those of an OS image import. With a 422 or a 500, the server stored nothing.
 
 ### Pre-staged records
 
@@ -383,6 +434,7 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 - `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. [Registration](#registration) keeps the manifest with the deployment in the `deployment_content` table, so a later upload under the same name does not change it. The agent reads only the blobs of its own deployment's manifest and driver packages ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
 - An import of an [OS image](os-images.md#os-images) also puts each exported WIM in the store. `wimlib-imagex` writes it to `content/tmp/`, and the server hashes it, flushes it, and renames it as it does an upload. The `os_images` table names the blob, not the content library.
 - An import of a [WinPE base](boot-image.md#boot-image) puts a copy of the file in the store in the same way, and the `winpe_bases` table names the blob.
+- An import of a [Windows ISO](#windows-isos) puts each of its boot files in the store too, and the `isos` table names the blobs.
 - The server never deletes a blob yet.
 
 ## Agent config file
