@@ -103,7 +103,10 @@ pub async fn exists(pool: &SqlitePool, id: Uuid) -> anyhow::Result<bool> {
 /// The place is the event's `seq`, which grows with each stored event, as
 /// the `0007` migration says. SQLite runs one write transaction at a time,
 /// so an event that a read has not seen never gets a smaller place than one
-/// it has seen.
+/// it has seen. That migration also says that the server never deletes an
+/// event. It now deletes whole deployments, so SQLite can give a place again
+/// that a deleted deployment's event had. Within one deployment the place
+/// still only grows, because its own events stay as long as it does.
 pub async fn events(
     pool: &SqlitePool,
     id: Uuid,
