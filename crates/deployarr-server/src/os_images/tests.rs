@@ -127,10 +127,11 @@ impl Tool {
             Self::Wimlib => {
                 // wimlib stores a tiny file plain, and an export checks such
                 // data. So each edition's file is large enough to compress.
-                capture(file, editions, |edition| {
-                    (0..50_000)
+                capture(file, editions, |edition, dir| {
+                    let text: String = (0..50_000)
                         .map(|line| format!("{} {line}\n", edition.name))
-                        .collect()
+                        .collect();
+                    std::fs::write(dir.join("edition.txt"), text).unwrap();
                 });
                 // The first edition's file follows the header, which is 208
                 // bytes, and takes more than 40 KB.
@@ -149,20 +150,45 @@ impl Tool {
         match self {
             Self::Fake => write_xml(file, editions, ""),
             #[cfg(target_os = "linux")]
-            Self::Wimlib => capture(file, editions, |edition| edition.name.into()),
+            Self::Wimlib => capture(file, editions, |edition, dir| {
+                std::fs::write(dir.join("edition.txt"), edition.name).unwrap();
+            }),
+        }
+    }
+
+    /// Writes an image file at `file` whose one image is `edition` and holds
+    /// `files`, each a path and its size in bytes.
+    fn write_files(self, file: &Path, edition: Edition, files: &[(&str, usize)]) {
+        match self {
+            Self::Fake => {
+                let files: String = files
+                    .iter()
+                    .map(|(path, size)| format!("<FILE PATH=\"{path}\" SIZE=\"{size}\"/>"))
+                    .collect();
+                write_xml(file, &[edition], &files);
+            }
+            #[cfg(target_os = "linux")]
+            Self::Wimlib => capture(file, &[edition], |_, dir| {
+                for (path, size) in files {
+                    let path = dir.join(path.trim_start_matches('/'));
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, vec![b'x'; *size]).unwrap();
+                }
+            }),
         }
     }
 }
 
 /// Writes an image file with `editions` at `file` with the real tool. Each
-/// edition holds one file, `edition.txt`, with the text that `text` gives.
+/// edition holds what `fill` leaves in the folder that it gets, which is the
+/// same one for each edition.
 #[cfg(target_os = "linux")]
-fn capture(file: &Path, editions: &[Edition], text: impl Fn(&Edition) -> String) {
+fn capture(file: &Path, editions: &[Edition], fill: impl Fn(&Edition, &Path)) {
     let dir = file.with_extension("files");
     std::fs::create_dir(&dir).unwrap();
     let captured = file.with_extension("captured");
     for (at, edition) in editions.iter().enumerate() {
-        std::fs::write(dir.join("edition.txt"), text(edition)).unwrap();
+        fill(edition, &dir);
         let command = if at == 0 { "capture" } else { "append" };
         let mut args: Vec<String> = [
             command,
@@ -249,6 +275,7 @@ with_each_tool! {
     a_crash_at_each_point_leaves_no_row_without_its_blob
     an_import_under_a_stored_name_replaces_the_image
     a_file_that_is_no_image_is_refused_with_the_tool_s_output
+    the_import_stores_the_size_of_the_recovery_partition
     a_damaged_edition_is_not_stored
     a_damaged_edition_keeps_the_stored_image_and_the_others_import
 }
@@ -719,6 +746,53 @@ async fn a_file_that_is_no_image_is_refused_with_the_tool_s_output(tool: Tool) {
     assert_eq!(api.temporary_files(), 0);
 }
 
+async fn the_import_stores_the_size_of_the_recovery_partition(tool: Tool) {
+    let api = Api::new(tool.program()).await;
+    let reagent = "/Windows/System32/Recovery/ReAgent.xml";
+    // Windows images write the name so.
+    let winre = "/Windows/System32/Recovery/Winre.wim";
+    for (name, files, size) in [
+        (
+            "with",
+            &[(reagent, 7), (winre, 1_000_003)][..],
+            json!(1_000_003 + 250 * 1024 * 1024),
+        ),
+        ("without", &[(reagent, 7)], Value::Null),
+    ] {
+        let file = api.dir.path().join(format!("{name}.wim"));
+        tool.write_files(&file, PRO, files);
+
+        let (status, answer) = api.import(&file, &[(1, name)]).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let image = &answer["editions"][0]["result"]["imported"];
+        assert_eq!(image.get("recovery_partition_size"), Some(&size));
+        assert!(api.list().await.contains(image), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn an_image_whose_files_do_not_list_fails_with_the_tool_s_output() {
+    let api = Api::new(fake_wimlib_imagex()).await;
+    let file = api.dir.path().join("install.wim");
+    write_xml(&file, &[PRO], "<UNREADABLE/>");
+
+    let (status, answer) = api.import(&file, &[(1, "w11")]).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let message = answer["editions"][0]["result"]["failed"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(
+        message.starts_with("read the size of `winre.wim` in edition 1: "),
+        "{message}"
+    );
+    assert!(message.contains("does not read"), "{message}");
+    assert_eq!(api.list().await, [] as [Value; 0]);
+    assert_eq!(api.blobs(), 0);
+    assert_eq!(api.temporary_files(), 0);
+}
+
 /// Checks that the edition at `at` failed because its data is damaged.
 fn assert_damaged(answer: &Value, at: usize) {
     let message = answer["editions"][at]["result"]["failed"]["message"]
@@ -886,7 +960,15 @@ async fn an_import_that_times_out_on_the_write_lock_gives_a_clear_error() {
             size: 3,
         };
         let name = "w11".parse().unwrap();
-        insert(pool, &name, edition, blob, OffsetDateTime::UNIX_EPOCH).await
+        insert(
+            pool,
+            &name,
+            edition,
+            blob,
+            Some(262_144_001),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .await
     })
     .await;
     assert_eq!(list(&pool).await.unwrap(), [image]);

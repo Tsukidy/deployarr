@@ -8,10 +8,13 @@
 //! - `info <file> --extract-xml=<file> --quiet`
 //! - `export <file> <index> <new file> --compress=LZX --quiet`
 //! - `verify <file> --quiet`
+//! - `dir <file> 1 --path=<path> --one-file-only --detailed`
 //!
 //! An export of an image whose XML holds `<FAIL/>` writes part of the new
 //! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
-//! of a file that holds `<HANG/>` runs for 10 minutes. The commands `fail`, `flood`, and `sleep` serve the tests
+//! of a file that holds `<HANG/>` runs for 10 minutes. An image
+//! holds the files that its XML lists as `<FILE PATH="<path>" SIZE="<bytes>"/>`,
+//! and a `dir` of an image whose XML holds `<UNREADABLE/>` fails. The commands `fail`, `flood`, and `sleep` serve the tests
 //! of the module that runs a tool.
 
 use std::io::Write;
@@ -30,6 +33,23 @@ fn main() -> ExitCode {
             export(image, index, output)
         }
         ["verify", image, "--quiet"] => verify(image),
+        ["dir", image, "1", path, "--one-file-only", "--detailed"] => {
+            match path.strip_prefix("--path=").map(|path| find(image, path)) {
+                Some(Ok(Some((path, size)))) => {
+                    println!("Full Path           = \"{path}\"");
+                    println!("\tUnnamed data stream:");
+                    println!("Uncompressed size = {size} bytes");
+                    println!("Compressed size   = 1 bytes");
+                    Ok(())
+                }
+                Some(Ok(None)) => {
+                    eprintln!("ERROR: The path does not exist in the WIM image.");
+                    return ExitCode::from(49);
+                }
+                Some(Err(error)) => Err(error),
+                None => Err(format!("unknown option {path}")),
+            }
+        }
         ["fail", rest @ ..] => {
             for arg in rest {
                 println!("<{arg}>");
@@ -103,6 +123,26 @@ fn export(image: &str, index: &str, output: &str) -> Result<(), String> {
         return Err("the export of a broken image failed".to_owned());
     }
     Ok(())
+}
+
+/// The path and the size of the file at `path` in the first image. As the real
+/// tool does on Linux, it compares the letter case unless
+/// `WIMLIB_IMAGEX_IGNORE_CASE` is 1.
+fn find(image: &str, path: &str) -> Result<Option<(String, String)>, String> {
+    let xml = read(image)?;
+    let edition = xml.split("</IMAGE>").next().unwrap_or_default();
+    if edition.contains("<UNREADABLE/>") {
+        return Err("the folder tree of a broken image does not read".to_owned());
+    }
+    let ignore_case = std::env::var("WIMLIB_IMAGEX_IGNORE_CASE").is_ok_and(|value| value == "1");
+    Ok(edition
+        .split("<FILE PATH=\"")
+        .skip(1)
+        .filter_map(|file| {
+            let (found, rest) = file.split_once("\" SIZE=\"")?;
+            Some((found.to_owned(), rest.split_once('"')?.0.to_owned()))
+        })
+        .find(|(found, _)| found == path || ignore_case && found.eq_ignore_ascii_case(path)))
 }
 
 fn verify(image: &str) -> Result<(), String> {

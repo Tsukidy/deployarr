@@ -2,9 +2,11 @@
 //!
 //! The admin names a file on the server host by its path. `wimlib-imagex`
 //! reads the file's XML, exports each chosen edition into its own WIM, and
-//! verifies that WIM's data. The content store then keeps it. The `os_images`
-//! table maps the name that the admin gives an edition to its blob and its
-//! facts. An [`OsImageRef`] in a task sequence is such a name.
+//! verifies that WIM's data. The import also reads the size of `winre.wim`,
+//! which gives the size of the Recovery partition. The content store then
+//! keeps the WIM. The `os_images` table maps the name that the admin gives an
+//! edition to its blob and its facts. An [`OsImageRef`] in a task sequence is
+//! such a name.
 //!
 //! An import writes the blob before the row, so a crash leaves no row
 //! without its blob. The import can then run again.
@@ -41,6 +43,13 @@ const INFO_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// compresses the whole edition again, which takes long on a slow host. The
 /// limit only stops a tool that hangs.
 const EXPORT_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// Where Windows keeps its recovery image.
+const WINRE: &str = "/Windows/System32/Recovery/winre.wim";
+
+/// What a Recovery partition holds beside `winre.wim`: the 250 MB of free
+/// space that Windows needs to service it.
+const RECOVERY_FREE_SPACE: u64 = 250 * 1024 * 1024;
 
 /// What an import and a list of a file's editions use.
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +121,9 @@ pub struct OsImage {
     pub sha256: Sha256,
     /// The size of that WIM in bytes.
     pub size: u64,
+    /// The size in bytes of the Recovery partition that the image needs, or
+    /// `null` when the image has no `winre.wim` and so needs none.
+    pub recovery_partition_size: Option<u64>,
     /// In seconds since the Unix epoch.
     pub imported_at: i64,
 }
@@ -305,6 +317,10 @@ impl Importer<'_> {
         wimlib::verify(self.wimlib_imagex, exported.path())
             .await
             .with_context(|| format!("check edition {}", choice.index))?;
+        let recovery_partition_size = self
+            .recovery_partition_size(exported.path())
+            .await
+            .with_context(|| format!("read the size of `winre.wim` in edition {}", choice.index))?;
         checkpoint();
         let blob = self
             .store
@@ -315,9 +331,29 @@ impl Importer<'_> {
             .await
             .context("store the exported image")?;
         checkpoint();
-        let image = insert(self.pool, &choice.name, edition, blob, now).await?;
+        let image = insert(
+            self.pool,
+            &choice.name,
+            edition,
+            blob,
+            recovery_partition_size,
+            now,
+        )
+        .await?;
         checkpoint();
         Ok(image)
+    }
+
+    /// The size of the Recovery partition that the exported image at `wim`
+    /// needs, or `None` when the image has no `winre.wim`.
+    async fn recovery_partition_size(&self, wim: &Path) -> anyhow::Result<Option<u64>> {
+        wimlib::file_size(self.wimlib_imagex, wim, WINRE)
+            .await?
+            .map(|size| {
+                size.checked_add(RECOVERY_FREE_SPACE)
+                    .context("the size is too large")
+            })
+            .transpose()
     }
 
     /// Reads the images that the XML of the file at `source` lists.
@@ -430,6 +466,7 @@ async fn insert(
     name: &OsImageRef,
     edition: image::Edition,
     blob: Blob,
+    recovery_partition_size: Option<u64>,
     now: OffsetDateTime,
 ) -> anyhow::Result<OsImage> {
     let image::Edition { facts, edition_id } = edition;
@@ -440,15 +477,18 @@ async fn insert(
         build: facts.build,
         sha256: blob.sha256,
         size: blob.size,
+        recovery_partition_size,
         imported_at: now.unix_timestamp(),
     };
     sqlx::query(
         "INSERT INTO os_images \
-         (name, edition_id, installation_type, build, sha256, size, imported_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?) \
+         (name, edition_id, installation_type, build, sha256, size, \
+         recovery_partition_size, imported_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT (name) DO UPDATE SET \
          edition_id = excluded.edition_id, installation_type = excluded.installation_type, \
          build = excluded.build, sha256 = excluded.sha256, size = excluded.size, \
+         recovery_partition_size = excluded.recovery_partition_size, \
          imported_at = excluded.imported_at",
     )
     .bind(image.name.as_str())
@@ -457,6 +497,13 @@ async fn insert(
     .bind(i64::from(image.build))
     .bind(image.sha256.to_string())
     .bind(i64::try_from(image.size).context("the size of the image")?)
+    .bind(
+        image
+            .recovery_partition_size
+            .map(i64::try_from)
+            .transpose()
+            .context("the size of the image's Recovery partition")?,
+    )
     .bind(image.imported_at)
     .execute(pool)
     .await
@@ -466,12 +513,22 @@ async fn insert(
 }
 
 /// A row of `os_images`, in the order of [`OsImage`]'s fields.
-type Row = (String, Option<String>, String, i64, String, i64, i64);
+type Row = (
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+    i64,
+    Option<i64>,
+    i64,
+);
 
 /// Lists the stored images, by name.
 pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<OsImage>> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT name, edition_id, installation_type, build, sha256, size, imported_at \
+        "SELECT name, edition_id, installation_type, build, sha256, size, \
+         recovery_partition_size, imported_at \
          FROM os_images ORDER BY name",
     )
     .fetch_all(pool)
@@ -479,7 +536,7 @@ pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<OsImage>> {
     .context("list the OS images")?;
     rows.into_iter()
         .map(
-            |(name, edition_id, installation_type, build, sha256, size, imported_at)| {
+            |(name, edition_id, installation_type, build, sha256, size, recovery, imported_at)| {
                 let stored = |what: &str| format!("the stored {what} of the OS image `{name}`");
                 Ok(OsImage {
                     edition_id,
@@ -488,6 +545,10 @@ pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<OsImage>> {
                     build: u32::try_from(build).with_context(|| stored("build"))?,
                     sha256: sha256.parse().with_context(|| stored("SHA-256"))?,
                     size: u64::try_from(size).with_context(|| stored("size"))?,
+                    recovery_partition_size: recovery
+                        .map(u64::try_from)
+                        .transpose()
+                        .with_context(|| stored("Recovery partition size"))?,
                     imported_at,
                     name: name.parse().with_context(|| stored("name"))?,
                 })
@@ -524,7 +585,7 @@ pub(crate) async fn store_facts(pool: &SqlitePool, name: &OsImageRef, facts: Ima
         sha256: crate::content::sha256_of(b""),
         size: 0,
     };
-    insert(pool, name, edition, blob, OffsetDateTime::UNIX_EPOCH)
+    insert(pool, name, edition, blob, None, OffsetDateTime::UNIX_EPOCH)
         .await
         .expect("store an image's facts");
 }
