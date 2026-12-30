@@ -139,6 +139,14 @@ Post the explanation as a comment first. Then close it. Before you post the expl
 
 A pull request that says `Closes #<number>` closes its issue as completed when it merges. Use it only when the merge completes the issue. Otherwise write `Refs #<number>`. A `wontfix` issue is closed by hand, as not planned, as a duplicate, or as completed, never by a pull request.
 
+GitHub reads close, fix, and resolve, in every form such as closes or fixed, as a closing keyword when an issue number follows. It does so anywhere in a pull request body, also in a sentence, a table, or an example.
+
+- Put such a word directly before an issue number only in the closing lines at the end of the body. Write one line for each issue that the merge must close.
+- Anywhere else, name the milestone, such as "marks M5 done and closes its epic", or put other words before the number, such as "the epic #10".
+- A negation does not help, because GitHub does not read the sentence around the keyword.
+
+The reason is that the example table in the body of #1376 closed three epics that still had open tickets, and the tickets that waited on them looked unblocked.
+
 ### Mark a pull request ready for review
 
 - MCP: `update_pull_request` with `draft: false`. Set `draft: true` to convert it back to a draft.

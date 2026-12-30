@@ -79,6 +79,20 @@ fn an_unknown_fact_differs_from_a_false_or_an_empty_one() {
     }
 }
 
+/// An agent from before the disk number sends none.
+#[test]
+fn a_disk_without_a_number_still_parses() {
+    let facts = |disk: &str| {
+        let facts = format!(r#"{{"disks": [{disk}]}}"#);
+        let facts: Facts = serde_json::from_str(&facts).unwrap();
+        facts.disks.unwrap().remove(0)
+    };
+    let mut disk = facts(r#"{"size_bytes": 500, "bus_type": 17, "removable": false}"#);
+    assert_eq!((disk.number, disk.size_bytes), (None, Some(500)));
+    disk.number = Some(1);
+    assert_eq!(facts(&serde_json::to_string(&disk).unwrap()), disk);
+}
+
 #[test]
 fn a_registration_with_no_facts_is_written_as_the_m2_agent_writes_it() {
     let text = r#"{"identity":[{"kind":"mac","value":"00:15:5D:01:02:03"}]}"#;
@@ -154,9 +168,9 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
             size: 3,
         }],
         drivers: vec![DriverPackage {
-            name: "NetKVM/w11".into(),
+            name: "NetKVM/w11".parse().unwrap(),
             files: vec![DriverFile {
-                path: "x64/netkvm.sys".into(),
+                path: "x64/netkvm.sys".parse().unwrap(),
                 sha256: ABC.parse().unwrap(),
                 size: 3,
             }],
@@ -188,6 +202,30 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
         serde_json::from_value::<RegisterAnswer>(written).unwrap(),
         answer
     );
+}
+
+#[test]
+fn a_driver_package_with_a_bad_path_does_not_parse() {
+    let package = |name: &str, path: &str| {
+        serde_json::from_value::<DriverPackage>(json!({
+            "name": name,
+            "files": [{ "path": path, "sha256": ABC, "size": 3 }],
+        }))
+    };
+    for name in ["NetKVM/w11", "."] {
+        let read = package(name, "x64/netkvm.sys").unwrap();
+        assert_eq!(read.name.as_str(), name);
+    }
+    for (name, path) in [
+        ("lan", r"..\..\a.sys"),
+        ("lan", "."),
+        ("a:b", "a.sys"),
+        ("..", "a.sys"),
+        ("./lan", "a.sys"),
+        ("", "a.sys"),
+    ] {
+        assert!(package(name, path).is_err(), "{name:?} {path:?}");
+    }
 }
 
 #[test]

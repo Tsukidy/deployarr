@@ -37,6 +37,13 @@ Until M6 builds the [library](#library), the server reads its packages from one 
 - A scan reads and hashes every file, and writes only the ones that the content store does not hold.
 - A scan follows no link below the driver folder, because a link to a folder above it would never end (design decision). It skips the link and logs a warning.
 - A file that the server cannot read, or a name that is not Unicode, fails the scan, and the packages of the last scan stay (design decision). A package without one of its files could fail on the PC.
+- A scan leaves out a package that Windows cannot write safely, and stores the other ones. A file name on a Linux server can hold `\`, so a file named `..\..\a.sys` would leave the package's folder on the PC. The scan logs a warning with the package, the path, and the reason. It leaves out a package in these cases:
+  - The package's own path, or the path of one of its files, is not a `RelativePath` of `deployarr-core`. The path `.` of the driver folder itself is allowed too. The type refuses an empty part and a part that ends in a dot or a space, so also an absolute path and `..`. It refuses a part that holds `\`, `:`, `<`, `>`, `"`, `|`, `?`, `*`, or a character below U+0020. It also refuses a name that Windows reserves for a device, such as `NUL` or `nul.txt`. The rules come from Microsoft's [Naming files](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file) page. That page does not list the reserved names `CONIN$` and `CONOUT$`, which Microsoft's page on [DOS device names](https://learn.microsoft.com/en-us/windows/win32/devnotes/rtlisdosdevicename_u) does.
+  - Two of its files have paths that differ only in case, or a file has the name of a folder in another case, such as the file `x64` beside `X64/a.sys`. Windows would write one over the other. Two folders that differ only in case are no reason when their files do not clash.
+  - The paths of two packages differ only in case, such as `LAN` and `lan`. The scan leaves out both.
+- The comparison without case uses the upper case map of [`Like`](task-sequence-engine.md#conditions). That NTFS maps each letter the same way is inferred.
+- A bad path does not change where a package starts. A folder with an INF below a package that the scan leaves out does not become a package, and a bad name outside every package has no effect.
+- The agent reads the same types from the [registration's answer](server.md#registration), so it refuses an answer with a bad path.
 - A stop of the server, or a client that closes the connection of its scan request, stops the scan, and the packages of the last scan stay then too.
 
 ## Injection and verification

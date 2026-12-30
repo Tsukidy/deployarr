@@ -730,18 +730,22 @@ async fn drivers(db: impl SqliteExecutor<'_>, id: &str) -> anyhow::Result<Vec<Dr
     let mut packages: Vec<DriverPackage> = Vec::new();
     for (name, path, sha256, size) in rows {
         let file = DriverFile {
+            path: path.parse().with_context(|| {
+                format!("the stored path of the driver file `{name}/{path}` in {id}")
+            })?,
             sha256: sha256.parse().with_context(|| {
                 format!("the stored SHA-256 of the driver file `{name}/{path}` in {id}")
             })?,
             size: u64::try_from(size).with_context(|| {
                 format!("the stored size of the driver file `{name}/{path}` in {id}")
             })?,
-            path,
         };
         match packages.last_mut() {
-            Some(package) if package.name == name => package.files.push(file),
+            Some(package) if package.name.as_str() == name => package.files.push(file),
             _ => packages.push(DriverPackage {
-                name,
+                name: name.parse().with_context(|| {
+                    format!("the stored name of the driver package {name:?} in {id}")
+                })?,
                 files: vec![file],
             }),
         }
@@ -1202,6 +1206,43 @@ mod tests {
             matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
             "{again:?}"
         );
+        pool.close().await;
+    }
+
+    /// A server from before the path check could store such a package.
+    #[tokio::test]
+    async fn a_stored_driver_package_with_a_bad_path_gives_a_clear_error() {
+        let dir = TestDir::create("deployments-bad-driver-path");
+        let pool = pre_staged_pool(&dir).await;
+        let Outcome::Created(registered) = register_pc(&pool).await.unwrap() else {
+            panic!("no deployment");
+        };
+        let id = registered.deployment_id.0.to_string();
+        for (package, path, named) in [
+            ("lan", r"..\..\a.sys", r"`lan/..\..\a.sys`"),
+            ("a:b", "a.sys", r#""a:b""#),
+        ] {
+            sqlx::query("DELETE FROM deployment_driver_files")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO deployment_driver_files (deployment_id, package, path, sha256, size) \
+                 VALUES (?, ?, ?, ?, 1)",
+            )
+            .bind(&id)
+            .bind(package)
+            .bind(path)
+            .bind("0".repeat(64))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let error = register_pc(&pool).await.unwrap_err().to_string();
+
+            assert!(error.contains(named), "{error}");
+            assert!(error.contains(&id), "{error}");
+        }
         pool.close().await;
     }
 

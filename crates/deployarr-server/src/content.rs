@@ -29,7 +29,7 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::db;
-use crate::pki::sync_dir;
+use crate::pki::{create_private_dir_all, make_private, sync_dir};
 
 /// The folder under the data folder that holds the content store.
 pub const DIR: &str = "content";
@@ -58,13 +58,16 @@ pub struct Store {
 
 impl Store {
     /// Opens the store in `data_dir`, and creates its folders if they are
-    /// missing. Deletes each temporary file that a crash during an upload
-    /// left, so call it before the server takes uploads.
+    /// missing. On Linux only the server's own user can enter the `content`
+    /// folder, so the modes of the files below it do not matter. Deletes each
+    /// temporary file that a crash during an upload left, so call it before
+    /// the server takes uploads.
     pub fn open(data_dir: &Path) -> io::Result<Self> {
         let root = data_dir.join(DIR);
         let blobs = root.join(BLOBS);
         let tmp = root.join(TMP);
-        std::fs::create_dir_all(&blobs)?;
+        create_private_dir_all(&blobs)?;
+        make_private(&root, 0o700)?;
         if tmp.try_exists()? {
             std::fs::remove_dir_all(&tmp)?;
         }
@@ -501,6 +504,25 @@ mod tests {
         assert_eq!(files_in(&blobs), [ABC]);
         assert_eq!(std::fs::read(blobs.join(ABC)).unwrap(), b"abc");
         assert_eq!(files_in(&dir.path().join("content/tmp")), [] as [&str; 0]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_makes_an_existing_content_folder_private_and_keeps_its_blobs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::create("content-mode");
+        let root = dir.path().join("content");
+        let mode = || std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(mode(), 0o700);
+        let blob = store.put(Body::from("abc")).await.unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+
+        assert_eq!(mode(), 0o700);
+        assert_eq!(std::fs::read(store.path(&blob.sha256)).unwrap(), b"abc");
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 //! The upper case map that `PathMatchSpecW` applies in base WinPE, which
-//! `Like` uses to match letters in any case.
+//! `Like` uses to match letters in any case. `relative_path::case_key` uses it
+//! for file names.
 //!
 //! `PathMatchSpecW` compares one UTF-16 unit at a time after it upper-cases
 //! each unit through `LCMapStringEx`. In the WinPE image of the add-on for
@@ -37,6 +38,15 @@ pub(super) fn upper(unit: u16) -> u16 {
         Ok(index) => MAP[index].1,
         Err(_) => unit,
     }
+}
+
+/// The upper case form of one character. The map changes no surrogate unit, so
+/// a character above U+FFFF stays as it is.
+pub(crate) fn upper_char(c: char) -> char {
+    u16::try_from(c)
+        .ok()
+        .and_then(|unit| char::from_u32(upper(unit).into()))
+        .unwrap_or(c)
 }
 
 /// The line that starts at `start`, as its end without the line break, and

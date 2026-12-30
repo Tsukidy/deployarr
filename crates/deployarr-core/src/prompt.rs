@@ -106,7 +106,8 @@ pub struct PromptField {
     pub pattern: Option<Pattern>,
     /// The most characters that the answer may hold.
     pub max_len: NonZeroU32,
-    /// The agent masks the answer on screen, and no log holds it.
+    /// The agent masks the answer on screen, and no log holds it. The resolver
+    /// that reads the prompt still gets the answer, and must not log it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub secret: bool,
 }

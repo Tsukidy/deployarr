@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "crates/deployarr-addon-fixtures/addons/*", "xtask"]
 
 [workspace.package]
 edition = "2024"

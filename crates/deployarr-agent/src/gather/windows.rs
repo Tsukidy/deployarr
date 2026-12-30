@@ -16,8 +16,9 @@ use windows::Win32::Security::SE_SYSTEM_ENVIRONMENT_NAME;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
     GET_LENGTH_INFORMATION, GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_LENGTH_INFO,
-    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
-    STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
+    StorageDeviceProperty,
 };
 use windows::Win32::System::SystemInformation::{
     FIRMWARE_TYPE, FirmwareTypeBios, FirmwareTypeUefi, GetFirmwareType,
@@ -198,6 +199,7 @@ fn disks() -> io::Result<Vec<ReadDisk>> {
         .into_iter()
         .map(|path| ReadDisk {
             reads: File::open(&path).map(|disk| DiskReads {
+                number: disk_number(&disk),
                 device: storage_device(&disk),
                 size_bytes: disk_length(&disk),
             }),
@@ -290,6 +292,25 @@ fn storage_device(disk: &File) -> io::Result<StorageDevice> {
     })
 }
 
+/// Reads the disk number, which `diskpart` selects the disk by.
+fn disk_number(disk: &File) -> io::Result<u32> {
+    let mut number = STORAGE_DEVICE_NUMBER::default();
+    let returned = io_control(
+        disk,
+        IOCTL_STORAGE_GET_DEVICE_NUMBER,
+        None::<&()>,
+        &mut number,
+    )?;
+    if returned < size_of::<STORAGE_DEVICE_NUMBER>() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    // Windows gives this value to each physical path of a multipath disk.
+    if number.DeviceNumber == u32::MAX {
+        return Err(io::Error::other("Windows gives the disk no number"));
+    }
+    Ok(number.DeviceNumber)
+}
+
 /// Reads the disk's length in bytes. A card reader with no card gives
 /// `ERROR_NOT_READY`.
 fn disk_length(disk: &File) -> io::Result<u64> {
@@ -331,6 +352,7 @@ fn io_control<I, O: PlainOutput>(
 trait PlainOutput {}
 impl PlainOutput for STORAGE_DEVICE_DESCRIPTOR {}
 impl PlainOutput for GET_LENGTH_INFORMATION {}
+impl PlainOutput for STORAGE_DEVICE_NUMBER {}
 
 #[cfg(test)]
 mod tests {
@@ -401,7 +423,8 @@ mod tests {
         let disks = disks.expect("the disks");
         assert!(
             disks.iter().any(|disk| {
-                disk.size_bytes.is_some_and(|size| size > 0)
+                disk.number.is_some()
+                    && disk.size_bytes.is_some_and(|size| size > 0)
                     && disk.bus_type.is_some()
                     && disk.removable.is_some()
             }),

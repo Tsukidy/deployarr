@@ -4,6 +4,7 @@ use std::io;
 use deployarr_core::agent_api::{FirmwareType, TpmVersion};
 
 use super::*;
+use crate::disk::{Target, target};
 
 /// `KVMKVMKVM` and three NUL bytes, as leaf `0x40000000` returns them.
 const KVM: Leaf = Leaf {
@@ -137,6 +138,7 @@ fn readings(smbios: Vec<u8>) -> Readings<Fake> {
         disks: Ok(vec![ReadDisk {
             path: "disk-0".into(),
             reads: Ok(DiskReads {
+                number: Ok(0),
                 device: Ok(StorageDevice {
                     bus_type: 17,
                     removable: false,
@@ -169,6 +171,7 @@ fn hardware_facts() -> Facts {
             mac: Some("00:15:5D:01:02:03".parse().unwrap()),
         }]),
         disks: Some(vec![Disk {
+            number: Some(0),
             size_bytes: Some(512 * GIB),
             bus_type: Some(17),
             removable: Some(false),
@@ -468,6 +471,7 @@ fn a_disk_that_cannot_be_read_stays_in_the_list() {
             ReadDisk {
                 path: "disk-1".into(),
                 reads: Ok(DiskReads {
+                    number: Ok(1),
                     device: Ok(StorageDevice {
                         bus_type: 7,
                         removable: true,
@@ -478,6 +482,7 @@ fn a_disk_that_cannot_be_read_stays_in_the_list() {
             ReadDisk {
                 path: "disk-2".into(),
                 reads: Ok(DiskReads {
+                    number: Ok(2),
                     device: failed(1),
                     size_bytes: Ok(GIB),
                 }),
@@ -490,11 +495,13 @@ fn a_disk_that_cannot_be_read_stays_in_the_list() {
         [
             Disk::default(),
             Disk {
+                number: Some(1),
                 size_bytes: None,
                 bus_type: Some(7),
                 removable: Some(true),
             },
             Disk {
+                number: Some(2),
                 size_bytes: Some(GIB),
                 bus_type: None,
                 removable: None,
@@ -510,6 +517,30 @@ fn a_disk_that_cannot_be_read_stays_in_the_list() {
             "{lines:?}"
         );
     }
+}
+
+/// A failed read of the disk number leaves only the number unknown, and the
+/// disk is still the target.
+#[test]
+fn an_unknown_disk_number_is_logged_and_does_not_change_the_target() {
+    let mut read = readings(table(&[system("Contoso", "Latitude 7440")]));
+    let disk = &mut read.disks.as_mut().unwrap()[0];
+    disk.reads.as_mut().unwrap().number = failed(1);
+    let (gathered, lines) = assemble(read);
+    let disks = gathered.facts.disks.unwrap();
+    let expected = Disk {
+        number: None,
+        size_bytes: Some(512 * GIB),
+        bus_type: Some(17),
+        removable: Some(false),
+    };
+    assert_eq!(target(Some(&disks)), Target::One(&expected));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("number of disk disk-0") && line.contains("os error 1)")),
+        "{lines:?}"
+    );
 }
 
 /// Runs one of the two firmware functions on `fake`.

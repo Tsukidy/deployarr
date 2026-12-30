@@ -54,6 +54,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y wimtools 7zip xorriso genisoimage
+      # Tests build the fixture add-ons of deployarr-addon-fixtures for it.
+      - name: Add the wasm32-wasip2 target
+        run: rustup target add wasm32-wasip2
       - name: Test
         run: cargo test --workspace
       # The test installs the DeployarrAgent service and runs a deployment at
@@ -131,6 +134,11 @@ jobs:
           grep 'Deactivated successfully' "$RUNNER_TEMP/journal.txt" > /dev/null
           # The server warns at start when `ui_dir` holds no index.html.
           if grep 'holds no index.html' "$RUNNER_TEMP/journal.txt"; then
+            exit 1
+          fi
+          # The server warns at start when other users have rights on the
+          # data folder.
+          if grep 'rights on the data folder' "$RUNNER_TEMP/journal.txt"; then
             exit 1
           fi
           if grep -E 'code=(killed|dumped|exited, status=[1-9])|Failed with result' "$RUNNER_TEMP/journal.txt"; then

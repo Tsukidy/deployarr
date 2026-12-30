@@ -28,7 +28,7 @@ use crate::variable::VarName;
 ///   "firmware_type": "uefi", "secure_boot": true, "tpm_version": "2.0",
 ///   "memory_mib": 16384, "processor_cores": 10,
 ///   "adapters": [{"description": "Contoso Gigabit", "mac": "00:15:5D:01:02:03"}],
-///   "disks": [{"size_bytes": 512110190592, "bus_type": 17, "removable": false}],
+///   "disks": [{"number": 0, "size_bytes": 512110190592, "bus_type": 17, "removable": false}],
 ///   "devices": [{"hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": []}]
 /// }
 /// ```
@@ -108,6 +108,10 @@ pub struct Adapter {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Disk {
+    /// The number that Windows and `diskpart` give the disk. It holds only
+    /// until the next restart, because Windows can number the disks
+    /// differently each time it starts.
+    pub number: Option<u32>,
     pub size_bytes: Option<u64>,
     /// The number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB.
     pub bus_type: Option<u32>,
