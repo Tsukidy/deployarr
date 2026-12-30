@@ -5,8 +5,9 @@
 use deployarr_core::action::{ActionKind, ReadinessDefaults};
 use deployarr_core::agent_api::{
     AgentConfig, CaCertificate, CaCertificateError, Credential, CredentialError, DeploymentResult,
-    Event, EventBatch, Facts, FailedDeployment, ManifestEntry, NumberedEvent, RegisterAnswer,
-    Registered, Registration, ServerUrl, ServerUrlError, Severity, Sha256, Sha256Error, StepEnd,
+    DriverFile, DriverPackage, Event, EventBatch, Facts, FailedDeployment, ManifestEntry,
+    NumberedEvent, RegisterAnswer, Registered, Registration, ServerUrl, ServerUrlError, Severity,
+    Sha256, Sha256Error, StepEnd,
 };
 use deployarr_core::deployment::DeploymentId;
 use deployarr_core::image::Images;
@@ -152,6 +153,14 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
             sha256: ABC.parse().unwrap(),
             size: 3,
         }],
+        drivers: vec![DriverPackage {
+            name: "NetKVM/w11".into(),
+            files: vec![DriverFile {
+                path: "x64/netkvm.sys".into(),
+                sha256: ABC.parse().unwrap(),
+                size: 3,
+            }],
+        }],
         credential: Credential::from_random_bytes([1; 32]),
     });
 
@@ -166,6 +175,13 @@ fn a_registered_answer_reads_back_as_the_server_wrote_it() {
     assert_eq!(
         registered["manifest"],
         json!([{ "content": "append.ps1", "sha256": ABC, "size": 3 }])
+    );
+    assert_eq!(
+        registered["drivers"],
+        json!([{
+            "name": "NetKVM/w11",
+            "files": [{ "path": "x64/netkvm.sys", "sha256": ABC, "size": 3 }],
+        }])
     );
     assert_eq!(registered["credential"], "01".repeat(32));
     assert_eq!(
@@ -449,9 +465,12 @@ fn a_registered_answer_refuses_a_deployment_id_in_the_urn_or_simple_form() {
         program,
         variables: Vars::new(),
         manifest: vec![],
+        drivers: vec![],
         credential: Credential::from_random_bytes([1; 32]),
     });
     let written = serde_json::to_value(&answer).unwrap();
+    // An answer with no driver packages leaves the field out.
+    assert_eq!(written["registered"].get("drivers"), None);
     for (text, reads) in [
         ("{E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21}", true),
         ("E2B6A5F1-4C3D-4B2A-9F8E-7D6C5B4A3F21", true),

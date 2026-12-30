@@ -36,5 +36,9 @@ uuid = { version = "1", default-features = false, features = ["serde", "v5"] }
 # library code that needs them.
 time = { version = "0.3", features = ["serde-well-known"] }
 # `tests/form.rs` and `tests/prompt.rs` parse form fields and prompts from
-# TOML, as a schema file and a manifest hold them.
+# TOML, as a schema file and a manifest hold them. `tests/wit.rs` parses
+# `wit/levels.toml`.
 toml = "1"
+# `tests/wit.rs` parses the packages under `wit/`. It is the version that
+# `wasmtime` 52.0.1 uses.
+wit-parser = { version = "0.264", default-features = false, features = ["std"] }

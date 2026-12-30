@@ -100,6 +100,11 @@ fi
 if ! [[ -s $RUN_DIR/dnsmasq.pid ]] || ! kill -0 "$(cat "$RUN_DIR/dnsmasq.pid")" 2>/dev/null; then
     die "dnsmasq is not running. Run $LAB_SUDO tools/lab/network.sh up first."
 fi
+# After an "up" with LAB_HOST_DHCP=1, dnsmasq holds UDP 67 on the bridge and
+# sends option 60, so the check's prototype would not run as in a normal lab.
+if [[ $(ip netns identify "$(cat "$RUN_DIR/dnsmasq.pid")") != "$DHCP_NETNS" ]]; then
+    die "dnsmasq holds UDP 67 on $BRIDGE in the lab host's network stack, the LAB_HOST_DHCP=1 mode, and the check does not run in it. Run $LAB_SUDO tools/lab/network.sh up without LAB_HOST_DHCP first."
+fi
 # Only a VM whose firmware variables template is OVMF_VARS_WIN23 reads it,
 # which is uefi2023, so the check requires the file only when it boots one.
 for vm in "${checked[@]}"; do

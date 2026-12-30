@@ -1,0 +1,23 @@
+// A durable queue that the host owns. The host calls `jobs-handler.run` at least
+// once for each job, with backoff. This is how an add-on does slow or retried
+// work.
+package deployarr:jobs@1.0.0;
+
+interface jobs {
+    use deployarr:types/types@1.0.0.{json};
+
+    variant error {
+        /// The call's scope allows no jobs.
+        denied,
+        /// The host cannot serve this interface now.
+        unavailable(string),
+        /// The manifest declares no job with that ID.
+        unknown-job,
+        too-large,
+        quota,
+    }
+
+    /// A second enqueue with the same `dedupe` key does nothing while the first
+    /// job is pending.
+    enqueue: func(job: string, payload: json, delay-seconds: u32, dedupe: option<string>) -> result<_, error>;
+}
