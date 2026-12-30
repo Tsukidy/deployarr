@@ -24,6 +24,14 @@ use sqlx::SqlitePool;
     )
 )]
 mod runtime;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the ticket of M-A that adds `stage` makes the first call"
+    )
+)]
+mod trust;
 
 use runtime::Runtime;
 
