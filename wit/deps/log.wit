@@ -1,0 +1,14 @@
+package deployarr:log@1.0.0;
+
+interface log {
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// The host tags the line with the add-on's ID and version, caps its
+    /// length, and redacts known secrets.
+    write: func(lvl: level, message: string);
+}
