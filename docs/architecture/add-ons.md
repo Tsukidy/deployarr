@@ -101,6 +101,31 @@ What the server does with a package:
 - **Permissions come from the manifest.** The manifest declares what the add-on contributes: connections, prompts, resolvers, step kinds, join kinds, event subscriptions, jobs, actions, importers, and assets. The host derives the permissions from those declarations, so there is no second list to keep in step. Mattermost's and Jellyfin's research both ask for grants from the manifest ([Mattermost plugins 12.1.0 reference](../research/mattermost-plugins-12.1.0.md#what-changes-in-deployarr) item 10, [Jellyfin plugins 12.4 reference](../research/jellyfin-plugins-12.4.md#what-changes-in-deployarr) item 12).
 - **The add-on ID** is `<publisher>.<name>` in lower case. The server parses it with a strict grammar where the package enters. Jellyfin needed a security fix for unsafe package names ([Jellyfin plugins 12.4 reference](../research/jellyfin-plugins-12.4.md#what-changes-in-deployarr) item 13).
 
+The keys of `addon.toml` are below. `deployarr_core::manifest::Manifest` parses them. They are a design decision, except the keys of `[[importer]]`, which the owner chose, and they stay changeable until M9 freezes level 1. A key is required unless the table says that it is optional.
+
+| Table | Keys |
+| --- | --- |
+| Top level | `id` is the add-on ID. `version` is a SemVer version. `api_level` is optional, because `cargo xtask addon pack` writes it. |
+| `[settings]` | `version` is the settings version. `schema` is the settings form. |
+| `[data]` | `version` is the data version. |
+| `[[connection]]` | `id`, `label`, and `kind`, which is `sql` or `http`. `multiple` is optional, and `true` lets the admin make more than one instance. A `sql` connection also has `engines`, a list of `mssql`, `postgres`, and `mysql`, which covers MariaDB. An `http` connection also has `auth`, one of `bearer`, `basic`, `header`, `oauth2_client_credentials`, and `hmac_sha256`, and an optional `base_url`. |
+| `[[prompt]]` | `id` and `title`, and one `[[prompt.field]]` table for each field, with `key`, `label`, and `max_len`, and an optional `pattern` and `secret` |
+| `[[resolver]]` | `id` and `label`. `input` is `"identity"`, or `{ prompt = "<prompt ID>" }`. |
+| `[[step_kind]]` | `id` and `label`. `run_in` is `win_pe`, `full_os`, or `either`. `config_version` is the version that the add-on writes, and `schema` is the config's form at that version. |
+| `[[join_kind]]` | `id`, `label`, and `config_version`. `schema` is the profile's form. `stages` names one of the add-on's step kinds for `offline_image`, for `full_os`, or for both. `requires_end_state` is optional, a list of `ReadyToUse` and `CustomerOobe`. |
+| `[[event]]` | `kind` is the kind of a deployment event, `<subject>.<event>`, such as `deployment.finished`. |
+| `[[job]]` | `id` |
+| `[[action]]` | `id` and `label`. `schema` is the input's form. |
+| `[[importer]]` | `id`, `label`, and `extensions`. See [Extension points](#extension-points). |
+| `[[asset]]` | `path` is a file under `assets/`. |
+
+- A `label` is the text that the admin sees. An `id` is a `KindId`, unique among the tables of its name.
+- A `schema` is the path of a TOML file under `schemas/`. An empty file is a form with no fields. See [Configuration, secrets, and data](#configuration-secrets-and-data) for the form language, `[[field]]`.
+- The package holds the form of the current config version only. The server keeps the forms of the versions that it installed before, as [Task sequences stay loadable](#task-sequences-stay-loadable) says.
+- A `base_url` is `https://`, a host, and an optional port and path. It holds no user name, query, or fragment, so the URL that the review dialog shows starts with the host that the connection reaches.
+- The parser refuses a resolver whose prompt the manifest does not declare. It also refuses a join kind whose step kind the manifest does not declare or cannot run at the stage.
+- The permissions come in this order: decide which task sequence a PC gets, run commands on PCs, each `sql` connection by ID, each `http` connection by ID with its fixed `base_url`, and each event kind by name. The order of the tables does not change the list, so the host can take its digest.
+
 How the server decides whom to trust:
 
 - The server binary embeds the root public keys. The root keys sign `addon-trust.json`, the trust bundle. It lists publishers with ID scopes, revoked keys, revoked package hashes, and allowed package hashes. k of n root keys sign it, each as a separate `.minisig` file ([TUF 1.0.37 and minisign 0.12 reference](../research/tuf-1.0.37-minisign-0.12.md#what-changes-in-deployarr) items 1, 6, and 11). An allowed hash keeps a known good package installable after its key is revoked ([TUF 1.0.37 and minisign 0.12 reference](../research/tuf-1.0.37-minisign-0.12.md#what-changes-in-deployarr) item 11).

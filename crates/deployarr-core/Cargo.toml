@@ -16,8 +16,9 @@ regex-automata = { version = "0.4", default-features = false, features = ["alloc
 # `form::Pattern` anchors the parsed pattern to the whole value.
 regex-syntax = { version = "0.8", default-features = false }
 # `lifecycle` compares add-on versions by SemVer precedence, which ignores
-# build metadata. `Version::cmp_precedence` first shipped in 1.0.20.
-semver = { version = "1.0.20", default-features = false }
+# build metadata. `Version::cmp_precedence` first shipped in 1.0.20. `serde`
+# reads the version in an add-on's manifest.
+semver = { version = "1.0.20", default-features = false, features = ["serde"] }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
 # `raw_value` keeps an add-on step's config as the JSON text that was saved.
 serde_json = { version = "1", default-features = false, features = ["alloc", "raw_value"] }

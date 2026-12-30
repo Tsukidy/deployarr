@@ -24,6 +24,7 @@ pub mod join;
 pub mod lifecycle;
 pub mod lookup;
 pub mod mac;
+pub mod manifest;
 pub mod monitor;
 pub mod non_empty;
 pub mod plan;
