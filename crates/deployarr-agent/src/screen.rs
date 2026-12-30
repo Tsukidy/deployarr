@@ -14,13 +14,11 @@
 #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
 pub mod console;
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use deployarr_core::form::FieldKey;
 use deployarr_core::non_empty::NonEmpty;
-use deployarr_core::prompt::{PromptField, PromptSpec};
+use deployarr_core::prompt::{Answers, PromptSpec};
 
 /// A key that a view takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,18 +254,6 @@ impl Ask for ListView {
     }
 }
 
-/// The typed answers of a prompt, each under its field's key. Its `Debug`
-/// text holds the keys only.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Answers(pub BTreeMap<FieldKey, String>);
-
-impl fmt::Debug for Answers {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Answers ")?;
-        f.debug_set().entries(self.0.keys()).finish()
-    }
-}
-
 /// Any [`PromptSpec`], with an input line for each field.
 ///
 /// Enter checks the field and goes to the next one, and on the last field it
@@ -300,7 +286,7 @@ impl PromptView {
     fn finish(&self) -> Result<Answers, (usize, String)> {
         let fields = self.spec.fields().iter().zip(&self.typed);
         for (index, (field, value)) in fields.clone().enumerate() {
-            check(field, value).map_err(|refusal| (index, refusal))?;
+            field.check(value).map_err(|refusal| (index, refusal))?;
         }
         Ok(Answers(
             fields
@@ -312,24 +298,6 @@ impl PromptView {
     fn go_to(&mut self, field: usize) {
         self.current = field;
         self.refusal = None;
-    }
-}
-
-/// Why `field` refuses `value`. The text never holds the value.
-fn check(field: &PromptField, value: &str) -> Result<(), String> {
-    let count = value.chars().count();
-    let max = field.max_len.get();
-    if count > max as usize {
-        return Err(format!(
-            "The value has {count} characters, and at most {max} are allowed."
-        ));
-    }
-    match &field.pattern {
-        Some(pattern) if !pattern.is_match(value) => Err(format!(
-            "The whole value must match the pattern {}",
-            pattern.as_str()
-        )),
-        _ => Ok(()),
     }
 }
 
@@ -402,7 +370,7 @@ impl Ask for PromptView {
             Key::Up => self.go_to(self.current.saturating_sub(1)),
             Key::Enter if self.current < last => {
                 let field = &self.spec.fields()[self.current];
-                match check(field, &self.typed[self.current]) {
+                match field.check(&self.typed[self.current]) {
                     Ok(()) => self.go_to(self.current + 1),
                     Err(refusal) => self.refusal = Some(refusal),
                 }
