@@ -26,7 +26,7 @@ The machine type and the property's value come from the HMP commands `qom-get /m
 | PXE prototype | `tools/pxe-prototype/` at `3fc0d3f`, with `--chain single --answer-without-guid --no-block-log`. Its `started` line shows `dhcp_ports=67,4011` and `answer_without_guid=true`. |
 | Network | `br-lab` at `10.41.0.1/24`, where the prototype answers on ports 67 and 4011. Since [#206](https://github.com/Tsukidy/deployarr/pull/206), dnsmasq runs in the network namespace `deployarr-lab-dhcp` at `10.41.0.2` and hands out addresses from there. |
 | Chain | `--chain single`, with the default store `boot\bios.bcd` |
-| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) says |
+| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) says |
 | `bios` VM | The `bios` values in `tools/lab/lab.conf` and `tools/lab/vm.sh` at `3fc0d3f`: SeaBIOS, QEMU's `e1000` card with its iPXE ROM, MAC `52:54:00:41:00:21`, `-uuid 4c414200-0000-4000-8000-000000000021`, baseboard serial `DEPLOYARR-LAB-BIOS`, 2 vCPUs, 4 GB. Only `-machine` differs between the runs. |
 | Disk, serial log, and monitor | Each run had a new empty 64 GB disk and its serial log in its own folder under `~/deployarr-lab/runs/217/`, `pc-r2/vm`, `q35-r2/vm`, or `pc-ep64-r2/vm`, in place of `~/deployarr-lab/bios`. Each run added the HMP monitor socket `/tmp/lab-217-mon.sock`. |
 
@@ -278,7 +278,7 @@ The raw evidence stays on the lab host in `~/deployarr-lab/runs/217/`. Each run'
 
 ## Commands
 
-`$WT` is the checkout at `3fc0d3f`. `<run>` is `pc`, `q35`, or `pc-ep64`, and `<machine>` is `pc`, `q35`, or `pc,smbios-entry-point-type=64`. The run script, `run-r2.sh <run>-r2 <machine>`, created the run's folders and its disk first. It then started the prototype, then the capture, then QEMU, in the order that [Run an experiment](../../lab-setup.md#run-an-experiment) gives:
+`$WT` is the checkout at `3fc0d3f`. `<run>` is `pc`, `q35`, or `pc-ep64`, and `<machine>` is `pc`, `q35`, or `pc,smbios-entry-point-type=64`. The run script, `run-r2.sh <run>-r2 <machine>`, created the run's folders and its disk first. It then started the prototype, then the capture, then QEMU, in the order that [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) gives:
 
 ```bash
 mkdir -p ~/deployarr-lab/runs/217/<run>-r2/vm ~/deployarr-lab/captures
@@ -350,6 +350,6 @@ In the lab's `bios` VM settings:
 
 - On the lab's versions, `smbios-entry-point-type=32` does not decide whether the ROM sends option 97. The ROM sent it without the property, and with only a 64-bit entry point.
 - In none of the four SeaBIOS settings measured on the lab's versions did the iPXE ROM send a PXE request without option 97. They are the three settings on this page and the lab's own `pc,smbios-entry-point-type=32`. So the lab has no SeaBIOS client that tests the reply to such a request.
-- The lab guide's sentence in [Run an experiment](../../lab-setup.md#run-an-experiment) says that the SeaBIOS VM runs with `smbios-entry-point-type=32`, "so its iPXE ROM sends option 97". Its option 97 row in [Troubleshooting](../../lab-setup.md#troubleshooting) says that a failed check means "The VM did not get the SMBIOS setting." On the lab's versions, the ROM sends option 97 without that setting.
+- The lab guide's sentence in [Run an experiment](../../lab/vm-options.md#cpu-model-and-firmware-settings) says that the SeaBIOS VM runs with `smbios-entry-point-type=32`, "so its iPXE ROM sends option 97". Its option 97 row in [Troubleshooting](../../lab/troubleshooting.md#troubleshooting) says that a failed check means "The VM did not get the SMBIOS setting." On the lab's versions, the ROM sends option 97 without that setting.
 - The comment on the `bios` VM's `-machine` line in `tools/lab/vm.sh` says "With a 32-bit SMBIOS entry point, the iPXE ROM sends option 97." Runs 1 and 2 agree with it. Run 3 shows that the ROM also sends option 97 with only a 64-bit entry point.
 - The property still matters for the `fbbdc3926` ROM, which needs a 32-bit entry point, as the [PXE prototype's requirements](../../../tools/pxe-prototype/README.md#requirements) say.

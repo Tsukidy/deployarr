@@ -23,7 +23,7 @@ This page records whether `bootmgfw.efi`, sent in the first proxyDHCP ACK with o
 | PXE prototype | `tools/pxe-prototype/`, the same on that branch as on `main` at `ef0bf5e` |
 | Network | `br-lab` at `10.41.0.1/24`. dnsmasq hands out addresses on it, and the prototype answers PXE on ports 67 and 4011. |
 | Chain | `--chain single`. The first ACK names the boot manager and carries option 252. |
-| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) says |
+| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) says |
 | `uefi` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `OVMF_VARS_4M.ms.fd` with Microsoft's 2011 and 2023 keys, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:11`, 2 vCPUs, 4 GB |
 | `bios` VM | `pc` with `smbios-entry-point-type=32`, SeaBIOS, QEMU's `e1000` card with its iPXE ROM, MAC `52:54:00:41:00:21`, 2 vCPUs, 4 GB |
 

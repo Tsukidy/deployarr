@@ -23,7 +23,7 @@ This page records whether WinPE boots over PXE from a BCD store whose RAM disk l
 | PXE prototype | `tools/pxe-prototype/`, the same on that branch as on `main` at `cb91bb8` |
 | Network | `br-lab` at `10.41.0.1/24`. dnsmasq hands out addresses on it, and the prototype answers PXE on ports 67 and 4011. |
 | Chain | `--chain single`. The first ACK names the boot manager and carries option 252. |
-| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) says |
+| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) says |
 | Stores | `--bcd-uefi 'boot\uefi-nopath.bcd' --bcd-bios 'boot\bios-nopath.bcd'` |
 | `uefi` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `OVMF_VARS_4M.ms.fd` with Microsoft's 2011 and 2023 keys, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:11`, 2 vCPUs, 4 GB |
 | `bios` VM | `pc` with `smbios-entry-point-type=32`, SeaBIOS, QEMU's `e1000` card with its iPXE ROM, MAC `52:54:00:41:00:21`, 2 vCPUs, 4 GB |
@@ -277,7 +277,7 @@ The raw evidence stays on the lab host in `~/deployarr-lab/runs/29/`: the protot
 
 ## Commands
 
-Each run started the prototype, then the capture, then the VM. That is the order that [Run an experiment](../../lab-setup.md#run-an-experiment) gives in the lab guide. The lab scripts ran from a checkout of `lab-120-ubuntu-2604`, the branch of [#127](https://github.com/Tsukidy/deployarr/pull/127), here `$LAB`. `main` at `cb91bb8` has the same `tools/lab/` and `tools/pxe-prototype/`. `<vm>` is `uefi` or `bios`. The prototype and `dumpcap` run in the background, and `dumpcap` writes its log, with the dropped-packet count, to a file next to the capture.
+Each run started the prototype, then the capture, then the VM. That is the order that [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) gives in the lab guide. The lab scripts ran from a checkout of `lab-120-ubuntu-2604`, the branch of [#127](https://github.com/Tsukidy/deployarr/pull/127), here `$LAB`. `main` at `cb91bb8` has the same `tools/lab/` and `tools/pxe-prototype/`. `<vm>` is `uefi` or `bios`. The prototype and `dumpcap` run in the background, and `dumpcap` writes its log, with the dropped-packet count, to a file next to the capture.
 
 ```bash
 rm -rf ~/deployarr-lab/<vm>

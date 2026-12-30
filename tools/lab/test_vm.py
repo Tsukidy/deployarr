@@ -152,7 +152,7 @@ class VmBootOrderTest(unittest.TestCase):
                     self.assertEqual(disk_first_lines(result.stderr), [])
 
     def test_a_cd_with_bootindex_0_still_comes_first(self):
-        # The Windows CD as Start Setup in docs/lab-setup.md adds it.
+        # The Windows CD as Start Setup in docs/lab/m1-m2-runs.md adds it.
         cd = (
             "-drive", "if=none,id=cd0,media=cdrom,readonly=on,file=/nonexistent.iso",
             "-device", "ide-cd,drive=cd0,bus=ide.0,bootindex=0",

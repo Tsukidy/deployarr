@@ -29,7 +29,7 @@ The lab's `boot.wim` is index 1 of `sources\boot.wim` in `Windows11_Client_x64_e
 - `Windows\Boot\EFI_EX\bootmgfw_EX.efi` and `Windows\Boot\PXE_EX\wdsmgfw_EX.efi`, signed through the Windows UEFI CA 2023
 - `Windows\Boot\Fonts` and `Windows\Boot\Fonts_EX`, the two sets of boot fonts
 
-`tools/lab/media.sh` copies the `_EX` programs to `~/deployarr-lab/tftp/2023` under the names `bootmgfw.efi` and `wdsmgfw.efi`, with the `Fonts_EX` fonts, as [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) says. The lab guide also records that the signers of the `_EX` copies were first read in the `winpe.wim` of the ADK WinPE add-on 10.1.26100.9457.
+`tools/lab/media.sh` copies the `_EX` programs to `~/deployarr-lab/tftp/2023` under the names `bootmgfw.efi` and `wdsmgfw.efi`, with the `Fonts_EX` fonts, as [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) says. The lab guide also records that the signers of the `_EX` copies were first read in the `winpe.wim` of the ADK WinPE add-on 10.1.26100.9457.
 
 The issuer is the `Issuer :` line under `Signer's certificate:` in the output of `osslsigncode verify`, and the subject is its `Subject:` line. The version is the file version in each file's version resource.
 
@@ -55,7 +55,7 @@ The issuer is the `Issuer :` line under `Signer's certificate:` in the output of
 | Network | `br-lab` at `10.41.0.1/24`. dnsmasq hands out addresses on it, and the prototype answers PXE on ports 67 and 4011. |
 | Chains | `--chain single` and `--chain two-stage`, with the default store `boot\uefi.bcd` |
 | TFTP roots | `~/deployarr-lab/tftp/2023` for the 2023 programs and `~/deployarr-lab/tftp/2011` for the 2011 programs. The mixed run used `~/deployarr-lab/runs/32/tftp-mixed`, which links every file to the `2011` folder except `boot/x64/wdsmgfw.efi`, which it links to the `2023` folder. |
-| `uefi2023` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `~/deployarr-lab/OVMF_VARS_4M.win23.fd`, Secure Boot on, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:12`, 2 vCPUs, 4 GB. [Step 3 of the lab guide](../../lab-setup.md#3-create-the-secure-boot-keys-for-the-2023-vm) makes the variable store, whose only `db` entry is the Windows UEFI CA 2023. |
+| `uefi2023` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `~/deployarr-lab/OVMF_VARS_4M.win23.fd`, Secure Boot on, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:12`, 2 vCPUs, 4 GB. [Step 3 of the lab guide](../../lab/setup.md#3-create-the-secure-boot-keys-for-the-2023-vm) makes the variable store, whose only `db` entry is the Windows UEFI CA 2023. |
 | `uefi` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `OVMF_VARS_4M.ms.fd` with Microsoft's 2011 and 2023 keys, Secure Boot on, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:11`, 2 vCPUs, 4 GB |
 
 Each VM started with its folder under `~/deployarr-lab` deleted, so its disk, firmware variables, and TPM state were new. The component versions and the firmware files are the same as in [Versions](bootmgr-object-type.md#versions) of the `{bootmgr}` object type page, on the same lab host on the same day.
@@ -143,7 +143,7 @@ The raw evidence stays on the lab host in `~/deployarr-lab/runs/32/`: the protot
 
 ## Commands
 
-Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab-setup.md#run-an-experiment) says. `$LAB` is the checkout of `main` at `f148db8`. `<vm>` is `uefi2023` or `uefi`, `<root>` is the TFTP root, `<chain>` is `single` or `two-stage`, and `<run>` names the run as in the captures.
+Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) says. `$LAB` is the checkout of `main` at `f148db8`. `<vm>` is `uefi2023` or `uefi`, `<root>` is the TFTP root, `<chain>` is `single` or `two-stage`, and `<run>` names the run as in the captures.
 
 ```bash
 rm -rf ~/deployarr-lab/<vm>

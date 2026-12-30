@@ -19,7 +19,7 @@ This page records whether each boot manager boots with the other set of boot fon
 
 ## The two font sets
 
-The lab's TFTP roots hold the two sets from the boot image. `tools/lab/media.sh` builds the roots in [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files). It fills `~/deployarr-lab/tftp/2011` from `Windows\Boot\Fonts` (line 86) and `~/deployarr-lab/tftp/2023` from `Windows\Boot\Fonts_EX` (line 88). It removes `_EX` from each font's name as it copies the font (line 72). [Where the 2023-signed programs come from](uefi-ca-2023.md#where-the-2023-signed-programs-come-from) also records that the `2023` root has the `Fonts_EX` fonts. The two roots list the same 31 files. Exactly 18 of them differ: the 16 fonts in `boot/fonts`, `boot/x64/bootmgfw.efi`, and `boot/x64/wdsmgfw.efi`. `pxeboot.n12`, `bootmgr.exe`, the BCD stores, `boot.sdi`, and `boot.wim` are the same files in both.
+The lab's TFTP roots hold the two sets from the boot image. `tools/lab/media.sh` builds the roots in [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders). It fills `~/deployarr-lab/tftp/2011` from `Windows\Boot\Fonts` (line 86) and `~/deployarr-lab/tftp/2023` from `Windows\Boot\Fonts_EX` (line 88). It removes `_EX` from each font's name as it copies the font (line 72). [Where the 2023-signed programs come from](uefi-ca-2023.md#where-the-2023-signed-programs-come-from) also records that the `2023` root has the `Fonts_EX` fonts. The two roots list the same 31 files. Exactly 18 of them differ: the 16 fonts in `boot/fonts`, `boot/x64/bootmgfw.efi`, and `boot/x64/wdsmgfw.efi`. `pxeboot.n12`, `bootmgr.exe`, the BCD stores, `boot.sdi`, and `boot.wim` are the same files in both.
 
 - Neither `bios` run requested `bootmgfw.efi` or `wdsmgfw.efi`. So run 1 differs from the `bios` control only in `boot/fonts`.
 - `bootmgr.exe` is signed through the Microsoft Windows Production PCA 2011. `pxeboot.n12` is not a PE file and carries no signature, and it is the same file in both roots.
@@ -97,7 +97,7 @@ The second script and the lines after it run once more with the `2023` file. `op
 | --- | --- |
 | Lab host | Ubuntu 26.04.1 LTS, kernel `7.0.0-43-generic`, AMD Ryzen 7 7700X, KVM. The host restarted between the `uefi2023` control and run 2. |
 | Lab scripts and PXE prototype | `tools/lab/` and `tools/pxe-prototype/` from `main` at `3fc0d3f`. Both changed after the #27 and #32 runs. Among the changes, dnsmasq moved into its own network namespace. So the controls ran again on this page. |
-| Network | `br-lab` at `10.41.0.1/24`. dnsmasq, at `10.41.0.2` in the namespace `deployarr-lab-dhcp`, hands out `10.41.0.100` to `10.41.0.199`, as [step 4 of the lab guide](../../lab-setup.md#4-start-the-lab-network) says. The prototype answers PXE on ports 67 and 4011. |
+| Network | `br-lab` at `10.41.0.1/24`. dnsmasq, at `10.41.0.2` in the namespace `deployarr-lab-dhcp`, hands out `10.41.0.100` to `10.41.0.199`, as [step 4 of the lab guide](../../lab/setup.md#4-start-the-lab-network) says. The prototype answers PXE on ports 67 and 4011. |
 | Chain | `--chain single`, with the default stores `boot\uefi.bcd` and `boot\bios.bcd` |
 | TFTP roots | `~/deployarr-lab/tftp/2011` for the `bios` control, and `~/deployarr-lab/tftp/2023` for run 1 and the `uefi2023` control. Run 2 used `~/deployarr-lab/runs/222/tftp-2023-fonts-2011`, which [Run 2's TFTP root](#run-2s-tftp-root) describes. |
 | `uefi2023` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `~/deployarr-lab/OVMF_VARS_4M.win23.fd`, Secure Boot on, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:12`, 2 vCPUs, 4 GB. Its `db` holds only the Windows UEFI CA 2023. |
@@ -282,7 +282,7 @@ The raw evidence stays on the lab host in `~/deployarr-lab/runs/222/`: the proto
 
 ## Commands
 
-Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab-setup.md#run-an-experiment) says. A run script did it, `~/deployarr-lab/runs/222/tools/run.sh`, SHA-256 `b28b1a93ee1f8d72195935ab2b3183f6a99352149c7bbc465c4d02a5269ac6d5`. `$LAB` is the checkout of `main` at `3fc0d3f`. `<vm>` is `bios` or `uefi2023`, `<run>` names the run as in the captures, and `<root>` is the run's TFTP root.
+Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) says. A run script did it, `~/deployarr-lab/runs/222/tools/run.sh`, SHA-256 `b28b1a93ee1f8d72195935ab2b3183f6a99352149c7bbc465c4d02a5269ac6d5`. `$LAB` is the checkout of `main` at `3fc0d3f`. `<vm>` is `bios` or `uefi2023`, `<run>` names the run as in the captures, and `<root>` is the run's TFTP root.
 
 ```bash
 rm -rf ~/deployarr-lab/<vm>

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR disable=SC2054 # QEMU options use commas.
 # Starts one PXE lab VM. Run "sudo tools/lab/network.sh up" first.
-# See docs/lab-setup.md.
+# See docs/lab/vm-options.md.
 # Usage: [LAB_NET=<n>] tools/lab/vm.sh uefi|uefi2023|bios|uefi2|uefi3|bios2 [extra QEMU arguments]
 # The VM keeps its disk, firmware variables, TPM state, and serial log in
 # $LAB_DIR/<name>. LAB_DIR defaults to ~/deployarr-lab.
@@ -9,7 +9,7 @@
 # in $LAB_DIR/lab<n>/<name>. It needs no sudo either. The script refuses to
 # start the VM when the host has no room for one more lab VM, or while another
 # lab network holds the host for a timing run. See "Run several lab networks"
-# in docs/lab-setup.md.
+# in docs/lab/networks.md.
 # LAB_NO_TPM=1 starts a UEFI VM with no TPM: no swtpm and no TPM device. Its
 # TPM state stays as it is for the next start. A BIOS VM has no TPM anyway.
 # Unset or empty, a UEFI VM gets its TPM. Any other value, 0 included, stops
@@ -157,7 +157,7 @@ if [[ $firmware == uefi ]]; then
     vars=${VM_VARS[$name]}
     if [[ ! -f $dir/vars.fd ]]; then
         if [[ ! -f $vars ]]; then
-            echo "Missing $vars. docs/lab-setup.md says how to create it." >&2
+            echo "Missing $vars. docs/lab/setup.md says how to create it." >&2
             exit 1
         fi
         cp "$vars" "$dir/vars.fd"

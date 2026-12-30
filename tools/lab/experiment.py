@@ -33,8 +33,8 @@ LAB_NET picks the lab network, as for every script in tools/lab. check prints
 the run's VM folder and lock for it. derive takes the lab network that the
 run recorded in its env.txt, and refuses a LAB_NET that names another.
 
-docs/lab-setup.md, section Run an experiment, describes the config file and
-the run folder. In short, the config is an INI file:
+docs/lab/pxe-experiment.md, section Run an experiment with the harness,
+describes the config file and the run folder. In short, the config is an INI file:
 
   [experiment]
   ticket = <issue number>

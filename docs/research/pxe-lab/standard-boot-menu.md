@@ -260,7 +260,7 @@ Each capture has a `tshark -V` decode of its DHCP packets next to it, with `-dhc
 | `bios-standard-menu` | 397,349 packets, 31,793,844 bytes, SHA-256 `313a208a13b116cb2af81753a8f59cde942009ebb8743d83d8676e253cb448a1` | 71 packets, 11,496 bytes, SHA-256 `bb9909c808289051e0f8557c2e4cac7e8257e6b83baee44b0058ab126d6a78bc` |
 
 - The counts come from each run's `derived/capture-checks.txt`. The `dumpcap` logs report no dropped packets.
-- The TFTP data and fragment check from [Run an experiment](../../lab-setup.md#run-an-experiment) of the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`capture-checks.txt`, `data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The same filters find nothing in the copies in the repository (`derived-page/repo-checks.txt`).
+- The TFTP data and fragment check from [Run an experiment](../../lab/pxe-experiment.md#check-and-commit-a-capture) of the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`capture-checks.txt`, `data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The same filters find nothing in the copies in the repository (`derived-page/repo-checks.txt`).
 - No committed file's SHA-256 is in `tftp/manifest.txt`, in the store list, or in a root's hash list (`derived/commit-checks.txt`).
 
 The raw evidence stays on the lab host in `runs/445/`: the prototype logs, the QMP logs, the serial logs, every screendump, the clock stamps, the build records, and the scripts.
@@ -286,7 +286,7 @@ bash ~/deployarr-lab/runs/445/tools/copy.sh <run>
 bash ~/deployarr-lab/runs/445/derived-page/make.sh
 ```
 
-`run.sh` started the prototype, then the capture, then the VM, as [Run an experiment](../../lab-setup.md#run-an-experiment) says. `$LAB` is `~/deployarr-lab/main`, `<root>` is the run's root, and `<vm>` is `bios` or `uefi2023`. Each run's `prototype-proc.txt`, `dumpcap-proc.txt`, and `qemu-cmdline.txt` record the command lines of the real processes.
+`run.sh` started the prototype, then the capture, then the VM, as [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) says. `$LAB` is `~/deployarr-lab/main`, `<root>` is the run's root, and `<vm>` is `bios` or `uefi2023`. Each run's `prototype-proc.txt`, `dumpcap-proc.txt`, and `qemu-cmdline.txt` record the command lines of the real processes.
 
 ```bash
 sudo -n timeout -s INT -k 10 660 python3 -B $LAB/tools/pxe-prototype/pxe_prototype.py --server-ip 10.41.0.1 --interface br-lab --root <root> --chain single --no-block-log --log-file ~/deployarr-lab/runs/445/<run>/prototype.log

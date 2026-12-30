@@ -3,7 +3,7 @@
 # SC2024: the user's shell, not sudo, opens each output file, so it belongs to the user.
 #
 # Runs one PXE lab experiment from a config file, and derives its results.
-# See docs/lab-setup.md, section Run an experiment.
+# See docs/lab/pxe-experiment.md, section Run an experiment with the harness.
 #
 # LAB_NET picks the lab network, as for every script in tools/lab, such as
 # LAB_NET=1 tools/lab/experiment.sh run <config> <run>. Every name comes from

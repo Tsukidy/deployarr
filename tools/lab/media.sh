@@ -2,7 +2,7 @@
 # shellcheck source-path=SCRIPTDIR
 # Builds the two TFTP folders that the PXE lab experiments serve, from the
 # Windows 11 ISO and the BCD stores from the BCD workflow.
-# See docs/lab-setup.md.
+# See docs/lab/windows-files.md.
 #
 # Usage: tools/lab/media.sh <Windows ISO> <bcd-stores.zip>
 #
@@ -29,7 +29,7 @@ bcd_zip=$(realpath "$2")
 [[ -f $iso ]] || die "No ISO at $1"
 [[ -f $bcd_zip ]] || die "No BCD zip at $2"
 for tool in 7z wiminfo wimexport wimextract osslsigncode python3 sha256sum; do
-    command -v "$tool" >/dev/null || die "Missing $tool. Install the packages in docs/lab-setup.md."
+    command -v "$tool" >/dev/null || die "Missing $tool. Install the packages in docs/lab/setup.md."
 done
 
 tftp=$LAB_DIR/tftp

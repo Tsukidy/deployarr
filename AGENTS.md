@@ -19,7 +19,7 @@ The repository holds the design documents and the Cargo workspace. The server an
 | `wit/` | The add-on API, and the breaking changes that wait for its next level |
 | `xtask/` | Build tooling, run as `cargo xtask` |
 | `docs/research/`, `tools/re/` | What MDT, ConfigMgr, WinPE, Windows images, and other products' add-on systems do, and what the lab runs showed. [Research index](docs/research/README.md) lists each page with the question it answers. Read `tools/re/README.md` before you use `rea`, `ilspycmd`, or the other research tools. |
-| `docs/lab-setup.md`, `tools/lab/` | How to build the PXE lab, and the scripts that run its network and VMs and check it |
+| `docs/lab-setup.md`, `tools/lab/` | The index of the PXE lab guide in `docs/lab/`, and the scripts that run the lab and check it |
 | `docs/agents/` | The issue workflow: the tracker operations, how to take a ticket, the labels and triage, the agent brief and ticket layouts, how to write tickets, and the CI checks |
 | `docs/agents/context-map.md` | Which doc sections to read for each crate and kind of work |
 | `.out-of-scope/` | One page per rejected enhancement, with the reason. Its README gives the format. |
