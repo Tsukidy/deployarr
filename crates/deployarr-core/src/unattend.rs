@@ -16,6 +16,9 @@ use crate::variable::VarName;
 /// The variable that names the PC, as in MDT.
 pub const COMPUTER_NAME_VAR: &str = "OSDComputerName";
 
+/// The variable that sets the PC's time zone, as in MDT.
+const TIME_ZONE_VAR: &str = "TimeZoneName";
+
 /// The variable that holds a deployment's [`EndState`].
 const END_STATE_VAR: &str = "EndState";
 
@@ -46,8 +49,9 @@ pub struct LocalAdmin<'a> {
 
 /// Renders the built-in unattend template for x64 Windows. Pure.
 ///
-/// The specialize pass names the PC, when `OSDComputerName` is set, and joins
-/// the built-in `Workgroup` profile. The oobeSystem pass follows `end_state`.
+/// The specialize pass names the PC, when `OSDComputerName` is set, sets its
+/// time zone, when `TimeZoneName` is set, and joins the built-in `Workgroup`
+/// profile. It does not check that Windows knows the zone. The oobeSystem pass follows `end_state`.
 /// For `ReadyToUse` it holds the Ready-to-use OOBE settings and creates
 /// `admin`. For `CustomerOobe` it only starts audit mode, and the file does
 /// not hold `admin`. An empty variable counts as unset, so its setting takes
@@ -65,9 +69,16 @@ pub fn render(
 ) -> Result<String, UnattendError> {
     let mut xml = Xml::new();
     xml.open("settings pass=\"specialize\"");
-    if let Some(name) = text(vars, COMPUTER_NAME_VAR)? {
+    let computer_name = text(vars, COMPUTER_NAME_VAR)?;
+    let time_zone = text(vars, TIME_ZONE_VAR)?;
+    if computer_name.is_some() || time_zone.is_some() {
         xml.open_component("Microsoft-Windows-Shell-Setup");
-        xml.element("ComputerName", COMPUTER_NAME_VAR, name)?;
+        if let Some(name) = computer_name {
+            xml.element("ComputerName", COMPUTER_NAME_VAR, name)?;
+        }
+        if let Some(zone) = time_zone {
+            xml.element("TimeZone", TIME_ZONE_VAR, zone)?;
+        }
         xml.close("component");
     }
     xml.open_component("Microsoft-Windows-UnattendedJoin");
