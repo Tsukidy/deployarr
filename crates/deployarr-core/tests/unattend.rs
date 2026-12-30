@@ -8,10 +8,7 @@ use deployarr_core::unattend::{
     LocalAdmin, UnattendError, check_deployment_vars, check_oobe_vars, render,
 };
 
-const ADMIN: LocalAdmin = LocalAdmin {
-    name: "deployarr",
-    password: "p<4&>\"'%x",
-};
+const ADMIN: LocalAdmin = LocalAdmin { name: "deployarr" };
 
 fn vars_of(entries: &[(&str, &str)]) -> Vars {
     let mut vars = Vars::new();
@@ -320,15 +317,11 @@ fn a_character_that_xml_cannot_hold_fails() {
         );
     }
 
-    let password = format!("hunter2{}", '\u{7}');
-    let admin = LocalAdmin {
-        password: &password,
-        ..ADMIN
-    };
+    let admin = LocalAdmin { name: "admin\u{7}" };
     let error = render(&Vars::new(), EndState::ReadyToUse, admin).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the local admin password holds a character that an XML file cannot hold"
+        "the local admin account's name holds a character that an XML file cannot hold"
     );
 }
 
@@ -370,7 +363,7 @@ fn no_output_holds_what_the_template_must_not_set() {
 #[test]
 fn the_local_admin_account_cannot_be_the_built_in_administrator() {
     for name in ["Administrator", "administrator"] {
-        let admin = LocalAdmin { name, ..ADMIN };
+        let admin = LocalAdmin { name };
 
         assert_eq!(
             render(&Vars::new(), EndState::ReadyToUse, admin),

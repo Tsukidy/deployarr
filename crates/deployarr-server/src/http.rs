@@ -142,8 +142,7 @@ pub struct AppState {
     pub seven_zip: PathBuf,
     /// What a boot image build takes of the agent.
     pub agent_files: AgentFiles,
-    /// The local admin account from the config file. It holds a secret, so it
-    /// is not part of `check_inputs`, which `GET /check-inputs` answers.
+    /// The local admin account from the config file.
     pub local_admin: LocalAdmin,
 }
 
@@ -1197,7 +1196,7 @@ mod tests {
                 wimlib_imagex: "wimlib-imagex".into(),
                 seven_zip: "7z".into(),
                 agent_files: AgentFiles::default(),
-                local_admin: testing::local_admin("local_admin_password = \"0ne-For-All\""),
+                local_admin: LocalAdmin::default(),
             };
             Self {
                 _dir: dir,

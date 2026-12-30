@@ -1,7 +1,5 @@
 //! The server's config file, parsed into typed values where it enters.
 
-use std::fmt;
-use std::fs::File as OpenFile;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +7,7 @@ use anyhow::{Context, bail};
 use deployarr_core::action::{KindDefaults, ReadinessChecks, ReadinessDefaults};
 use deployarr_core::agent_api::ServerUrl;
 use rustls::pki_types::ServerName;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 use crate::pki::loopback_names;
 
@@ -61,54 +59,20 @@ pub struct Config {
     pub agent_exe: PathBuf,
     /// The local admin account of each `ReadyToUse` deployment from WinPE.
     pub local_admin: LocalAdmin,
-    /// Whether every user of the host can read the file that [`Config::load`]
-    /// read. Always `false` on Windows, where the server does not check.
-    pub readable_by_all: bool,
 }
 
-/// The local admin account that the config file gives. Every PC shares its
-/// password until M9.
+/// The local admin account that the config file gives. Its password is blank.
 #[derive(Debug, Clone)]
 pub struct LocalAdmin {
     /// `LocalAdmin` when the file leaves out `local_admin_name`.
     pub name: String,
-    /// `None` when the file leaves out `local_admin_password`. A `ReadyToUse`
-    /// deployment from WinPE then fails.
-    pub password: Option<Password>,
 }
 
 impl Default for LocalAdmin {
     fn default() -> Self {
         Self {
             name: "LocalAdmin".to_owned(),
-            password: None,
         }
-    }
-}
-
-/// The local admin password. Its `Debug` output leaves the value out.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Password(String);
-
-impl Password {
-    /// The password in clear text.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Password {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<secret>")
-    }
-}
-
-impl<'de> Deserialize<'de> for Password {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // The error of a value that is not text would quote the value.
-        String::deserialize(deserializer)
-            .map(Self)
-            .map_err(|_| serde::de::Error::custom("expected text in quotes"))
     }
 }
 
@@ -130,7 +94,6 @@ struct File {
     seven_zip: Option<PathBuf>,
     agent_exe: Option<PathBuf>,
     local_admin_name: Option<String>,
-    local_admin_password: Option<Password>,
 }
 
 /// The `readiness` table: for each image kind, the checks that the file
@@ -146,15 +109,11 @@ struct ReadinessTables {
 impl Config {
     /// Reads and checks the config file at `path`.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let (text, readable_by_all) =
-            read(path).with_context(|| format!("read the config file {}", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("read the config file {}", path.display()))?;
         let base = path.parent().unwrap_or(Path::new(""));
-        let config = Self::parse(&text, base)
-            .with_context(|| format!("check the config file {}", path.display()))?;
-        Ok(Self {
-            readable_by_all,
-            ..config
-        })
+        Self::parse(&text, base)
+            .with_context(|| format!("check the config file {}", path.display()))
     }
 
     /// Parses config text. A relative `data_dir`, `ui_dir`, `driver_dir`,
@@ -195,8 +154,7 @@ impl Config {
                 Some(path) => base.join(path),
                 None => beside_the_server("deployarr-agent.exe")?,
             },
-            local_admin: check_local_admin(file.local_admin_name, file.local_admin_password)?,
-            readable_by_all: false,
+            local_admin: check_local_admin(file.local_admin_name)?,
         })
     }
 }
@@ -212,23 +170,10 @@ fn program(path: Option<PathBuf>, base: &Path, default: &str) -> PathBuf {
     }
 }
 
-/// The text of the file at `path`, and whether every user of the host can
-/// read the file.
-fn read(path: &Path) -> std::io::Result<(String, bool)> {
-    let file = OpenFile::open(path)?;
-    #[cfg(unix)]
-    let readable_by_all = {
-        use std::os::unix::fs::PermissionsExt;
-        file.metadata()?.permissions().mode() & 0o004 != 0
-    };
-    #[cfg(not(unix))]
-    let readable_by_all = false;
-    Ok((std::io::read_to_string(file)?, readable_by_all))
-}
-
 /// The error of a file that does not parse as [`File`]. It gives the line's
 /// number and the key. It leaves out the text of the line, which `error`
-/// itself would print, because the line can hold the password.
+/// itself would print, because the line can hold a secret that
+/// an admin put there.
 fn parse_error(mut error: toml::de::Error, text: &str) -> anyhow::Error {
     let line = error
         .span()
@@ -254,12 +199,9 @@ const RESERVED_NAMES: [&str; 6] = [
 ];
 
 /// Checks the local admin account against the rules that
-/// `docs/architecture/server.md` lists under Config file. No error quotes a
-/// value, because an admin can put the password under the wrong key.
-fn check_local_admin(
-    name: Option<String>,
-    password: Option<Password>,
-) -> anyhow::Result<LocalAdmin> {
+/// `docs/architecture/server.md` lists under Config file. No error quotes the
+/// name, because an admin can put a password there.
+fn check_local_admin(name: Option<String>) -> anyhow::Result<LocalAdmin> {
     let name = name.unwrap_or_else(|| LocalAdmin::default().name);
     if !(1..=20).contains(&name.encode_utf16().count()) {
         bail!("`local_admin_name` has 1 to 20 characters");
@@ -281,15 +223,7 @@ fn check_local_admin(
     {
         bail!("`local_admin_name` is a name that Windows reserves, such as `Administrator`");
     }
-    if let Some(Password(password)) = &password {
-        if password.is_empty() {
-            bail!("`local_admin_password` is empty");
-        }
-        if password.chars().any(no_xml_text) {
-            bail!("`local_admin_password` holds a control character");
-        }
-    }
-    Ok(LocalAdmin { name, password })
+    Ok(LocalAdmin { name })
 }
 
 /// Whether `c` is a control character, or one of the two others that the
@@ -675,16 +609,12 @@ mod tests {
     }
 
     #[test]
-    fn the_local_admin_has_a_default_name_and_no_default_password() {
+    fn the_local_admin_has_a_default_name() {
         let default = with_keys("").unwrap().local_admin;
         assert_eq!(default.name, "LocalAdmin");
-        assert_eq!(default.password, None);
 
-        let keys =
-            format!("local_admin_name = \"Help Desk\"\nlocal_admin_password = \"{PASSWORD}\"");
-        let set = with_keys(&keys).unwrap().local_admin;
-        assert_eq!(set.name, "Help Desk");
-        assert_eq!(set.password.unwrap().expose(), PASSWORD);
+        let set = with_keys("local_admin_name = \"Help Desk\"").unwrap();
+        assert_eq!(set.local_admin.name, "Help Desk");
     }
 
     #[test]
@@ -720,55 +650,26 @@ mod tests {
         }
     }
 
+    /// The file has no key for a password. A file that holds one anyway, such
+    /// as under the key `local_admin_password` that an earlier build read, is
+    /// refused. The errors name the line and hold nothing of its value.
     #[test]
-    fn an_empty_password_or_one_with_a_control_character_is_refused() {
-        for escape in [
-            "\\n", "\\t", "\\r", "\\u0000", "\\u007F", "\\u0085", "\\uFFFE",
-        ] {
-            let keys = format!("local_admin_password = \"{PASSWORD}{escape}\"");
-            let error = format!("{:?}", with_keys(&keys).unwrap_err());
-            assert!(error.contains("local_admin_password"), "{escape}: {error}");
-            assert!(!error.contains(PASSWORD), "{escape}: {error}");
-        }
-        let error = with_keys("local_admin_password = \"\"").unwrap_err();
-        assert!(error.to_string().contains("is empty"), "{error}");
-    }
-
-    /// The errors name the line and hold nothing of its value.
-    #[test]
-    fn an_error_about_the_file_never_holds_the_password() {
+    fn an_error_about_the_file_never_holds_a_password() {
+        const UNKNOWN: &str = "line 4: unknown field `local_admin_password`";
         for (keys, expected) in [
-            // A misspelled key.
-            (
-                "local_admin_pasword = \"PASSWORD\"".to_owned(),
-                "local_admin_pasword",
-            ),
-            (
-                "local_admin_password = \"PASSWORD\"\nlocal_admin_nam = \"x\"".to_owned(),
-                "local_admin_nam",
-            ),
-            // A misspelled key on the line of the password.
+            ("local_admin_password = \"PASSWORD\"".to_owned(), UNKNOWN),
             (
                 "readiness = { local_admin_password = \"PASSWORD\" }".to_owned(),
-                "local_admin_password",
+                UNKNOWN,
             ),
             // The value of another type.
-            (
-                "local_admin_password = [\"PASSWORD\"]".to_owned(),
-                "in `local_admin_password`",
-            ),
+            ("local_admin_password = [\"PASSWORD\"]".to_owned(), UNKNOWN),
             (
                 "local_admin_password = { PASSWORD = 1 }".to_owned(),
-                "in `local_admin_password`",
+                UNKNOWN,
             ),
-            (
-                "local_admin_password = 20261230".to_owned(),
-                "in `local_admin_password`",
-            ),
-            (
-                "local_admin_password = 2026-12-30".to_owned(),
-                "in `local_admin_password`",
-            ),
+            ("local_admin_password = 20261230".to_owned(), UNKNOWN),
+            ("local_admin_password = 2026-12-30".to_owned(), UNKNOWN),
             (
                 "local_admin_password = 20261230202612302026123020261230".to_owned(),
                 "line 4",
@@ -792,7 +693,7 @@ mod tests {
                     .to_owned(),
                 "line 5",
             ),
-            // The password under the other key.
+            // The password under another key.
             (
                 "local_admin_name = \"PASSWORD!@\"".to_owned(),
                 "local_admin_name",
@@ -805,15 +706,6 @@ mod tests {
             for secret in [PASSWORD, "hunter2", "20261230", "2026-12-30"] {
                 assert!(!error.contains(secret), "{keys}: {error}");
             }
-        }
-    }
-
-    #[test]
-    fn the_debug_text_of_the_config_masks_the_password() {
-        let config = with_keys(&format!("local_admin_password = \"{PASSWORD}\"")).unwrap();
-        for text in [format!("{config:?}"), format!("{config:#?}")] {
-            assert!(text.contains("<secret>"), "{text}");
-            assert!(!text.contains(PASSWORD), "{text}");
         }
     }
 }

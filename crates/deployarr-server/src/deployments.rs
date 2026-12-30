@@ -16,9 +16,8 @@
 //! Failed.
 //!
 //! A `ReadyToUse` deployment from WinPE also gets the config's local admin
-//! account as variables, once it plans. It fails when the config has no
-//! password, and any deployment fails when its record or a default names one
-//! of the two variables.
+//! account's name as a variable, once it plans. Any deployment fails when its
+//! record or a default names that variable.
 //!
 //! When the PC's latest deployment failed the same way from the same inputs
 //! before the server planned it, the server stores nothing and answers that
@@ -65,15 +64,13 @@ use deployarr_core::program::{Instr, Program};
 use deployarr_core::save::CheckInputs;
 use deployarr_core::sequence::{AuthoredSequence, DefaultVars};
 use deployarr_core::store::{Sensitivity, SetSource, Vars};
-use deployarr_core::unattend::{
-    LOCAL_ADMIN_NAME_VAR, LOCAL_ADMIN_PASSWORD_VAR, check_deployment_vars, end_state,
-};
+use deployarr_core::unattend::{LOCAL_ADMIN_NAME_VAR, check_deployment_vars, end_state};
 use serde_json::json;
 use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::config::{LocalAdmin, Password};
+use crate::config::LocalAdmin;
 use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
 use crate::http::{DEPLOYMENT_LIMIT, ENDED_DEPLOYMENTS_KEPT};
@@ -211,7 +208,7 @@ struct Planned {
 /// the server causes, such as a database error, fails the call.
 ///
 /// Only a deployment that plans gets the account of `local_admin`, so a
-/// Failed one never stores the password.
+/// changed name does not make a repeated failure a new one.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
@@ -239,8 +236,6 @@ async fn plan_deployment(
         .map(Facts::vars)
         .unwrap_or_default();
     let checked = match sets_local_admin(record, &sequence.default_vars) {
-        // The record's variables stay out, because one can hold a password
-        // that the admin meant for the config file.
         Some(error) => Err(error),
         None => {
             record
@@ -249,15 +244,13 @@ async fn plan_deployment(
             match sequence.default_vars.apply(&mut variables) {
                 Ok(_) => check_deployment_vars(&variables, registration.environment)
                     .map_err(|error| error.to_string())
-                    .and_then(|()| {
-                        local_admin_password(&variables, registration.environment, local_admin)
-                    }),
+                    .and_then(|()| creates_local_admin(&variables, registration.environment)),
                 Err(error) => Err(error.to_string()),
             }
         }
     };
-    let password = match checked {
-        Ok(password) => password,
+    let creates_local_admin = match checked {
+        Ok(creates) => creates,
         Err(error) => {
             return Ok(Planned {
                 sequence_version,
@@ -288,19 +281,10 @@ async fn plan_deployment(
         Err(error @ ManifestError::Unknown(_)) => Err(error.to_string()),
         Err(ManifestError::Library(error)) => return Err(error),
     };
-    if let (Ok(_), Some(password)) = (&result, password) {
+    if result.is_ok() && creates_local_admin {
+        let variable = LOCAL_ADMIN_NAME_VAR.parse().context("a variable's name")?;
         let name = local_admin.name.as_str();
-        for (variable, value, sensitivity) in [
-            (LOCAL_ADMIN_NAME_VAR, name, Sensitivity::Plain),
-            (
-                LOCAL_ADMIN_PASSWORD_VAR,
-                password.expose(),
-                Sensitivity::Secret,
-            ),
-        ] {
-            let variable = variable.parse().context("a variable's name")?;
-            variables.set(variable, value, sensitivity, SetSource::Server)?;
-        }
+        variables.set(variable, name, Sensitivity::Plain, SetSource::Server)?;
     }
     Ok(Planned {
         sequence_version,
@@ -309,46 +293,36 @@ async fn plan_deployment(
     })
 }
 
-/// The error of a record or a sequence default that names a variable of the
+/// The error of a record or a sequence default that names the variable of the
 /// local admin account, which only the server sets. `None` when neither names
-/// one.
+/// it.
 fn sets_local_admin(record: &Record, defaults: &DefaultVars) -> Option<String> {
-    let reserved = |name: &str| {
-        [LOCAL_ADMIN_NAME_VAR, LOCAL_ADMIN_PASSWORD_VAR]
+    let reserved = |name: &str| name.eq_ignore_ascii_case(LOCAL_ADMIN_NAME_VAR);
+    let place = if record
+        .variables
+        .iter()
+        .any(|var| reserved(var.name.as_str()))
+    {
+        "the pre-staged record".to_owned()
+    } else {
+        let index = defaults
             .into_iter()
-            .find(|reserved| name.eq_ignore_ascii_case(reserved))
+            .position(|default| reserved(default.name.as_str()))?;
+        format!("default_vars[{index}]")
     };
-    let in_record = record.variables.iter().find_map(|var| {
-        reserved(var.name.as_str()).map(|name| ("the pre-staged record".to_owned(), name))
-    });
-    let in_defaults = || {
-        defaults
-            .into_iter()
-            .enumerate()
-            .find_map(|(index, default)| {
-                reserved(default.name.as_str()).map(|name| (format!("default_vars[{index}]"), name))
-            })
-    };
-    in_record.or_else(in_defaults).map(|(place, name)| {
-        format!("{place} sets `{name}`, and only the server sets it, from its config file")
-    })
+    Some(format!(
+        "{place} sets `{LOCAL_ADMIN_NAME_VAR}`, and only the server sets it, from its config file"
+    ))
 }
 
-/// The password of the local admin account when the deployment creates one,
-/// which a `ReadyToUse` deployment from WinPE does. The error of one that the
-/// config file gives no password.
-fn local_admin_password<'a>(
+/// Whether the deployment creates the local admin account, which a
+/// `ReadyToUse` deployment from WinPE does.
+fn creates_local_admin(
     variables: &Vars,
     environment: Option<AgentEnvironment>,
-    local_admin: &'a LocalAdmin,
-) -> Result<Option<&'a Password>, String> {
+) -> Result<bool, String> {
     let end_state = end_state(variables).map_err(|error| error.to_string())?;
-    if environment != Some(AgentEnvironment::WinPe) || end_state != Some(EndState::ReadyToUse) {
-        return Ok(None);
-    }
-    local_admin.password.as_ref().map(Some).ok_or_else(|| {
-        "the server's config file has no `local_admin_password`, which a `ReadyToUse` deployment from WinPE needs".to_owned()
-    })
+    Ok(environment == Some(AgentEnvironment::WinPe) && end_state == Some(EndState::ReadyToUse))
 }
 
 /// The latest deployment of the record's MAC address, when it failed with

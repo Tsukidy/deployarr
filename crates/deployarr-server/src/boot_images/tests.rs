@@ -14,7 +14,6 @@ use crate::os_images::tests::{
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
 use crate::tool::wimlib as wim_files;
 
-const PASSWORD: &str = "hunter2-Sw0rdfish";
 const EXE: &str = "agent.exe";
 /// What each image holds in the agent's folder.
 const AGENT: [&str; 2] = ["agent.toml", "deployarr-agent.exe"];
@@ -26,13 +25,12 @@ with_each_tool! {
     a_base_with_an_answer_file_at_its_root_is_refused
 }
 
-/// The agent files of a config file that also holds a password.
+/// The agent files that a config file gives.
 fn agent_files(dir: &Path) -> AgentFiles {
     std::fs::write(dir.join(EXE), "agent 1").unwrap();
     let config = format!(
         "data_dir = \"data\"\nlisten = [\"127.0.0.1:0\"]\ncertificate_names = []\n\
-         server_url = \"https://localhost:8443\"\nagent_exe = \"{EXE}\"\n\
-         local_admin_password = \"{PASSWORD}\"\n"
+         server_url = \"https://localhost:8443\"\nagent_exe = \"{EXE}\"\n"
     );
     crate::agent_files(&Config::parse(&config, dir).unwrap()).unwrap()
 }
@@ -415,14 +413,13 @@ mod real {
             assert_eq!(read(&format!("{package}/x64/driver.sys")), class);
             assert!(read(&format!("{package}/driver.inf")).ends_with(&format!("Class={class}\n")));
         }
-        // The config file holds the password, and the CA's key is beside its
-        // certificate. The image gets neither.
+        // The CA's key is beside its certificate. The image gets neither the key
+        // nor a password.
         for path in [
             "Windows/System32/winpeshl.ini",
             "deployarr-agent/agent.toml",
         ] {
             let text = read(path);
-            assert!(!text.contains(PASSWORD), "{path}");
             assert!(!text.contains("PRIVATE KEY"), "{path}");
             assert!(!text.contains("password"), "{path}");
         }
