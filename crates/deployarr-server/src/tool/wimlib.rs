@@ -5,7 +5,17 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
+use anyhow::Context;
+
 use super::ToolError;
+
+/// How long `wimlib-imagex dir` may run. It reads only the file's header, its
+/// lists, and the folder tree of one image.
+const DIR_LIMIT: Duration = Duration::from_secs(2 * 60);
+
+/// The exit code of `wimlib-imagex` when the image holds nothing at a path,
+/// `WIMLIB_ERR_PATH_DOES_NOT_EXIST`.
+const NO_SUCH_PATH: i32 = 49;
 
 /// How long `wimlib-imagex verify` may run. It reads and decompresses the
 /// whole file, which takes about a minute for 5 GB on 4 CPUs plus the time to
@@ -22,12 +32,56 @@ const NOT_CHECKED: [i32; 3] = [39, 47, 50];
 pub(crate) async fn run(program: &Path, args: &[&OsStr], limit: Duration) -> anyhow::Result<()> {
     // wimlib 1.14 takes `--quiet` only after the command's name.
     let args: Vec<&OsStr> = args.iter().copied().chain(["--quiet".as_ref()]).collect();
-    match super::run(program, &args, limit).await {
-        Ok(()) => Ok(()),
-        Err(error @ ToolError::Start { .. }) => Err(anyhow::Error::from(error).context(
+    super::run(program, &args, limit).await.map_err(explain)
+}
+
+/// Adds what the admin can do about a tool that does not start.
+fn explain(error: ToolError) -> anyhow::Error {
+    match error {
+        ToolError::Start { .. } => anyhow::Error::from(error).context(
             "install wimlib, or set `wimlib_imagex` in the config file to the path of `wimlib-imagex`",
-        )),
-        Err(error) => Err(error.into()),
+        ),
+        _ => error.into(),
+    }
+}
+
+/// The size in bytes of the file at `path` in the first image of the WIM file
+/// at `wim`, or `None` when the image holds nothing there. The tool finds
+/// `path` whatever its letter case is, as Windows does.
+pub(crate) async fn file_size(
+    program: &Path,
+    wim: &Path,
+    path: &str,
+) -> anyhow::Result<Option<u64>> {
+    let Some(entry) = dir(program, wim, path, &["--one-file-only", "--detailed"]).await? else {
+        return Ok(None);
+    };
+    // The file's own data comes first, before its named streams.
+    entry
+        .lines()
+        .find_map(|line| line.strip_prefix("Uncompressed size")?.split_once('='))
+        .and_then(|(_, size)| size.trim().strip_suffix(" bytes")?.parse().ok())
+        .map(Some)
+        .with_context(|| format!("`wimlib-imagex dir` gave no size for `{path}`: {entry}"))
+}
+
+/// What `wimlib-imagex dir` writes about `path` in the first image of the WIM
+/// file at `wim`, or `None` when the image holds nothing there.
+async fn dir(
+    program: &Path,
+    wim: &Path,
+    path: &str,
+    options: &[&str],
+) -> anyhow::Result<Option<String>> {
+    let path = format!("--path={path}");
+    let mut args: Vec<&OsStr> = vec!["dir".as_ref(), wim.as_ref(), "1".as_ref(), path.as_ref()];
+    args.extend(options.iter().map(OsStr::new));
+    // On Linux, wimlib tells upper from lower case without this.
+    let envs = [("WIMLIB_IMAGEX_IGNORE_CASE", "1")];
+    match super::read(program, &args, &envs, DIR_LIMIT).await {
+        Ok(output) => Ok(Some(String::from_utf8_lossy(&output).into_owned())),
+        Err(ToolError::Failed { status, .. }) if status.code() == Some(NO_SUCH_PATH) => Ok(None),
+        Err(error) => Err(explain(error)),
     }
 }
 
