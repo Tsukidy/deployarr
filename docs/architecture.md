@@ -4,7 +4,7 @@ deployarr installs Windows on bare-metal PCs from one central server. A technici
 
 ## Pages
 
-Each page holds one part of the design. Read a page by outline first and then by section. A statement marked "(design decision)" is settled. It comes from a design session and has no research behind it.
+Each page holds one part of the design. Read a page by outline first and then by section. A statement marked "(design decision)" records a choice, not a finding from a source. It is not an open question.
 
 - [Requirements](architecture/requirements.md) lists the product owner's requirements, which drive every decision.
 - [Components](architecture/components.md) shows the two programs, the server and the agent, and how they connect.
