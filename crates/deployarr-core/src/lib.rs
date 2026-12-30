@@ -31,6 +31,7 @@ pub mod plan;
 pub mod program;
 pub mod prompt;
 pub mod pxe;
+pub mod relative_path;
 pub mod save;
 pub mod sequence;
 pub mod store;

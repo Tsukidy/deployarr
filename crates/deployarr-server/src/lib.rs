@@ -7,7 +7,7 @@
 //! - `pki/ca/`, the private CA's `cert.pem` and `key.pem`
 //! - `pki/server/`, the server certificate's `cert.pem` and `key.pem`
 //! - `content/blobs/`, the content store, and `content/tmp/`, its
-//!   uploads and image exports in progress
+//!   uploads, image exports, and boot image builds in progress
 
 use std::future::Future;
 use std::io::{self, Write};
@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
+pub mod boot_images;
 pub mod config;
 pub mod content;
 pub mod db;
@@ -87,6 +88,12 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
             "`admin_allow_remote` is on, so the admin API and the web UI answer a client at any address, and they have no sign-in yet"
         );
     }
+    if pki::others_have_rights(&config.data_dir).context("read the mode of the data folder")? {
+        warn!(
+            folder = %config.data_dir.display(),
+            "other users of this host have rights on the data folder. Remove those rights"
+        );
+    }
     if !config.ui_dir.join("index.html").is_file() {
         warn!(
             folder = %config.ui_dir.display(),
@@ -111,6 +118,7 @@ async fn start_with(config: &Config, checkpoint: pki::Checkpoint<'_>) -> anyhow:
         live: monitor::Live::default(),
         pxe_changed: watch::Sender::default(),
         wimlib_imagex: config.wimlib_imagex.clone(),
+        agent_files: agent_files(config)?,
         local_admin: config.local_admin.clone(),
     };
     let live = state.live.clone();
@@ -179,6 +187,22 @@ pub fn ca_cert_pem(config: &Config) -> anyhow::Result<String> {
     pki::ensure_ca(&config.data_dir.join(PKI_DIR), OffsetDateTime::now_utc())
 }
 
+/// Why the server cannot write an agent config file.
+const NO_SERVER_URL: &str =
+    "the config file has no `server_url`, the URL that agents use to reach the server";
+
+/// What a boot image build takes of the agent. A config with no `server_url`
+/// gives no agent config file, and a build then fails.
+fn agent_files(config: &Config) -> anyhow::Result<boot_images::AgentFiles> {
+    Ok(boot_images::AgentFiles {
+        exe: config.agent_exe.clone(),
+        config: match config.server_url {
+            Some(_) => Some(agent_config(config)?),
+            None => None,
+        },
+    })
+}
+
 /// The agent config file's text: the config's `server_url` and the CA
 /// certificate, as TOML that [`AgentConfig`] reads. Creates the CA first if
 /// the data folder has none.
@@ -187,9 +211,7 @@ pub fn ca_cert_pem(config: &Config) -> anyhow::Result<String> {
 /// `cert.pem` has CRLF line ends, and TOML would write each `\r` as an
 /// escape, so the file would no longer hold one PEM line per line.
 pub fn agent_config(config: &Config) -> anyhow::Result<String> {
-    let server_url = config.server_url.clone().context(
-        "the config file has no `server_url`, the URL that agents use to reach the server",
-    )?;
+    let server_url = config.server_url.clone().context(NO_SERVER_URL)?;
     let ca_certificate = ca_cert_pem(config)?
         .replace("\r\n", "\n")
         .parse()
@@ -339,6 +361,35 @@ mod tests {
         assert!(warnings.contains("WARN"), "{warnings}");
         assert!(warnings.contains("admin_allow_remote"), "{warnings}");
         server.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_start_warns_when_other_users_have_rights_on_the_data_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (mode, warns) in [(0o755, true), (0o750, true), (0o701, true), (0o700, false)] {
+            let dir = TestDir::create("server-data-mode");
+            let config = dir.config();
+            std::fs::create_dir(&config.data_dir).unwrap();
+            std::fs::set_permissions(&config.data_dir, std::fs::Permissions::from_mode(mode))
+                .unwrap();
+
+            let (server, warnings) = start_warnings_of(&config).await;
+
+            let case = format!("{mode:o}: {warnings}");
+            assert_eq!(warnings.lines().count(), usize::from(warns), "{case}");
+            let folder = config.data_dir.display().to_string();
+            assert_eq!(warnings.contains(&folder), warns, "{case}");
+            assert_eq!(
+                warnings.contains("rights on the data folder"),
+                warns,
+                "{case}"
+            );
+            let after = std::fs::metadata(&config.data_dir).unwrap().permissions();
+            assert_eq!(after.mode() & 0o777, mode, "{case}");
+            server.shutdown().await;
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

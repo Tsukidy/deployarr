@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::Context;
 use axum::body::Body;
@@ -28,7 +29,7 @@ use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::db;
-use crate::pki::sync_dir;
+use crate::pki::{create_private_dir_all, make_private, sync_dir};
 
 /// The folder under the data folder that holds the content store.
 pub const DIR: &str = "content";
@@ -57,13 +58,16 @@ pub struct Store {
 
 impl Store {
     /// Opens the store in `data_dir`, and creates its folders if they are
-    /// missing. Deletes each temporary file that a crash during an upload
-    /// left, so call it before the server takes uploads.
+    /// missing. On Linux only the server's own user can enter the `content`
+    /// folder, so the modes of the files below it do not matter. Deletes each
+    /// temporary file that a crash during an upload left, so call it before
+    /// the server takes uploads.
     pub fn open(data_dir: &Path) -> io::Result<Self> {
         let root = data_dir.join(DIR);
         let blobs = root.join(BLOBS);
         let tmp = root.join(TMP);
-        std::fs::create_dir_all(&blobs)?;
+        create_private_dir_all(&blobs)?;
+        make_private(&root, 0o700)?;
         if tmp.try_exists()? {
             std::fs::remove_dir_all(&tmp)?;
         }
@@ -117,6 +121,11 @@ impl Store {
     /// [`Store::put_file`] moves the file into the store.
     pub(crate) fn temp_file(&self) -> TempFile {
         TempFile(self.temp_path())
+    }
+
+    /// The path of a temporary folder. The caller creates it.
+    pub(crate) fn temp_folder(&self) -> TempFolder {
+        TempFolder(self.temp_path())
     }
 
     /// Hashes the file that a tool wrote at `file`, flushes it to disk, and
@@ -193,6 +202,41 @@ impl Drop for TempFile {
     fn drop(&mut self) {
         // The next open deletes the file if this fails.
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A path in the store's temporary folder. Dropping it deletes the folder
+/// there with its files, if there is one.
+#[derive(Debug)]
+pub(crate) struct TempFolder(PathBuf);
+
+impl TempFolder {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let path = std::mem::take(&mut self.0);
+        let deleted = move || {
+            std::fs::remove_dir_all(&path)
+                .map_or_else(|error| error.kind() == io::ErrorKind::NotFound, |()| true)
+        };
+        if deleted() {
+            return;
+        }
+        // A dropped call stops its tool and does not wait for the end of it.
+        // Until then, Windows does not delete a file that the tool holds open.
+        // The next open deletes the folder if this fails too.
+        let _ = std::thread::Builder::new().spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(500));
+                if deleted() {
+                    break;
+                }
+            }
+        });
     }
 }
 
@@ -460,6 +504,25 @@ mod tests {
         assert_eq!(files_in(&blobs), [ABC]);
         assert_eq!(std::fs::read(blobs.join(ABC)).unwrap(), b"abc");
         assert_eq!(files_in(&dir.path().join("content/tmp")), [] as [&str; 0]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_makes_an_existing_content_folder_private_and_keeps_its_blobs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::create("content-mode");
+        let root = dir.path().join("content");
+        let mode = || std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(mode(), 0o700);
+        let blob = store.put(Body::from("abc")).await.unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+
+        assert_eq!(mode(), 0o700);
+        assert_eq!(std::fs::read(store.path(&blob.sha256)).unwrap(), b"abc");
     }
 
     #[tokio::test]

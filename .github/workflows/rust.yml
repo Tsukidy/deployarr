@@ -134,6 +134,11 @@ jobs:
           if grep 'holds no index.html' "$RUNNER_TEMP/journal.txt"; then
             exit 1
           fi
+          # The server warns at start when other users have rights on the
+          # data folder.
+          if grep 'rights on the data folder' "$RUNNER_TEMP/journal.txt"; then
+            exit 1
+          fi
           if grep -E 'code=(killed|dumped|exited, status=[1-9])|Failed with result' "$RUNNER_TEMP/journal.txt"; then
             exit 1
           fi

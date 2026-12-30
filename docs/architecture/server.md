@@ -10,14 +10,14 @@
 - The first start creates a private CA and a server certificate. Each boot image carries the CA certificate. See [Private CA](#private-ca).
 - Secrets are encrypted at rest with a server key. This covers product keys, domain join passwords, and add-on secrets. Add-on secrets are connection credentials, such as an order database's password or a tenant's client secret, and secret settings, such as a bulk enrollment package.
   - The server has no local admin password. The local admin account of a `ReadyToUse` PC has a blank one ([Owner input on #1389](https://github.com/Tsukidy/deployarr/issues/1389#issuecomment-8225828799)). See [End state](end-state.md#built-in-unattend-template).
-  - Until M9, the server also stores the secrets of a deployment unencrypted in its database, as [Private CA](#private-ca) says of the CA key. The permissions of the data folder protect them. On Linux, the server creates a missing data folder with mode 0700.
+  - Until M9, the server also stores the secrets of a deployment unencrypted in its database, as [Private CA](#private-ca) says of the CA key. On Linux, the modes of the database files protect them, whatever the mode of the data folder is, as [Config file](#config-file) says. On Windows, the permissions of the data folder protect them.
 - Staff sign in to the admin web UI with local deployarr accounts. The server stores each password as an argon2id hash. The first release has no other sign-in. Active Directory and OIDC sign-in can come later.
 
 ## Config file
 
 `deployarr-server --config <file> serve` starts the server. It serves until SIGTERM or Ctrl+C stops it, as [Stop](#stop) says. `deployarr-server --config <file> ca-cert` prints the CA certificate in PEM form, and creates the CA first if the data folder has none. `deployarr-server --config <file> agent-config <output file>` writes the [agent config file](#agent-config-file), and creates the CA first if the data folder has none.
 
-The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, and `local_admin_name` are optional:
+The config file is TOML. The first three keys are required, and `admin_allow_remote`, `ui_dir`, `driver_dir`, `server_url`, `readiness`, `wimlib_imagex`, `agent_exe`, and `local_admin_name` are optional:
 
 ```toml
 data_dir = "data"
@@ -28,6 +28,7 @@ ui_dir = "ui"
 driver_dir = "drivers"
 server_url = "https://deploy.example.lan:8443"
 wimlib_imagex = "/usr/bin/wimlib-imagex"
+agent_exe = "deployarr-agent.exe"
 local_admin_name = "LocalAdmin"
 
 [readiness.windows_11]
@@ -53,13 +54,21 @@ tpm_2_0 = "warn"
   - `uefi`, `tpm_2_0`, and `secure_boot` are each a mode. A mode is `"fail"`, `"warn"`, or `"off"`.
   - A check that the file leaves out keeps the value that the server ships with.
   - The server reads the file at its start, so a change takes effect at the next start.
-- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import that cannot start it answers with an error that names this key.
+- `wimlib_imagex` is the path of the `wimlib-imagex` program, which imports [OS images](os-images.md#os-images) and [WinPE bases](boot-image.md#boot-image) and builds [boot images](#boot-images). A relative path is relative to the config file's folder. When the file leaves it out, the server runs `wimlib-imagex` by name, and the operating system finds it (design decision). Linux searches the `PATH`, and Ubuntu's package `wimtools` installs the program there. Windows also searches the folder of `deployarr-server.exe`. The server does not check for the program at its start. An import or a build that cannot start it answers with an error that names this key.
+- `agent_exe` is the path of the agent's executable, `deployarr-agent.exe`, which a [boot image](boot-image.md#boot-image) build adds to the image. A relative path is relative to the config file's folder. When the file leaves it out, it is `deployarr-agent.exe` beside the server's executable, on Linux too (design decision). The server reads the file at each build and does not check for it at its start. A build that cannot read it answers with an error that names this key.
 - `local_admin_name` names the local admin account of each `ReadyToUse` deployment from WinPE. The account has a blank password, and no key sets one ([Owner input on #1389](https://github.com/Tsukidy/deployarr/issues/1389#issuecomment-8225828799)).
   - It is `LocalAdmin` when the file leaves it out. It has 1 to 20 characters and does not end with a period. It holds more than periods and spaces, no control character, and none of `" / \ [ ] : ; | = , + * ? < > @ %`. These are the rules of [`NetUserAdd`](https://learn.microsoft.com/en-us/windows/win32/api/lmaccess/nf-lmaccess-netuseradd), of [`New-LocalUser`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.localaccounts/new-localuser?view=powershell-5.1), and of the unattend file's [`Name`](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount-name) setting together.
   - The name is not `NONE`, which the `Name` setting reserves, and not one of Windows' [default local accounts](https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/local-accounts): `Administrator`, `Guest`, `DefaultAccount`, `WDAGUtilityAccount`, and `HelpAssistant`. Case does not matter. Windows also refuses a name that a group on the PC has, such as `Users`. The server does not check that, because group names differ by the image's language.
 - An unknown key at any level, a readiness check without its minimum or its mode, a value of the wrong type, a name that is neither a DNS name nor an IP address, a `server_url` that breaks its rule, or a local admin name that breaks its rule stops the start. The error of a file that does not parse gives the line's number. It never quotes the line, because the line can hold a secret that someone put in the file.
 
 The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certificates, and `content/`, the [content store](#content-store). Each start runs the migrations that the binary embeds and the database has not run yet. The queries are checked at run time, so a build needs no database.
+
+On Linux, only the server's own user can read the database and the content store, whatever the mode of the data folder is:
+
+- `deployarr.db`, `deployarr.db-wal`, and `deployarr.db-shm` have mode 0600. The server creates `deployarr.db` with that mode before SQLite opens it, and SQLite gives a new `-wal` or `-shm` file the mode of the database file. A start also gives the mode to each of the three files that exists and gives the group or other users any right. When it cannot change the mode, it stops with an error that names the file.
+- `content/` has mode 0700, for a new folder and for one that exists. Nobody else can reach the files below it, so their modes do not matter.
+- The server creates a missing data folder with mode 0700. It never changes the mode of a data folder that exists, because an admin can name a folder that holds other things. While the group or other users have any right on the folder, each start logs a warning that names it and says to remove those rights ([Owner input on #1420](https://github.com/Tsukidy/deployarr/issues/1420#issuecomment-8225926224)).
+- On Windows, the server does not set or check permissions. Its files inherit the permissions of the data folder.
 
 SQLite gives its write lock to one connection at a time.
 
@@ -91,6 +100,8 @@ The admin API answers JSON under `/api/v1/admin`. The `v1` changes only when a r
 | `POST /api/v1/admin/os-images/import` | Imports the editions that the body names, and answers when the import ends, with what became of each one. See [OS images](#os-images). |
 | `GET /api/v1/admin/winpe-bases` | Each stored WinPE base as `{"name", "arch", "version", "report", "sha256", "size", "imported_at"}`, by name. See [WinPE bases](#winpe-bases). |
 | `POST /api/v1/admin/winpe-bases/import` | Imports the WIM file that the body names as a WinPE base, and answers when the import ends. See [WinPE bases](#winpe-bases). |
+| `GET /api/v1/admin/boot-images` | Each stored boot image as `{"id", "base", "base_sha256", "driver_packages", "f8", "sha256", "size", "built_at"}`, newest first. See [Boot images](#boot-images). |
+| `POST /api/v1/admin/boot-images` | Builds a boot image from the WinPE base that the body names, and answers when the build ends. See [Boot images](#boot-images). |
 | `GET /api/v1/admin/pre-staged-records` | Each pre-staged record as `{"mac", "task_sequence", "variables"}`, by MAC address. |
 | `POST /api/v1/admin/pre-staged-records` | Stores the pre-staged record in the body, which the request marks `Content-Type: application/json`. 415 when it does not. 413 when the body is larger than 2 MiB. 201 with the record as stored. 422 with `{"refused": {"path", "message"}}` when the record breaks a rule in [Pre-staged records](#pre-staged-records), or 409 with the same shape when a record for its MAC address exists. |
 | `DELETE /api/v1/admin/pre-staged-records/{mac}` | Deletes the record for that MAC address, written in either form that the record takes. 204, or 404 when there is none. |
@@ -184,6 +195,22 @@ An admin imports a WIM file on the server host as a WinPE base. [Boot image](boo
 - `arch` is always `x64`, because the server refuses any other. `bootmgfw_ex` says whether the base holds `Windows\Boot\EFI_EX\bootmgfw_EX.efi`, and `fonts_ex` whether it holds `Windows\Boot\Fonts_EX`. `optional_components` names each WinPE optional component that the base holds, such as `WinPE-WMI`. The ADK's own `winpe.wim`, which the example shows, holds none. `sha256` and `size` are those of the file in the [content store](#content-store), which is the imported file byte for byte.
 - 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable image, its first image is outside the WinPE set, or its data is damaged. `path` names the field. For an image outside the set, the message names the architecture, the version with its build, and the installation type that the server found.
 - The other answers, and what a closed connection does, are those of an [OS image](#os-images) import. A check of the data that does not reach its end answers 500, not 422, because it does not show that the data is damaged. With a 422 or a 500, the server stored nothing.
+
+### Boot images
+
+An admin builds a boot image from a stored WinPE base. [Boot image](boot-image.md#boot-image) gives the steps of a build, the files in the image, and the reasons.
+
+`POST /api/v1/admin/boot-images` takes the name of the base, such as `{"base": "adk-26100"}`. Two keys are optional:
+
+- `driver_classes` lists the device classes whose driver packages go in the image, such as `["Net", "SCSIAdapter", "HDC", "System"]`. It replaces the default list, which is the first three. Case does not matter. An empty list adds no drivers.
+- `f8` is `true` to let F8 open a command prompt in WinPE. It is `false` by default.
+
+It answers 200 with the image, as the list writes it. When the server holds an image of the same recipe, it answers that one and builds nothing.
+
+- `id` is the SHA-256 of the recipe. `base` is the name of the base at the build, and `base_sha256` its file, because a later import can give the name to another file. `driver_packages` lists the packages in the image by their paths in the driver folder. `sha256` and `size` are those of the `boot.wim` in the [content store](#content-store).
+- 422 with `{"refused": {"path": "base", "message"}}` when the server holds no base of that name, or when the base has an `Unattend.xml` or `Autounattend.xml` at its root.
+- 500 with `{"failed": {"message"}}` when a step of the build fails. The message holds the tool's output when `wimlib-imagex` failed. It names `agent_exe` when the server cannot read the agent's executable, and `server_url` when the config file has none.
+- The answers to a wrong body, and what a closed connection does, are those of an [OS image](#os-images) import. With a 422 or a 500, the server stored nothing.
 
 ### Pre-staged records
 
@@ -308,7 +335,7 @@ A registration holds the PC's identity facts, and optionally its other facts and
     "memory_mib": 16384,
     "processor_cores": 10,
     "adapters": [{ "description": "Contoso Gigabit", "mac": "00:15:5D:01:02:03" }],
-    "disks": [{ "size_bytes": 512110190592, "bus_type": 17, "removable": false }],
+    "disks": [{ "number": 0, "size_bytes": 512110190592, "bus_type": 17, "removable": false }],
     "devices": [{ "hardware_ids": ["ACPI\\MSFT0101"], "compatible_ids": [] }]
   }
 }
@@ -316,7 +343,7 @@ A registration holds the PC's identity facts, and optionally its other facts and
 
 - `environment` is `"win_pe"` or `"full_os"`, a running Windows. The agent of M2 sends neither `environment` nor `facts`, and its registration gets the same answer as before.
 - Each fact can be unknown. An unknown fact is `null` or left out. It differs from `false`, from empty text, and from an empty list. Each value of an adapter and of a disk can be unknown too.
-- `chassis_type` is `{"type": <number>}`, or `"absent"` when the SMBIOS table holds no type 3 structure for the PC itself. `firmware_type` is `"bios"` or `"uefi"`, `tpm_version` is `"1.2"` or `"2.0"`, and `secure_boot` is `true` when Secure Boot is on. `bus_type` is the number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB.
+- `chassis_type` is `{"type": <number>}`, or `"absent"` when the SMBIOS table holds no type 3 structure for the PC itself. `firmware_type` is `"bios"` or `"uefi"`, `tpm_version` is `"1.2"` or `"2.0"`, and `secure_boot` is `true` when Secure Boot is on. `bus_type` is the number of Windows' `STORAGE_BUS_TYPE`, such as 7 for USB. `number` is the disk number that Windows gave the disk when the agent registered, and a restart can change it. An agent from before the field leaves it out, which means unknown.
 - The body is at most 2 MiB, the limit of an event batch too (design decision). A larger one gets 413. A value of the wrong type or an unknown key gets 422 with the path of the value, such as `facts.disks[0].size_bytes`. Neither creates a deployment.
 - The server sets a variable for each fact that is one value, as [Fact variables](task-sequence-engine.md#fact-variables) says.
 - The deployment stores the facts and the environment as the registration that created it sent them, in the same transaction as the deployment. A registration that answers a running deployment, or an earlier Failed one, changes neither.
@@ -377,13 +404,14 @@ The agent reports its deployment's events, heartbeats, result, and final log on 
 
 ## Content store
 
-- The content store keeps each file once, in `content/blobs/` under the lowercase hex of its SHA-256.
+- The content store keeps each file once, in `content/blobs/` under the lowercase hex of its SHA-256. On Linux, only the server's own user can enter `content/`, as [Config file](#config-file) says.
 - An upload writes the body to a new file in `content/tmp/` as it arrives, hashes it on the way, and flushes it to disk. Then it renames the file to its hash. A crash leaves no blob under the hash, only the temporary file, and each start deletes `content/tmp/` and its files.
 - When the store already holds the hash, the upload deletes its temporary file and keeps the one blob. Two uploads of the same bytes at the same time keep one blob too.
 - A `ContentRef` names a file in the content library, and planning a deployment resolves it ([Owner input on #7, Q3](https://github.com/Tsukidy/deployarr/issues/7#issuecomment-7851081839)). The library is the `content_library` table. It maps each name to the SHA-256 and size of a blob. An upload under a name that the library holds points the name at the new blob, and the old blob stays (design decision).
 - `content::manifest` turns each `ContentRef` of a program into the SHA-256 and size that the library maps it to. It reads the `script` of each `run_powershell` step and the `content` of each step file, and lists each `ContentRef` once, in the order the program first names it. A name that the library does not hold fails it with an error that names the `ContentRef`. [Registration](#registration) keeps the manifest with the deployment in the `deployment_content` table, so a later upload under the same name does not change it. The agent reads only the blobs of its own deployment's manifest, driver packages, and OS images ([Owner input on #767](https://github.com/Tsukidy/deployarr/issues/767#issuecomment-8001317468)).
 - An import of an [OS image](os-images.md#os-images) also puts each exported WIM in the store. `wimlib-imagex` writes it to `content/tmp/`, and the server hashes it, flushes it, and renames it as it does an upload. The `os_images` table names the blob, not the content library. [Registration](#registration) keeps the images that a program names with the deployment, in the `deployment_images` table. So an image that an admin imports again does not change a running deployment, whose old blob stays.
 - An import of a [WinPE base](boot-image.md#boot-image) puts a copy of the file in the store in the same way, and the `winpe_bases` table names the blob.
+- A build of a [boot image](boot-image.md#boot-image) puts the finished `boot.wim` in the store in the same way, and the `boot_images` table names the blob.
 - The server never deletes a blob yet.
 
 ## Agent config file
@@ -422,7 +450,7 @@ ca_certificate = """
 
 A stop request closes the listeners, gives open connections up to 10 seconds to finish, stops the add-on host, closes the database, logs `stopped`, and exits with code 0. The close waits for a write that still waits for the write lock, up to the 30 seconds of the [busy timeout](#config-file). The stop of the add-on host ends each call that still runs. Driver work that blocks its thread gets 1 second to end, and otherwise ends with the process (design decision). A [driver scan](drivers.md#driver-folder) that still runs after the 10 seconds stops there, and the packages of the last scan stay.
 
-- On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. A stop during the start ends the start where it is, such as in the driver scan, and `serve` exits with code 0. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`. The unit's header comment also names `ui_dir = "/usr/local/share/deployarr/ui"`, the folder that the output of `cargo xtask ui` goes in. Without it, the server looks in `/usr/local/bin/ui`.
+- On Linux, `serve` stops on SIGTERM, which `systemctl stop` sends, and on SIGINT. A stop during the start ends the start where it is, such as in the driver scan, and `serve` exits with code 0. `crates/deployarr-server/systemd/deployarr-server.service` is a minimal systemd unit. It runs `/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve` as a dynamic user, with `/var/lib/deployarr` as its state directory, which the config names as `data_dir`. It sets [`StateDirectoryMode=0700`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RuntimeDirectoryMode=), because systemd's default of 0755 would cause the warning about the [data folder](#config-file) at each start. The unit's header comment also names `ui_dir = "/usr/local/share/deployarr/ui"`, the folder that the output of `cargo xtask ui` goes in. Without it, the server looks in `/usr/local/bin/ui`.
 - On Windows, `deployarr-server --config <file> service` runs the server under the service control manager through `windows-service`. The service is named `DeployarrServer`, and its command line gives the config file's full path. A stop request or a system shutdown stops it, and it reports exit code 0. A config file that does not load, a failed start, or a failed listener reports the service-specific exit code 1. The service process's own exit code matches the service's result, 0 after a stop and 1 after a failure, because the service hands its result to the process before it reports the stopped state. A service that cannot report the stopped state, because its control handler did not register, it started twice, or the report failed, logs the error to the Event Log and ends its process with exit code 1. The dispatcher "does not return until all running services in the process have entered the SERVICE_STOPPED state" ([`StartServiceCtrlDispatcherW`](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-startservicectrldispatcherw)), so the process would otherwise stay with no server running. The service control manager then reads no stopped state, so it gets no service-specific exit code, and it counts the end as a failure ([`SERVICE_FAILURE_ACTIONSW`](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/ns-winsvc-service_failure_actionsw)). In a console, `serve` stops on Ctrl+C.
 - On Windows, a start that runs for longer than 20 seconds, such as one that scans a large driver folder, reports to the service control manager every 20 seconds, so that it does not count the service as hung (design decision). The service takes no stop request until the start ends.
 - Installers come in M9. Until then, an admin installs the unit or the service by hand. CI installs, starts, stops, and removes both. On Linux, CI also copies the output of `cargo xtask ui` to `/usr/local/share/deployarr/ui` and reads `index.html` from the running unit.

@@ -29,7 +29,7 @@ use crate::substitution::SubstituteError;
 use crate::template::Template;
 use crate::variable::VarName;
 
-mod upper_case;
+pub(crate) mod upper_case;
 
 /// Answers the questions that a condition asks about the machine.
 ///

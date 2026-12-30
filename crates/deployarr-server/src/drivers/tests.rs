@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::*;
+use crate::boot_images::AgentFiles;
 use crate::config::LocalAdmin;
 use crate::content::sha256_of;
 use crate::http::{ADMIN_API, AppState, router};
@@ -101,6 +102,7 @@ impl Fixture {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: "wimlib-imagex".into(),
+            agent_files: AgentFiles::default(),
             local_admin: LocalAdmin::default(),
         })
     }
@@ -355,6 +357,162 @@ async fn a_scan_follows_no_link() {
         owned(&[("lan.inf", net.as_str())])
     );
     fixture.pool.close().await;
+}
+
+/// Names that Windows does not allow, or that differ only in case, which only
+/// a file system such as Linux's can hold.
+#[cfg(target_os = "linux")]
+mod unsafe_names {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// A log writer that keeps the text.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Scans a driver folder with `files`, each with the text of an INF.
+    /// Returns the path of each stored package, and the log's warnings
+    /// about left out packages, each from its `package` field on.
+    async fn scan(label: &str, files: &[&str]) -> (Vec<String>, Vec<String>) {
+        let net = inf("Net");
+        let files: Vec<_> = files.iter().map(|path| (*path, net.as_str())).collect();
+        let fixture = Fixture::new(label, &files).await;
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // The test runs on one thread, so the subscriber sees the whole scan.
+        let guard = tracing::subscriber::set_default(subscriber);
+        let packages = fixture.scan().await.packages;
+        drop(guard);
+        fixture.pool.close().await;
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let warnings = text
+            .lines()
+            .filter_map(|line| line.split_once("left out a package with an unsafe path "))
+            .map(|(_, fields)| fields.to_owned())
+            .collect();
+        let packages = packages.into_iter().map(|package| package.path).collect();
+        (packages, warnings)
+    }
+
+    #[tokio::test]
+    async fn a_package_with_a_file_name_that_leaves_its_folder_is_left_out() {
+        let (packages, warnings) = scan(
+            "drivers-unsafe-file",
+            &["disk/disk.inf", "lan/lan.inf", r"lan/x64/..\..\a.sys"],
+        )
+        .await;
+
+        assert_eq!(packages, ["disk"]);
+        assert_eq!(
+            warnings,
+            [
+                r#"package="lan" path="x64/..\\..\\a.sys" reason=Windows allows no '\\' in the name of a file"#
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_package_with_a_bad_path_is_left_out() {
+        let (packages, warnings) = scan(
+            "drivers-unsafe-package",
+            &["a:b/lan/a.inf", "disk/disk.inf", "nul/a.inf"],
+        )
+        .await;
+
+        assert_eq!(packages, ["disk"]);
+        assert_eq!(
+            warnings,
+            [
+                r#"package="a:b/lan" path="a:b/lan" reason=Windows allows no ':' in the name of a file"#,
+                r#"package="nul" path="nul" reason=Windows reserves the name "nul" for a device, with or without an extension"#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_package_with_two_paths_that_differ_only_in_case_is_left_out() {
+        let (packages, warnings) = scan(
+            "drivers-unsafe-case",
+            &[
+                "files/Ä.sys",
+                "files/a.inf",
+                "files/ä.sys",
+                "folder/a.inf",
+                "folder/X64/deep/a.sys",
+                "folder/x64",
+                // Two folders that differ only in case hold no clash.
+                "good/a.inf",
+                "good/X64/a.sys",
+                "good/x64/b.sys",
+            ],
+        )
+        .await;
+
+        assert_eq!(packages, ["good"]);
+        assert_eq!(
+            warnings,
+            [
+                r#"package="files" path="ä.sys" reason=it differs only in case from the file "Ä.sys""#,
+                r#"package="folder" path="x64" reason=it differs only in case from the folder "X64""#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn packages_that_differ_only_in_case_are_all_left_out() {
+        let (packages, warnings) = scan(
+            "drivers-unsafe-packages",
+            &["Intel/LAN/a.inf", "disk/disk.inf", "intel/lan/b.inf"],
+        )
+        .await;
+
+        assert_eq!(packages, ["disk"]);
+        assert_eq!(
+            warnings,
+            [
+                r#"package="Intel/LAN" path="Intel/LAN" reason=it differs only in case from the package "intel/lan""#,
+                r#"package="intel/lan" path="intel/lan" reason=it differs only in case from the package "Intel/LAN""#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_inside_a_left_out_package_becomes_no_package() {
+        let (packages, _) = scan(
+            "drivers-unsafe-nested",
+            &["lan/NUL", "lan/lan.inf", "lan/x64/x64.inf"],
+        )
+        .await;
+        assert_eq!(packages, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_bad_name_outside_every_package_has_no_effect() {
+        let net = inf("Net");
+        let fixture = Fixture::new(
+            "drivers-unsafe-outside",
+            &[("lan/lan.inf", &net), ("q?.txt", "a"), ("LAN", "a file")],
+        )
+        .await;
+        assert_eq!(fixture.scan().await.packages, [package("lan", &["Net"])]);
+        fixture.pool.close().await;
+    }
 }
 
 #[tokio::test]
