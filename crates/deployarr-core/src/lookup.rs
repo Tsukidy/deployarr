@@ -161,8 +161,9 @@ impl UsableIdentity {
 /// within one add-on. Its only constructor requires an answer that is not
 /// blank, so it always holds a typed answer.
 ///
-/// `Debug` prints the field keys and never the answers, because a prompt
-/// field can be secret.
+/// It holds the answers to secret fields too, because the add-on's resolver
+/// gets every answer. The add-on must not log them. `Debug` prints the field
+/// keys and never the answers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PromptAnswers {
     prompt: AddOnRef,
