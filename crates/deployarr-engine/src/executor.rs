@@ -28,7 +28,8 @@ pub trait Executor {
     ///
     /// `vars` reads and sets the run's variables, writes the step's log
     /// lines, and reads, sets, and saves the step's own progress. A variable
-    /// that the executor sets records the step as its source.
+    /// records the step as its source when [`StepVars::set`] sets it, and the
+    /// agent when [`StepVars::set_by_agent`] does.
     fn execute(
         &mut self,
         node: NodeId,
@@ -246,6 +247,17 @@ impl<'a> StepVars<'a> {
         self.state
             .vars
             .set(name, value, sensitivity, SetSource::Step(self.node))
+    }
+
+    /// Sets a plain variable for the agent itself, such as the result of a
+    /// check. This is the only way for the executor to set a name that starts
+    /// with `_`, which no step can change. The value's source is
+    /// [`Source::Agent`](deployarr_core::store::Source::Agent). A request
+    /// from the step's process goes through [`StepVars::set`] instead.
+    pub fn set_by_agent(&mut self, name: VarName, value: impl Into<Value>) {
+        self.state
+            .vars
+            .set_by_agent(name, value, Sensitivity::Plain);
     }
 
     /// Writes a line to the run's log, as an [`Event::Log`] for this step,
