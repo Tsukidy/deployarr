@@ -349,7 +349,7 @@ Never attach the Windows files or a capture that holds file data.
 
 An experiment runs the PXE prototype, a capture, and a VM, each in its own terminal. Start them in that order. On the lab host, the `uefi` VM sent its first DHCP Discover 1.4 seconds after `vm.sh` started, so the prototype and the capture must already run.
 
-The commands in this section use the default lab network. To run an experiment beside another one, give it a lab network of its own, as [Run several lab networks](#run-several-lab-networks) says. Its VM folders are `~/deployarr-lab/lab<n>/<vm>`, and its VNC displays are `<n>1` to `<n>4`, such as `11` to `14` for lab network 1. A run whose result is a time or a rate takes the host for itself, as [Take the host for a timing run](#take-the-host-for-a-timing-run) says.
+The commands in this section use the default lab network. To run an experiment beside another one, give it a lab network of its own, as [Run several lab networks](#run-several-lab-networks) says. Its VM folders are `~/deployarr-lab/lab<n>/<vm>`, and its VNC displays are `<n>1` to `<n>6`, such as `11` to `16` for lab network 1. A run whose result is a time or a rate takes the host for itself, as [Take the host for a timing run](#take-the-host-for-a-timing-run) says.
 
 Run the PXE prototype with one of the TFTP folders. Its [README](../tools/pxe-prototype/README.md) gives the command for each experiment. In the lab, the address is `10.41.0.1`, the interface is `br-lab`, and the root is `~/deployarr-lab/tftp/2011` or `~/deployarr-lab/tftp/2023`. For example:
 
