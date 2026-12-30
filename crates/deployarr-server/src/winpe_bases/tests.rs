@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::content::Store;
 use crate::os_images::tests::{
-    ADMIN, ARM64, Api, Edition, LOOPBACK, PRO, REMOTE, Tool, WINPE, with_each_tool,
+    ADMIN, ARM64, Api, Edition, LOOPBACK, PRO, REMOTE, Tool, WINPE, with_each_tool, write_xml,
 };
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
 
@@ -211,8 +211,8 @@ async fn a_crash_at_each_point_leaves_no_base_without_its_blob(tool: Tool) {
         Store::open(api.dir.path()).unwrap();
         let (status, answer) = import_base(&api, &file, "base").await;
         assert_eq!(status, StatusCode::OK, "stop {stop}: {answer}");
-        assert_eq!(bases(&api).await, [answer.clone()], "stop {stop}");
         assert_same_bytes(&api, &answer, &file);
+        assert_eq!(bases(&api).await, [answer], "stop {stop}");
     }
     // Before the copy, after it, after the checks, before the rename, after it,
     // and after the row.
@@ -236,19 +236,28 @@ async fn an_import_under_a_stored_name_replaces_the_base(tool: Tool) {
     assert_same_bytes(&api, &before, &first);
 }
 
+/// A check that did not end says nothing about the data, so the server failed
+/// and the file is not refused.
 #[tokio::test]
-async fn a_base_whose_files_do_not_list_is_not_stored() {
-    let api = Api::new(fake_wimlib_imagex()).await;
-    let file = api.dir.path().join("winpe.wim");
-    crate::os_images::tests::write_xml(&file, &[WINPE], "<UNREADABLE/>");
+async fn a_base_that_the_tool_cannot_check_or_list_is_not_stored() {
+    for (marker, found) in [
+        ("<NOMEMORY/>", "check the image data: "),
+        ("<UNREADABLE/>", "does not read"),
+    ] {
+        let api = Api::new(fake_wimlib_imagex()).await;
+        let file = api.dir.path().join("winpe.wim");
+        write_xml(&file, &[WINPE], marker);
 
-    let (status, answer) = import_base(&api, &file, "base").await;
+        let (status, answer) = import_base(&api, &file, "base").await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
-    let message = answer["failed"]["message"].as_str().unwrap();
-    assert!(message.contains("does not read"), "{message}");
-    assert_eq!(bases(&api).await, [] as [Value; 0]);
-    assert_eq!(api.blobs(), 0);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+        let message = answer["failed"]["message"].as_str().unwrap();
+        assert!(message.contains(found), "{message}");
+        assert!(!message.contains("damaged"), "{message}");
+        assert_eq!(bases(&api).await, [] as [Value; 0]);
+        assert_eq!(api.blobs(), 0);
+        assert_eq!(api.temporary_files(), 0);
+    }
 }
 
 #[tokio::test]

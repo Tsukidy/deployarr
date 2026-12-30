@@ -27,7 +27,7 @@ use tracing::info;
 use crate::content::Blob;
 use crate::db;
 use crate::os_images::{ImportError, Importer, refuse};
-use crate::tool::{ToolError, wimlib};
+use crate::tool::wimlib;
 
 /// The boot manager that Microsoft signed with its 2023 certificate.
 const BOOTMGFW_EX: &str = "/Windows/Boot/EFI_EX/bootmgfw_EX.efi";
@@ -111,9 +111,12 @@ async fn import_with(
     // does, so damage would show only there.
     wimlib::verify(importer.wimlib_imagex, copy.path())
         .await
-        .map_err(|error| match error.downcast_ref::<ToolError>() {
-            Some(ToolError::Failed { .. }) => refuse("path", format!("{error:#}")),
-            _ => ImportError::Failed(error),
+        .map_err(|error| {
+            if error.is::<wimlib::Damaged>() {
+                refuse("path", format!("{error:#}"))
+            } else {
+                ImportError::Failed(error)
+            }
         })?;
     let report = report(importer.wimlib_imagex, copy.path())
         .await

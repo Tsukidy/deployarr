@@ -174,7 +174,7 @@ An admin imports a WIM file on the server host as a WinPE base. [Boot image](boo
 
 - `arch` is always `x64`, because the server refuses any other. `bootmgfw_ex` says whether the base holds `Windows\Boot\EFI_EX\bootmgfw_EX.efi`, and `fonts_ex` whether it holds `Windows\Boot\Fonts_EX`. `sha256` and `size` are those of the file in the [content store](#content-store), which is the imported file byte for byte.
 - 422 with `{"refused": {"path", "message"}}` when the name is empty, the path is not absolute, the file is no readable image, its first image is outside the WinPE set, or its data is damaged. `path` names the field. For an image outside the set, the message names the architecture, the version with its build, and the installation type that the server found.
-- The other answers, and what a closed connection does, are those of an [OS image](#os-images) import. With a 422 or a 500, the server stored nothing.
+- The other answers, and what a closed connection does, are those of an [OS image](#os-images) import. A check of the data that does not reach its end answers 500, not 422, because it does not show that the data is damaged. With a 422 or a 500, the server stored nothing.
 
 ### Pre-staged records
 

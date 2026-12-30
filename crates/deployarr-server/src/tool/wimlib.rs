@@ -1,6 +1,7 @@
 //! The runs of `wimlib-imagex` that more than one part of the server needs.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
@@ -102,9 +103,20 @@ async fn dir(
     }
 }
 
+/// The check of an image ran to its end and found damaged data. It is in the
+/// error of [`verify`] then, and only then.
+#[derive(Debug)]
+pub(crate) struct Damaged;
+
+impl fmt::Display for Damaged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the image data is damaged, so copy or download the source file again")
+    }
+}
+
 /// Checks the data of the WIM file at `wim` against the SHA-1 values that the
-/// file holds for it. The error says that the data is damaged only when the
-/// tool ran to its end and found it so.
+/// file holds for it. The error holds [`Damaged`] only when the tool ran to its
+/// end and found the data so.
 pub(crate) async fn verify(program: &Path, wim: &Path) -> anyhow::Result<()> {
     verify_within(program, wim, VERIFY_LIMIT).await
 }
@@ -113,8 +125,9 @@ async fn verify_within(program: &Path, wim: &Path, limit: Duration) -> anyhow::R
     run(program, &["verify".as_ref(), wim.as_ref()], limit)
         .await
         .map_err(|error| match error.downcast_ref::<ToolError>() {
-            Some(ToolError::Failed { status, .. }) if found_damage(*status) => error
-                .context("the image data is damaged, so copy or download the source file again"),
+            Some(ToolError::Failed { status, .. }) if found_damage(*status) => {
+                error.context(Damaged)
+            }
             _ => error.context("check the image data"),
         })
 }
