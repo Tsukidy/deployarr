@@ -347,6 +347,60 @@ class LabSizeCheckTest(unittest.TestCase):
         self.assertTrue(any({"LAB_MEM_MIB", "LAB_CORES"} <= words for words in unsets), unsets)
 
 
+class LabHostDhcpCheckTest(unittest.TestCase):
+    def check(self, host_dhcp, uplink, net):
+        result, _ = bash(f'lab_host_dhcp_check "{host_dhcp}" "{uplink}" {net}')
+        return result.returncode, result.stderr.strip()
+
+    def test_the_switches_that_pass(self):
+        for args in (("0", "0", 0), ("0", "1", 0), ("0", "0", 3), ("1", "0", 0)):
+            with self.subTest(args=args):
+                self.assertEqual(self.check(*args), (0, ""))
+
+    def test_a_bad_value_stops(self):
+        for value in ("", "2", "yes", "01"):
+            with self.subTest(value=value):
+                self.assertEqual(self.check(value, "0", 0), (1, "LAB_HOST_DHCP must be 0 or 1."))
+
+    def test_a_numbered_lab_network_refuses(self):
+        for net in (1, 8):
+            with self.subTest(net=net):
+                self.assertEqual(self.check("1", "0", net), (
+                    1, "The DHCP server runs on the lab host only on the default lab network, 0."))
+
+    def test_the_uplink_refuses(self):
+        self.assertEqual(self.check("1", "1", 0), (
+            1, "LAB_HOST_DHCP=1 and LAB_UPLINK=1 do not go together. Set only one of them."))
+
+
+class LabDnsmasqArgsTest(unittest.TestCase):
+    def args(self, host_dhcp, uplink, net=""):
+        result, _ = bash(f"lab_dnsmasq_args {host_dhcp} {uplink}", {"LAB_NET": net})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout.splitlines()
+
+    def want(self, interface, *options, run="/run/deployarr-lab", octet=41):
+        return [
+            "--conf-file=/dev/null", "--port=0", f"--interface={interface}", "--bind-interfaces",
+            f"--dhcp-range=10.{octet}.0.100,10.{octet}.0.199,255.255.255.0,12h",
+            f"--dhcp-option=option:router,10.{octet}.0.1", *options,
+            f"--dhcp-leasefile={run}/dnsmasq.leases", f"--pid-file={run}/dnsmasq.pid",
+            "--log-dhcp", f"--log-facility={run}/dnsmasq.log",
+        ]
+
+    def test_in_the_namespace(self):
+        self.assertEqual(self.args(0, 0), self.want("dhcp0"))
+
+    def test_in_the_lab_hosts_network_stack(self):
+        self.assertEqual(self.args(1, 0), self.want("br-lab", "--dhcp-option-force=60,PXEClient"))
+
+    def test_with_the_uplink(self):
+        self.assertEqual(self.args(0, 1), self.want("dhcp0", "--dhcp-option=option:dns-server,1.1.1.1,9.9.9.9"))
+
+    def test_on_a_numbered_lab_network(self):
+        self.assertEqual(self.args(0, 0, net="2"), self.want("dhcp0", run="/run/deployarr-lab2", octet=43))
+
+
 class LabHoldTest(unittest.TestCase):
     def refusal(self, holder, net):
         return bash(f'lab_hold_refusal "{holder}" {net}')[0]
