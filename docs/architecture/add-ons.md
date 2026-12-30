@@ -128,6 +128,7 @@ The keys of `addon.toml` are below. `deployarr_core::manifest::Manifest` parses 
 - The path of a schema or an asset uses `/` between folders. It holds no `.` or `..` folder, no `\`, no `:`, and no control character.
 - A `base_url` is `https://`, a host, and an optional port and path. The host is a DNS name or an IPv4 address. The URL holds no user name, query, or fragment, so the URL that the review dialog shows starts with the host that the connection reaches.
 - The parser refuses a resolver whose prompt the manifest does not declare. It also refuses a join kind whose step kind the manifest does not declare or cannot run at the stage.
+- A form may name only a connection that the manifest declares. The parser of `addon.toml` does not see the forms, so `Manifest::check_schemas` compares the two where a package enters, and a `connection_ref` field that names another connection refuses the package. The check returns every problem, and each one names the schema file, the field, and the connection (design decision).
 - The permissions come in this order: decide which task sequence a PC gets, run commands on PCs, each `sql` connection by ID, each `http` connection by ID with its fixed `base_url`, and each event kind by name. The order of the tables does not change the list, so the host can take its digest.
 
 How the server decides whom to trust:

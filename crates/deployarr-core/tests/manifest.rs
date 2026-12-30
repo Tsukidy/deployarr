@@ -538,6 +538,153 @@ fn a_schema_that_the_package_lacks_is_named() {
     assert_eq!(manifest.features(&schemas), Err(missing));
 }
 
+/// The text of a `connection_ref` field. `table` is its TOML table.
+fn connection_field(table: &str, key: &str, connection: &str) -> String {
+    format!(
+        "[[{table}]]\nkey = \"{key}\"\nlabel = \"Connection\"\nkind = \"connection_ref\"\nconnection = \"{connection}\"\nrequired = true\n"
+    )
+}
+
+/// The problems that [`MANIFEST`] has when the package holds these texts in
+/// place of its own schema files.
+fn problems(changes: &[(&str, &str)]) -> Vec<String> {
+    let mut schemas = schemas();
+    for (path, text) in changes {
+        let schema: FormSchema = toml::from_str(text).expect(path);
+        schemas.insert(path.parse().unwrap(), schema);
+    }
+    // Each kind of form has a file of its own.
+    let manifest = replace(
+        "label = \"Export\"\nschema = \"schemas/empty.toml\"",
+        "label = \"Export\"\nschema = \"schemas/export.toml\"",
+    );
+    schemas
+        .entry("schemas/export.toml".parse().unwrap())
+        .or_default();
+    match parse(&manifest)
+        .expect("the manifest parses")
+        .check_schemas(&schemas)
+    {
+        Ok(()) => Vec::new(),
+        Err(problems) => problems
+            .as_slice()
+            .iter()
+            .map(|problem| problem.to_string())
+            .collect(),
+    }
+}
+
+fn unknown_connection(schema: &str, field: &str, connection: &str) -> String {
+    format!(
+        "the field `{field}` of the schema file `{schema}` names the connection `{connection}`, which the manifest does not declare"
+    )
+}
+
+#[test]
+fn an_undeclared_connection_is_refused_in_each_kind_of_form() {
+    for schema in [
+        "schemas/settings.toml",
+        "schemas/register.toml",
+        "schemas/entra.toml",
+        "schemas/export.toml",
+    ] {
+        assert_eq!(
+            problems(&[(schema, &connection_field("field", "database", "order"))]),
+            [unknown_connection(schema, "database", "order")]
+        );
+    }
+}
+
+#[test]
+fn an_undeclared_connection_is_refused_at_any_depth_of_a_list() {
+    let list = "[[field]]\nkey = \"rules\"\nlabel = \"Rules\"\nkind = \"list\"\n";
+    let inner = "[[field.item]]\nkey = \"sources\"\nlabel = \"Sources\"\nkind = \"list\"\n";
+    let schema = "schemas/settings.toml";
+    assert_eq!(
+        problems(&[(
+            schema,
+            &format!(
+                "{list}{}",
+                connection_field("field.item", "database", "order")
+            )
+        )]),
+        [unknown_connection(schema, "rules/database", "order")]
+    );
+    assert_eq!(
+        problems(&[(
+            schema,
+            &format!(
+                "{list}{inner}{}",
+                connection_field("field.item.item", "database", "order")
+            )
+        )]),
+        [unknown_connection(
+            schema,
+            "rules/sources/database",
+            "order"
+        )]
+    );
+}
+
+/// The order is that of the schema paths, and then of the fields.
+#[test]
+fn every_problem_of_the_forms_is_reported_in_a_fixed_order() {
+    let two_fields = [
+        connection_field("field", "second", "order"),
+        connection_field("field", "first", "grap"),
+    ]
+    .concat();
+    assert_eq!(
+        problems(&[
+            ("schemas/settings.toml", &two_fields),
+            (
+                "schemas/entra.toml",
+                &connection_field("field", "tenant", "tenant")
+            ),
+        ]),
+        [
+            unknown_connection("schemas/entra.toml", "tenant", "tenant"),
+            unknown_connection("schemas/settings.toml", "second", "order"),
+            unknown_connection("schemas/settings.toml", "first", "grap"),
+        ]
+    );
+}
+
+/// A step kind and an action of [`MANIFEST`] share `schemas/empty.toml`.
+#[test]
+fn a_shared_form_gives_each_problem_once_beside_a_missing_form() {
+    let mut schemas = schemas();
+    let shared: FormSchema =
+        toml::from_str(&connection_field("field", "database", "order")).expect("it parses");
+    schemas.insert("schemas/empty.toml".parse().unwrap(), shared);
+    schemas.remove(&"schemas/register.toml".parse::<SchemaPath>().unwrap());
+    let problems = everything()
+        .check_schemas(&schemas)
+        .expect_err("two problems");
+    assert_eq!(
+        problems.to_string(),
+        [
+            unknown_connection("schemas/empty.toml", "database", "order"),
+            "the manifest names the schema file `schemas/register.toml`, which the package does not hold".to_owned(),
+        ]
+        .join("\n")
+    );
+}
+
+/// No form names the connection `endpoint`, which is fine.
+#[test]
+fn a_form_may_name_each_declared_connection() {
+    let form = [
+        connection_field("field", "database", "orders"),
+        connection_field("field", "tenant", "graph"),
+    ]
+    .concat();
+    assert_eq!(
+        problems(&[("schemas/register.toml", &form)]),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn the_permissions_have_a_fixed_order() {
     let manifest = everything();
