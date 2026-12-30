@@ -45,13 +45,18 @@ deployarr has one built-in unattend template, for x64 Windows. Its ID is `standa
 - The specialize pass is the same in both end states:
   - `Microsoft-Windows-UnattendedJoin | Identification | JoinWorkgroup` is `WORKGROUP`, the name in the built-in `Workgroup` profile. M8 adds the other [join profiles](directory-join.md#directory-join).
   - `Microsoft-Windows-Shell-Setup | ComputerName` takes the `OSDComputerName` variable, which is MDT's name for it ([MDT 8456 reference](../research/mdt-8456.md#unattend)). When the variable is unset or empty, the file leaves the setting out, and Windows makes a random name ([ComputerName](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-computername)).
+    - Windows cannot use every name, so deployarr refuses a name that breaks a rule on the same page. A name has at most 15 bytes. It holds no space and none of ``{ | } ~ [ \ ] ^ ' : ; < = > ? @ ! " # $ % ` ( ) + / . , * &``. It is not made only of the digits 0 to 9.
+    - The page names no encoding, so deployarr counts the bytes of UTF-8, the encoding of the file. It also refuses all other white space and every control character (design decision).
+    - The exact value `*` passes, and the file holds it as written. Windows then makes a random name, as it does when the setting is left out. A pre-staged record needs `*` to clear a default name, because a sequence default fills an empty variable.
+    - The page also bars "some non-standard characters, such as emoji", and gives no list. deployarr does not check for them.
+    - The server makes the check before the disk changes, with `check_oobe_vars` (see [Registration](server.md#registration)). `unattend::render` makes it again, because a step can set the variable later. The error names the variable and the rule, and holds the value only when it is not secret.
   - `Microsoft-Windows-Shell-Setup | TimeZone` takes the `TimeZoneName` variable, which is MDT's name for it ([MDT 8456 reference](../research/mdt-8456.md#unattend)). It applies in both end states ([Owner input on #1359](https://github.com/Tsukidy/deployarr/issues/1359#issuecomment-8199653306)).
     - When the variable is unset or empty, the file leaves the setting out. Windows then picks a zone from the language and region in the answer file. For a `UserLocale` of `en-US` it picks `Pacific Standard Time` ([TimeZone](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-timezone)).
     - The value is a Windows zone name, such as `Central Standard Time`. The suffix `_dstoff` turns daylight saving time off, as in `Central Standard Time_dstoff`. `tzutil /l` lists the names on a Windows PC.
     - deployarr does not check that Windows knows the name, because the server can run on Linux and has no list of zones (design decision).
 - The template holds no other pass and no other setting. It never holds the product key ([Activation](activation.md#activation)).
 - The local admin account joins the `Administrators` group. Setup reads that English name on an image of any language ([Group](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-useraccounts-localaccounts-localaccount-group)).
-- Every value is escaped for XML. Rendering fails when a value holds a character that XML 1.0 cannot hold, when one of these variables holds a list, or when the local admin account is named `Administrator`. The error names the variable or the part of the account, and never holds the password.
+- Every value is escaped for XML. Rendering fails when a value holds a character that XML 1.0 cannot hold, when one of these variables holds a list, when `OSDComputerName` breaks the rules above, or when the local admin account is named `Administrator`. The error names the variable or the part of the account, and never holds the password.
 
 ## Ready-to-use OOBE settings
 

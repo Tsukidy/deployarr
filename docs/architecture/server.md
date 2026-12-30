@@ -291,6 +291,7 @@ A registration holds the PC's identity facts, and optionally its other facts and
   - `EndState` is `ReadyToUse` or `CustomerOobe`. When it is unset or empty, a registration from WinPE fails, and one from a running Windows or with no `environment` passes ([Owner input on #8, M3 Q1](https://github.com/Tsukidy/deployarr/issues/8#issuecomment-8044630714)). [End state](end-state.md#end-state) gives the reason.
   - `JoinProfile` is unset, empty, or `Workgroup`, the only profile until M8. `Workgroup` passes for every image, as [Directory join](directory-join.md#directory-join) says.
   - Each `Hide` variable is unset, empty, `true`, or `false`, and `ProtectYourPC` is unset, empty, `1`, `2`, or `3`. [Ready-to-use OOBE settings](end-state.md#ready-to-use-oobe-settings) lists the variables.
+  - `OSDComputerName` is unset, empty, `*`, or a name that Windows can use. [Built-in unattend template](end-state.md#built-in-unattend-template) gives the rules.
   - The values match in exact case (design decision). A variable that holds a list fails, and the error then names the variable only. The error also leaves out a value that is secret or that holds a secret's value, because a default can copy a secret into a plain variable through `%Name%`.
 - From M4 on, a program that needs a WinPE optional component that the PC's boot image lacks also stores the deployment as Failed. [Boot image](boot-image.md#boot-image) gives the rule.
 - The server stores the deployment and its manifest in one transaction, so a crash leaves the whole deployment or none.

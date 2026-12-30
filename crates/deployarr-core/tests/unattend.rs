@@ -1,5 +1,5 @@
 //! The unattend file that the built-in template gives for each end state, and
-//! the check on the variables that take only fixed values.
+//! the check on the variables whose values have a rule.
 
 use deployarr_core::action::UnattendTemplateId;
 use deployarr_core::end_state::EndState;
@@ -149,6 +149,113 @@ fn the_computer_name_and_the_time_zone_share_one_component() {
     }
 }
 
+/// Checks that `vars` fails the check and the rendering of each end state with
+/// the same error, and returns it.
+fn refused_name(vars: &Vars) -> UnattendError {
+    let error = check_oobe_vars(vars).unwrap_err();
+    for end_state in [EndState::ReadyToUse, EndState::CustomerOobe] {
+        assert_eq!(render(vars, end_state, ADMIN), Err(error.clone()));
+    }
+    error
+}
+
+#[test]
+fn a_computer_name_that_windows_cannot_use_fails() {
+    const LONG: &str = "it has more than 15 bytes";
+    const BARRED: &str =
+        "it holds white space, a control character, or ASCII punctuation other than `-` and `_`";
+    const DIGITS: &str = "it holds only digits";
+    let mut cases = vec![
+        ("ABCDEFGHIJKLMNOP".to_owned(), LONG),
+        // 15 characters and 16 bytes.
+        ("ABCDEFGHIJKLMN\u{e9}".to_owned(), LONG),
+        ("PC 042".to_owned(), BARRED),
+        ("PC\t042".to_owned(), BARRED),
+        ("PC\u{a0}042".to_owned(), BARRED),
+        ("PC\0".to_owned(), BARRED),
+        ("**".to_owned(), BARRED),
+        ("12345".to_owned(), DIGITS),
+    ];
+    // The characters that Microsoft's page lists, in its order.
+    let listed = "{|}~[\\]^':;<=>?@!\"#$%`()+/.,*&";
+    assert_eq!(listed.len(), 30);
+    cases.extend(listed.chars().map(|c| (format!("PC{c}1"), BARRED)));
+
+    for (name, reason) in cases {
+        let error = refused_name(&vars_of(&[("OSDComputerName", &name)]));
+        assert_eq!(
+            error,
+            UnattendError::Name {
+                variable: "OSDComputerName",
+                reason,
+                value: Some(name.clone()),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`OSDComputerName` is not a computer name that Windows can use, because {reason}: {name:?}"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_computer_name_that_windows_can_use_passes() {
+    for name in [
+        "ABCDEFGHIJKLMNO",
+        "12345A",
+        "PC-0_42",
+        "\u{6771}\u{4eac}",
+        "*",
+    ] {
+        let vars = vars_of(&[("OSDComputerName", name)]);
+
+        assert_eq!(check_oobe_vars(&vars), Ok(()), "{name}");
+        for end_state in [EndState::ReadyToUse, EndState::CustomerOobe] {
+            let xml = render(&vars, end_state, ADMIN).expect("the template renders");
+            assert!(
+                xml.contains(&format!("<ComputerName>{name}</ComputerName>")),
+                "{xml}"
+            );
+        }
+    }
+
+    // An empty name counts as unset.
+    let empty = vars_of(&[("OSDComputerName", "")]);
+    assert_eq!(check_oobe_vars(&empty), Ok(()));
+    for end_state in [EndState::ReadyToUse, EndState::CustomerOobe] {
+        assert_eq!(
+            render(&empty, end_state, ADMIN),
+            render(&Vars::new(), end_state, ADMIN)
+        );
+    }
+}
+
+#[test]
+fn a_computer_name_that_is_a_list_or_a_secret_fails_and_is_named() {
+    let mut vars = Vars::new();
+    set(
+        &mut vars,
+        "OSDComputerName",
+        vec!["PC-042".to_owned()],
+        Sensitivity::Plain,
+    );
+    assert_eq!(
+        refused_name(&vars).to_string(),
+        "`OSDComputerName` holds a list, and the unattend file needs one text"
+    );
+
+    for secret in ["hunter2 and more", "hunter 2", "4815162342"] {
+        let mut vars = Vars::new();
+        set(&mut vars, "OSDComputerName", secret, Sensitivity::Secret);
+        let error = refused_name(&vars);
+
+        assert!(!format!("{error} {error:?}").contains(secret), "{error}");
+        assert!(error.to_string().contains("OSDComputerName"));
+    }
+}
+
 #[test]
 fn a_time_zone_that_is_a_list_fails_and_is_named() {
     let mut vars = Vars::new();
@@ -192,14 +299,14 @@ fn a_value_is_escaped_for_xml() {
 fn a_character_that_xml_cannot_hold_fails() {
     for bad in ["\0", "\u{1b}", "\u{fffe}"] {
         let error = render(
-            &vars_of(&[("OSDComputerName", bad)]),
+            &vars_of(&[("TimeZoneName", bad)]),
             EndState::CustomerOobe,
             ADMIN,
         )
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "OSDComputerName holds a character that an XML file cannot hold"
+            "TimeZoneName holds a character that an XML file cannot hold"
         );
     }
 
@@ -369,7 +476,13 @@ fn an_error_leaves_out_a_secret_value() {
 /// `%Name%`. The quote is a character that the error text would escape.
 #[test]
 fn an_error_leaves_out_a_plain_value_that_holds_a_secret() {
-    for name in ["EndState", "JoinProfile", "HideEULAPage", "ProtectYourPC"] {
+    for name in [
+        "EndState",
+        "JoinProfile",
+        "OSDComputerName",
+        "HideEULAPage",
+        "ProtectYourPC",
+    ] {
         let mut vars = Vars::new();
         set(&mut vars, "AdminPassword", "hunter\"2", Sensitivity::Secret);
         set(&mut vars, name, "a hunter\"2 copy", Sensitivity::Plain);

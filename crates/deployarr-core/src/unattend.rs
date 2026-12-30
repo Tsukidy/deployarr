@@ -16,6 +16,10 @@ use crate::variable::VarName;
 /// The variable that names the PC, as in MDT.
 pub const COMPUTER_NAME_VAR: &str = "OSDComputerName";
 
+/// The longest computer name that Windows takes, in bytes of UTF-8, which is
+/// the file's encoding.
+const COMPUTER_NAME_MAX_BYTES: usize = 15;
+
 /// The variable that sets the PC's time zone, as in MDT.
 const TIME_ZONE_VAR: &str = "TimeZoneName";
 
@@ -69,7 +73,7 @@ pub fn render(
 ) -> Result<String, UnattendError> {
     let mut xml = Xml::new();
     xml.open("settings pass=\"specialize\"");
-    let computer_name = text(vars, COMPUTER_NAME_VAR)?;
+    let computer_name = computer_name(vars)?;
     let time_zone = text(vars, TIME_ZONE_VAR)?;
     if computer_name.is_some() || time_zone.is_some() {
         xml.open_component("Microsoft-Windows-Shell-Setup");
@@ -181,16 +185,49 @@ pub fn check_deployment_vars(
     check_oobe_vars(vars)
 }
 
-/// Checks the variables that take only fixed values: `true` or `false` for
-/// each `Hide` variable, and `1`, `2`, or `3` for `ProtectYourPC`. An unset or
-/// empty variable passes, because its setting takes the default. Pure. The
-/// server calls it before the disk changes, and [`render`] checks the same
-/// values again, because a step can set a variable.
+/// Checks the variables whose values have a rule. `OSDComputerName` is a name
+/// that Windows can use, or `*`, which makes Windows create a random name.
+/// Each `Hide` variable is `true` or `false`, and `ProtectYourPC` is `1`, `2`,
+/// or `3`. An unset or empty variable passes, because its setting takes the
+/// default or is left out. Pure. The server calls it before the disk changes,
+/// and [`render`] checks the values that it writes again, because a step can
+/// set a variable.
 pub fn check_oobe_vars(vars: &Vars) -> Result<(), UnattendError> {
+    computer_name(vars)?;
     for variable in HIDE_VARS {
         hide(vars, variable)?;
     }
     protect_your_pc(vars).map(|_| ())
+}
+
+/// The computer name, or `None` when it is unset or empty.
+///
+/// The rule is the one on Microsoft's `ComputerName` page, which
+/// `docs/architecture/end-state.md` links. The characters that the page bars
+/// are the space and all ASCII punctuation except `-` and `_`.
+fn computer_name(vars: &Vars) -> Result<Option<&str>, UnattendError> {
+    let Some(name) = text(vars, COMPUTER_NAME_VAR)? else {
+        return Ok(None);
+    };
+    let barred = |c: char| {
+        c.is_whitespace() || c.is_control() || (c.is_ascii_punctuation() && !matches!(c, '-' | '_'))
+    };
+    let reason = if name == "*" {
+        return Ok(Some(name));
+    } else if name.len() > COMPUTER_NAME_MAX_BYTES {
+        "it has more than 15 bytes"
+    } else if name.contains(barred) {
+        "it holds white space, a control character, or ASCII punctuation other than `-` and `_`"
+    } else if name.bytes().all(|byte| byte.is_ascii_digit()) {
+        "it holds only digits"
+    } else {
+        return Ok(Some(name));
+    };
+    Err(UnattendError::Name {
+        variable: COMPUTER_NAME_VAR,
+        reason,
+        value: shown(vars, COMPUTER_NAME_VAR, name),
+    })
 }
 
 fn hide<'a>(vars: &'a Vars, variable: &'static str) -> Result<&'a str, UnattendError> {
@@ -212,7 +249,7 @@ fn one_of<'a>(
         Some(value) if allowed.contains(&value) => Ok(value),
         Some(value) => Err(UnattendError::Value {
             variable,
-            value: (!holds_secret(vars, variable, value)).then(|| value.to_owned()),
+            value: shown(vars, variable, value),
             allowed,
         }),
     }
@@ -228,11 +265,13 @@ fn text<'a>(vars: &'a Vars, variable: &'static str) -> Result<Option<&'a str>, U
     }
 }
 
-/// Whether the variable is secret, or its value holds a secret's value. A
-/// sequence default can copy a secret into a plain variable through `%Name%`.
-fn holds_secret(vars: &Vars, variable: &'static str, value: &str) -> bool {
-    vars.get(&var_name(variable)).is_some_and(Var::is_secret)
-        || vars.redactor().redact(value) != value
+/// The value for an error, or `None` when the variable is secret or its value
+/// holds a secret's value. A sequence default can copy a secret into a plain
+/// variable through `%Name%`.
+fn shown(vars: &Vars, variable: &'static str, value: &str) -> Option<String> {
+    let secret = vars.get(&var_name(variable)).is_some_and(Var::is_secret)
+        || vars.redactor().redact(value) != value;
+    (!secret).then(|| value.to_owned())
 }
 
 fn var_name(variable: &'static str) -> VarName {
@@ -251,6 +290,14 @@ pub enum UnattendError {
         variable: &'static str,
         value: Option<String>,
         allowed: &'static [&'static str],
+    },
+    /// The variable holds a computer name that Windows cannot use. `reason`
+    /// says which rule the name breaks. `value` is `None` as for
+    /// [`Value`](Self::Value).
+    Name {
+        variable: &'static str,
+        reason: &'static str,
+        value: Option<String>,
     },
     /// The PC registered from WinPE, and `EndState` is unset or empty.
     NoEndState,
@@ -282,6 +329,20 @@ impl fmt::Display for UnattendError {
                 match value {
                     Some(value) => write!(f, ", not {value:?}"),
                     None => f.write_str(", and its secret value is not one of them"),
+                }
+            }
+            Self::Name {
+                variable,
+                reason,
+                value,
+            } => {
+                write!(
+                    f,
+                    "`{variable}` is not a computer name that Windows can use, because {reason}"
+                )?;
+                match value {
+                    Some(value) => write!(f, ": {value:?}"),
+                    None => f.write_str(". Its value is secret"),
                 }
             }
             Self::NoEndState => write!(
