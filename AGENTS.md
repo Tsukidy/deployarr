@@ -39,11 +39,11 @@ Read `docs/roadmap.md` and the pages under `docs/architecture/` and `docs/resear
 
 ## Leave the docs current
 
-Before you mark a pull request ready, check what your work changed or taught you against the docs.
+Before you finish, and before you mark a pull request ready, check what your work changed or taught you against the docs. These doc edits are part of your change and go in its pull request.
 
 - Keep the docs in step with decisions. If a change alters the design, update `docs/architecture/` in the same commit. If it alters the plan, update `docs/roadmap.md`. If it answers an open question in the roadmap, remove the question and record the answer where it applies.
-- Update every statement your change made untrue, wherever it is: the architecture pages, the README, `docs/plan.md`, the context map, the crate layout.
-- Record what a later agent will need and no doc holds yet. Add it to the page that owns the topic. When no page fits, write a new page and link it from the index an agent would look in.
+- Update every statement your change made untrue, wherever it is: the architecture pages, the README, `docs/plan.md`, the context map, the CI checks, the crate layout.
+- Record what a later agent will need and no doc holds yet. Add it to the page that owns the topic. When no page fits, write a new page and link it from the index an agent would look in, such as the context map or the research index.
 - A doc that is wrong and outside your change becomes a `needs-triage` issue, or goes to your ticket's map.
 
 ## Work tracking with issues
@@ -76,7 +76,7 @@ Several agents can work in this repository at once. Each one delivers its work t
 - Read [Reviews and agents](docs/agents/reviews-and-agents.md) before you plan a pull request review or start a subagent or a workflow agent.
 - To change a pull request after you mark it ready, convert it back to a draft first. Mark it ready again when you finish.
 - If your session ends before the work is done, leave the pull request as a draft and say in its body what remains.
-- Fill in the pull request template. Its comments say what each section holds. Removed text lists each line of `main` that the diff deletes, shortens, or rewrites.
+- Fill in the [pull request template](.github/pull_request_template.md). Open it first, because its comments say what each section holds. Removed text lists each line of `main` that the diff deletes, shortens, or rewrites.
 - The repository owner merges pull requests with squash and merge. The repository setting "Automatically delete head branches" is on, so GitHub deletes a pull request's branch when it is merged. Do not delete branches yourself. An agent's GitHub access may not allow it anyway. If a merged branch is still there, tell the owner.
 - After your pull request is merged, start any follow-up work on a new branch from the latest `main`. If your session can push only to one branch, merge the latest `main` into that branch first, then open a new pull request. Do not rebase or force-push a branch that others may have fetched.
 - A closed pull request that was not merged leaves its branch behind. Tell the owner about it.
@@ -101,4 +101,4 @@ These rules restate invariants from `docs/architecture/`.
 - Every step that changes state in the engine or the agent must be safe to run again after a crash.
 - Bind SQL parameters. Never paste values into SQL text.
 - Never write a secret to a log, an event, or an error message.
-- Before you push a Rust change, run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. Before you push agent changes from Linux, also run `cargo xtask agent-clippy`. CI runs more checks, such as builds with no `std` and the agent's import check. [CI checks](docs/agents/ci.md) gives each one's command and what to install first.
+- Before you push a Rust change, run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. Before you push agent changes from Linux, also run `cargo xtask agent-clippy`. CI runs more checks, such as the docs build with warnings denied, the `deployarr-core` builds for `wasm32` and with no `std`, and the agent's import check. [CI checks](docs/agents/ci.md) gives each one's command and what to install first.

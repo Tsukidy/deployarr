@@ -2,7 +2,7 @@
 
 This page lists each check that a pull request runs, the command that runs it locally, and what the command needs first. The [Rust](../../.github/workflows/rust.yml), [Tools](../../.github/workflows/tools.yml), and [Docs](../../.github/workflows/docs.yml) workflows run on every pull request, drafts included, and on every push to `main`. A change to one of these workflows updates this page in the same pull request.
 
-Run each command from the repository root unless its row says otherwise. `rustup` installs the toolchain that `rust-toolchain.toml` pins. "Nothing more" in the last column means that the toolchain, or Python 3, is enough. A cloud session runs Linux, so it reads the result of a Windows check from the pull request's CI run.
+Run each command from the repository root unless its row says otherwise. `rustup` installs the toolchain that `rust-toolchain.toml` pins. Every build of the server or the agent also needs a C compiler, for `aws-lc-sys` and the bundled SQLite. "Nothing more" in the last column means that these, or Python 3, are enough. A cloud session runs Linux, so it reads the result of a Windows check from the pull request's CI run.
 
 | Check | Local command | OS | Install first |
 | --- | --- | --- | --- |
@@ -41,4 +41,4 @@ These run only when a pull request changes their paths, or when someone starts t
 | Workflow | Runs when a pull request changes | What it checks |
 | --- | --- | --- |
 | [BCD](../../.github/workflows/bcd.yml) | `tools/bcd/`, `crates/deployarr-pxe/bcd/`, or the workflow | On Windows, `tools/bcd/New-BcdStores.ps1` creates the BCD stores with the expected elements, and the committed templates match fresh ones |
-| [Add-on runtime spike](../../.github/workflows/addon-runtime-spike.yml) | `tools/addon-runtime-spike/` or the workflow | The spike's component builds on Linux, and its host's checks pass on Linux and Windows |
+| [Add-on runtime spike](../../.github/workflows/addon-runtime-spike.yml) | `tools/addon-runtime-spike/` or the workflow | The spike's code is formatted, its component builds on Linux, and its host's checks pass on Linux and Windows |

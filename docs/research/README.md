@@ -29,13 +29,13 @@ The agent's import check reads the three `-x64-dlls.txt` lists.
 
 | Page | What it answers | Files |
 | --- | --- | --- |
-| [`winpe-10.1.26100.9457.md`](winpe-10.1.26100.9457.md) | Which DLLs and API sets does base WinPE x64 provide? | [`winpe-10.1.26100.9457-x64-dlls.txt`](winpe-10.1.26100.9457-x64-dlls.txt), [`winpe-10.1.26100.9457-system32-dlls.txt`](winpe-10.1.26100.9457-system32-dlls.txt), and [`tools/re/winpe/`](../../tools/re/README.md#winpe), the script that rebuilds both from the ADK's WinPE add-on |
+| [`winpe-10.1.26100.9457.md`](winpe-10.1.26100.9457.md) | Which DLLs and API sets does base WinPE x64 provide, and how does its `PathMatchSpecW` match? | [`winpe-10.1.26100.9457-x64-dlls.txt`](winpe-10.1.26100.9457-x64-dlls.txt), [`winpe-10.1.26100.9457-system32-dlls.txt`](winpe-10.1.26100.9457-system32-dlls.txt), and [`tools/re/winpe/`](../../tools/re/README.md#winpe), the script that rebuilds both from the ADK's WinPE add-on |
 | [`windows-10-ltsb-2015-eval-10240.16384.md`](windows-10-ltsb-2015-eval-10240.16384.md) | Which DLLs and API sets does the full OS of Windows 10 build 10240 provide? | [`windows-10-ltsb-2015-eval-10240.16384-x64-dlls.txt`](windows-10-ltsb-2015-eval-10240.16384-x64-dlls.txt), and [`tools/re/full-os/`](../../tools/re/README.md#full-os), the scripts that rebuild it |
 | [`windows-server-2016-eval-14393-refresh.md`](windows-server-2016-eval-14393-refresh.md) | Which DLLs and API sets does the full OS of Windows Server 2016 build 14393 provide? | [`windows-server-2016-eval-14393-refresh-x64-dlls.txt`](windows-server-2016-eval-14393-refresh-x64-dlls.txt), and [`tools/re/full-os/`](../../tools/re/README.md#full-os), the scripts that rebuild it |
 
 ## Virtio drivers
 
-[`tools/re/virtio-inf/`](../../tools/re/README.md#virtio-inf-search) holds the scripts that rebuild the INF search on the first three pages. The other three pages record lab runs.
+[`tools/re/virtio-inf/`](../../tools/re/README.md#virtio-inf-search) holds the scripts that rebuild the INF search on the first three pages and in [Virtio drivers](winpe-10.1.26100.9457.md#virtio-drivers) on the WinPE page. The other three pages record lab runs.
 
 | Page | What it answers | Files |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ Each page ends with the design changes it suggests for deployarr's [add-ons](../
 
 ## PXE lab
 
-Each page records runs in the [PXE lab](../lab-setup.md) for one question. [PXE](../architecture/pxe.md) holds the design that the results feed. The captures of these runs stay on the lab host, so no page has files here.
+Each page records runs in the [PXE lab](../lab-setup.md) for one question. [PXE](../architecture/pxe.md) holds the design that the results feed. [`pxe-lab/captures/`](pxe-lab/captures/) holds each page's packet captures, DHCP decodes, and screens, in files whose names start with the page's name.
 
 | Page | What it answers |
 | --- | --- |
