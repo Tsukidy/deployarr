@@ -83,13 +83,29 @@ A package is one `.daddon` file. It is a ZIP with two stored entries, `payload.z
 
 The server checks a package in this order. Each check runs before the next one reads more input:
 
-1. Size caps on the file, the signature, the trusted comment, the entry count, and the unpacked size of the payload. TUF caps sizes before any other work ([TUF 1.0.37 and minisign 0.12 reference](../research/tuf-1.0.37-minisign-0.12.md#what-changes-in-deployarr) item 12).
+1. Size caps on the file, the signature, and the trusted comment. TUF caps sizes before any other work ([TUF 1.0.37 and minisign 0.12 reference](../research/tuf-1.0.37-minisign-0.12.md#what-changes-in-deployarr) item 12).
 2. The signature over the raw bytes of `payload.zip`.
 3. The payload's SHA-256 against the trust bundle's revoked hashes.
-4. `addon.toml`, parsed strictly. Its ID and version must equal the signature's trusted comment.
+4. Size caps on the entry count and the unpacked size of the payload, and then `addon.toml`, parsed strictly. Its ID and version must equal the signature's trusted comment.
 5. The signing key's scope, which must cover the ID.
-6. The entry names. An absolute path, `..`, a link, a duplicate, or an encrypted entry is refused, and every file the manifest names must exist. Both Zed CVEs came from archive extraction in host code ([Zed extensions 1.28.1 reference](../research/zed-extensions-1.28.1.md#known-failures-and-lessons)).
+6. The entry names. An absolute path, `..`, a link, a duplicate, or an encrypted entry is refused, and `addon.wasm` and every file the manifest names must exist. Both Zed CVEs came from archive extraction in host code ([Zed extensions 1.28.1 reference](../research/zed-extensions-1.28.1.md#known-failures-and-lessons)).
 7. `addon.wasm`, validated with `wasmparser` against the compile caps below. The host reads the API level from the component's imports here.
+
+The caps are a design decision:
+
+| What | Cap |
+| --- | --- |
+| The `.daddon` file | 32 MiB |
+| `payload.zip.minisig` | 4 KiB |
+| The trusted comment, without its prefix | 512 bytes |
+| The entries of `payload.zip`, folders included | 1024 |
+| The files of `payload.zip` together, unpacked | 64 MiB |
+| `addon.toml` | 256 KiB |
+
+- The payload's own caps come after the signature, because the server opens `payload.zip` only after the signature check.
+- `addon.toml` has a cap of its own, because the parsed text takes many times its size. In a debug build on Linux, parsing 64 MiB of `[[job]]` tables took 4.6 GiB of memory, and parsing 256 KiB took 23 MiB (measured for [#999](https://github.com/Tsukidy/deployarr/issues/999)).
+- The unpacked size is the sum of the sizes in the entries' headers. The server then unpacks each entry in memory and refuses one that is longer than its header says or does not match its CRC-32.
+- An entry's path follows the rule for a manifest's path below. An entry is stored or deflated.
 
 What the server does with a package:
 
