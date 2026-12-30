@@ -166,9 +166,11 @@ Check:
 
 ### M4. PXE
 
+M4 starts when M2 passes and runs alongside M3 and M-A. Its checks that deploy a PC need M3's agent.
+
 Scope:
-- Prototype first. Answer the six questions in [Risks to settle with a prototype first](architecture/pxe.md#risks-to-settle-with-a-prototype-first) on an OVMF Secure Boot VM and a SeaBIOS VM, using a minimal proxyDHCP and TFTP server and packet captures. Try the single-stage chain (`bootmgfw.efi` and option 252) and ConfigMgr's two-stage chain (`wdsmgfw.efi` or `wdsnbp.com` with option 250, then the boot manager with option 252). Try boot programs signed with the 2011 and 2023 certificates.
-- Choose the single-stage or two-stage chain, or switch to the fallbacks in [Architecture](architecture/pxe.md#risks-to-settle-with-a-prototype-first), and record the choice and the captures in the architecture.
+- Prototype first. Answer the six questions in [Risks to settle with a prototype first](architecture/pxe.md#risks-to-settle-with-a-prototype-first) on an OVMF Secure Boot VM and a SeaBIOS VM, using a minimal proxyDHCP and TFTP server and packet captures. Try the single-stage chain (`bootmgfw.efi` and option 252) and ConfigMgr's two-stage chain (`wdsmgfw.efi` or `wdsnbp.com` with option 250, then the boot manager with option 252). Try boot programs signed with the 2011 and 2023 certificates. This is done. That section gives the six answers and links the pages that record them.
+- Choose the single-stage or two-stage chain, or switch to the fallbacks in [Architecture](architecture/pxe.md#risks-to-settle-with-a-prototype-first), and record the choice and the captures in the architecture. This is done. deployarr ships the single stage ([Boot chain](architecture/pxe.md#boot-chain)).
 - Then build the proxyDHCP service, the TFTP server, boot file choice by client architecture, the no-reply rule for PCs whose deployment succeeded, and the PXE settings page.
 - The check of a sequence against the WinPE optional components of a boot image, with a warning at save and a refusal at registration. See [Boot image](architecture/boot-image.md#boot-image).
 
@@ -210,7 +212,7 @@ Order inside M-A:
    - a new store per call
    - one host import behind `permit`, and a "hello" component
 
-   Its checks are marked "spike" below. If any of them but the `Pure` check fails, stop and revisit the runtime choice before you build anything else. If `wasmtime-wasi` cannot supply a fixed clock and seeded randomness, rename the `Pure` scope and drop its promise of the same output.
+   Its checks are marked "spike" below. If any of them but the `Pure` check fails, stop and revisit the runtime choice before you build anything else. If `wasmtime-wasi` cannot supply a fixed clock and seeded randomness, rename the `Pure` scope and drop its promise of the same output. The spike is done. Every check passed on Windows and Linux, the `Pure` check included ([Results of the checks](research/wasmtime-52.0.1.md#results-of-the-checks)).
 2. `wit/` and the SDK, with the exports generated from the manifest.
 3. The envelope, trust, the compile queue, and `stage` with the `describe` comparison.
 4. The pure `plan`, the journal, `apply`, `reconcile`, and the kill tests.
@@ -221,10 +223,10 @@ Order inside M-A:
 Check:
 - On Windows and Linux in CI, a test installs `deployarr.webhooks` from a signed package, saves an endpoint, and publishes a deployment event. A local listener receives one signed POST. With the listener down, the job retries and then succeeds.
 - Spike. The same `.wasm` file runs on Windows and Linux. An endless loop dies at its deadline, a new store after a trap leaks nothing, an export built against an older minor version of a package links, and an empty WASI context refuses files and sockets. The [runtime spike](research/wasmtime-52.0.1.md#results-of-the-checks) showed these on both systems.
-- Spike. 16 core instances that each grow a memory, and 8 tables of 30,000,000 elements that a start function fills, each stop at the 64 MiB budget (item 1). The 1 GiB allocation case below does not test the budget, because `wasmtime` refuses one large `memory.grow` without it.
-- Spike. With 4 workers on the server's runtime, 8 concurrent calls into a looping guest run to their deadlines. Then 2 calls enter a test host function that blocks its thread for 3000 ms, through the same wrapper the drivers use, under a 100 ms deadline. A 50 ms heartbeat task on the server's runtime is never more than 250 ms late, and each call ends within 250 ms of its deadline (item 8).
-- Spike. The `wasmparser` caps refuse the 485,757-byte component with 20,000 blocks and 20,000 locals before any compile. The spike records the compile time and memory at each cap and sets the three cap values (item 12).
-- Spike. A `Pure` call that reads the wall clock, the monotonic clock, and 32 random bytes returns the same values in two runs (item 11).
+- Spike. 16 core instances that each grow a memory, and 8 tables of 30,000,000 elements that a start function fills, each stop at the 64 MiB budget (item 1). The 1 GiB allocation case below does not test the budget, because `wasmtime` refuses one large `memory.grow` without it. The [runtime spike](research/wasmtime-52.0.1.md#results-of-the-checks) passed it on both systems.
+- Spike. With 4 workers on the server's runtime, 8 concurrent calls into a looping guest run to their deadlines. Then 2 calls enter a test host function that blocks its thread for 3000 ms, through the same wrapper the drivers use, under a 100 ms deadline. A 50 ms heartbeat task on the server's runtime is never more than 250 ms late, and each call ends within 250 ms of its deadline (item 8). The [runtime spike](research/wasmtime-52.0.1.md#results-of-the-checks) passed it on both systems.
+- Spike. The `wasmparser` caps refuse the 485,757-byte component with 20,000 blocks and 20,000 locals before any compile. The spike recorded the compile time and memory at each cap and set the three cap values: 4 MiB for the component, 64 KiB for one function body, and 1000 locals for one function (item 12, [Compile caps](research/wasmtime-52.0.1.md#compile-caps)).
+- Spike. A `Pure` call that reads the wall clock, the monotonic clock, and 32 random bytes returns the same values in two runs (item 11). The [runtime spike](research/wasmtime-52.0.1.md#results-of-the-checks) passed it on both systems.
 - A test kills the server at every phase of install, upgrade, rollback, and uninstall. After each restart the add-on is at the old version or the new one, never between. `reconcile` leaves no stray staged package and no open operation, except one that waits for deployments. The data directory holds no compiled code after any step (item 5).
 - An upgrade waits for a running deployment. Force for the same package takes over the waiting operation and commits while that deployment runs. In a second run, `cancel` abandons the waiting upgrade while the deployment runs. The deployment then ends, and the admin saves a version of its task sequence with no step of the add-on. Roll back and Uninstall then proceed with no conflict (item 14).
 - Package tests cover a changed byte, a trusted comment for another ID, a key outside its scope, a revoked key, a revoked hash, a lower bundle version, an entry named `../x`, a link entry, a duplicate entry, and an oversized payload. The server refuses each with its own error. It refuses an unsigned package, which then installs after the setting and the confirmation, and shows as Unsigned.
