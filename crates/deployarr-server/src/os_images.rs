@@ -42,7 +42,7 @@ const INFO_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// How long the export of one edition may run. An export from an ESD file
 /// compresses the whole edition again, which takes long on a slow host. The
 /// limit only stops a tool that hangs.
-const EXPORT_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+pub(crate) const EXPORT_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// Where Windows keeps its recovery image.
 const WINRE: &str = "/Windows/System32/Recovery/winre.wim";
