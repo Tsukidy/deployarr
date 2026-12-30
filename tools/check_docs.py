@@ -67,7 +67,9 @@ SKIP_DIRS = {".git", "target", "node_modules"}
 # the context map row in the Where things are table, to 15,253.
 # For #681 the owner raised it to 15,289, so that the AGENTS.md row that
 # names both docs/architecture.md and docs/architecture/ fits.
-AGENT_FILES_BUDGET = 15289
+# For #1361 the owner raised it by 72 bytes, to 15,361, so that the sentence that
+# names the two BCD stores as the one exception to the Microsoft files rule fits.
+AGENT_FILES_BUDGET = 15361
 REQUIRED_AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
 IMPORT_HOPS = 4
 # An @path import. A backslash before a space keeps the space in the path.
