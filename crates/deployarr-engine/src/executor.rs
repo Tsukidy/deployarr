@@ -28,7 +28,8 @@ pub trait Executor {
     ///
     /// `vars` reads and sets the run's variables, writes the step's log
     /// lines, and reads, sets, and saves the step's own progress. A variable
-    /// that the executor sets records the step as its source.
+    /// records the step as its source when [`StepVars::set`] sets it, and the
+    /// agent when [`StepVars::set_by_agent`] does.
     fn execute(
         &mut self,
         node: NodeId,
