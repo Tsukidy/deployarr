@@ -409,6 +409,29 @@ fn an_entry_larger_than_its_header_says_is_refused() {
 }
 
 #[test]
+fn an_entry_smaller_than_its_header_says_is_refused() {
+    let mut payload = payload_with_extra();
+    set_size(&mut payload, "docs/extra", 6);
+    let error = read_unsigned(&payload).unwrap_err();
+    assert!(matches!(error, PackageError::Payload(_)), "{error:?}");
+    assert!(error.to_string().contains("smaller"), "{error}");
+}
+
+/// A deflate stream can hold megabytes that unpack to nothing. Many entries
+/// that share them would take minutes to unpack, within every cap.
+#[test]
+fn entries_that_share_their_bytes_are_refused() {
+    let mut payload = payload_with_extra();
+    let all = u32::try_from(payload.len()).unwrap();
+    patch(&mut payload, "docs/extra", 20, 18, &all.to_le_bytes());
+    UNPACKED.take();
+    let error = read_unsigned(&payload).unwrap_err();
+    assert!(matches!(error, PackageError::Payload(_)), "{error:?}");
+    assert!(error.to_string().contains("overlap"), "{error}");
+    assert_eq!(UNPACKED.take(), [PAYLOAD]);
+}
+
+#[test]
 fn a_bad_signature_is_refused_before_anything_is_unpacked() {
     let key = Key::new();
     let payload = bomb(UNPACKED_BYTES >> 20);
@@ -525,6 +548,16 @@ fn a_duplicate_entry_is_refused() {
         read_unsigned(&payload),
         PackageError::Duplicate(name) if name == "docs/readme.md/"
     );
+
+    // Windows takes each of these for a file of the good package, or needs a
+    // folder where that file is.
+    for name in ["Addon.toml", "docs/README.md", "Docs/Readme.md/x"] {
+        let payload = zip_with(&FILES, |zip| write_files(zip, &[(name, b"")]));
+        assert_refused!(
+            read_unsigned(&payload),
+            PackageError::Duplicate(found) if found == name
+        );
+    }
 }
 
 #[test]

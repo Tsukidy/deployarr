@@ -223,6 +223,16 @@ impl<'a> Contents<'a> {
             .map(|entry| entry.map(OwnedZipFileEntry::from))
             .collect::<Result<Vec<_>, _>>()
             .map_err(PackageError::Payload)?;
+        // Entries that share their bytes would take the time of many files to
+        // unpack, and an entry can take long and still unpack to nothing.
+        let packed = entries.iter().fold(0_u64, |sum, entry| {
+            sum.saturating_add(entry.compressed_size())
+        });
+        if packed > payload.len() as u64 {
+            return Err(PackageError::Payload(ZipError::InvalidArchive(
+                "its entries overlap".into(),
+            )));
+        }
         // `copy_entry` fails on an entry that unpacks to more than its size
         // here says.
         let unpacked = entries
@@ -255,8 +265,10 @@ impl<'a> Contents<'a> {
     /// package needs is there, and that every entry unpacks to what its header
     /// says.
     fn check_entries(&self, manifest: &Manifest) -> Result<(), PackageError> {
-        // Whether each name is a file. A folder's name has no `/` at its end
-        // here, so a file and a folder of one name are duplicates.
+        // Each path and whether it is a file, by the path in lower case,
+        // because Windows takes two names that differ only in case for one. A
+        // folder's path has no `/` at its end here, so a file and a folder of
+        // one name are duplicates.
         let mut names = BTreeMap::new();
         for entry in &self.entries {
             let name = str::from_utf8(entry.name_raw()).map_err(|_| {
@@ -273,8 +285,15 @@ impl<'a> Contents<'a> {
             if !is_plain(entry.external_attributes(), is_file) {
                 return Err(PackageError::Link(name.to_owned()));
             }
-            if names.insert(path, is_file).is_some() {
+            if names.insert(path.to_lowercase(), (path, is_file)).is_some() {
                 return Err(PackageError::Duplicate(name.to_owned()));
+            }
+        }
+        // `docs/a/b` needs a folder `docs/a`, so no file can have that name.
+        for (key, (path, _)) in &names {
+            let mut folders = key.match_indices('/').map(|(end, _)| &key[..end]);
+            if folders.any(|folder| matches!(names.get(folder), Some((_, true)))) {
+                return Err(PackageError::Duplicate((*path).to_owned()));
             }
         }
 
@@ -284,7 +303,7 @@ impl<'a> Contents<'a> {
             .chain(schemas.iter().map(|path| path.as_str()))
             .chain(manifest.assets.iter().map(|path| path.as_str()));
         for path in needed {
-            if names.get(path) != Some(&true) {
+            if names.get(&path.to_lowercase()) != Some(&(path, true)) {
                 return Err(PackageError::MissingFile(path.to_owned()));
             }
         }
@@ -330,7 +349,8 @@ fn is_plain(attributes: u32, is_file: bool) -> bool {
 }
 
 /// Opens a ZIP that starts at the first byte. Reading an entry's header also
-/// checks it against the local one, so two readers cannot see two files.
+/// checks it against the local one. Bytes that belong to no entry of the
+/// directory are ignored.
 fn open_zip(bytes: &[u8]) -> Result<ZipIterable<Cursor<&[u8]>>, ZipError> {
     let config = Config {
         archive_offset: ArchiveOffset::Known(0),
@@ -339,7 +359,7 @@ fn open_zip(bytes: &[u8]) -> Result<ZipIterable<Cursor<&[u8]>>, ZipError> {
 }
 
 /// Unpacks one entry of the ZIP `bytes`. It fails when the content does not
-/// match the entry's CRC-32, or is longer than the entry's size.
+/// match the entry's CRC-32 or its size.
 fn copy_entry(
     entry: &OwnedZipFileEntry,
     bytes: &[u8],
@@ -351,7 +371,12 @@ fn copy_entry(
     let mut content = entry
         .as_ref()
         .with_reader(&mut bytes, ZipReadOptions::new())?;
-    io::copy(&mut content, into)?;
+    // The reader itself fails when the content is longer.
+    if io::copy(&mut content, into)? != entry.size() {
+        return Err(ZipError::InvalidArchive(
+            "an entry is smaller than its header says".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -466,9 +491,10 @@ impl fmt::Display for PackageError {
                 f,
                 "the entry {name:?} of `{PAYLOAD}` is a link or another special file"
             ),
-            Self::Duplicate(name) => {
-                write!(f, "`{PAYLOAD}` holds more than one entry {name:?}")
-            }
+            Self::Duplicate(name) => write!(
+                f,
+                "the entry {name:?} of `{PAYLOAD}` has the name of another entry. Upper and lower case count as the same"
+            ),
             Self::Encrypted(name) => write!(f, "the entry {name:?} of `{PAYLOAD}` is encrypted"),
             Self::MissingFile(name) => write!(f, "`{PAYLOAD}` holds no file {name:?}"),
         }

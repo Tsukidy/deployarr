@@ -104,7 +104,9 @@ The caps are a design decision:
 
 - The payload's own caps come after the signature, because the server opens `payload.zip` only after the signature check.
 - `addon.toml` has a cap of its own, because the parsed text takes many times its size. In a debug build on Linux, parsing 64 MiB of `[[job]]` tables took 4.6 GiB of memory, and parsing 256 KiB took 23 MiB (measured for [#999](https://github.com/Tsukidy/deployarr/issues/999)).
-- The unpacked size is the sum of the sizes in the entries' headers. The server then unpacks each entry in memory and refuses one that is longer than its header says or does not match its CRC-32.
+- The unpacked size is the sum of the sizes in the entries' headers. The server then unpacks each entry in memory and refuses one that does not match the size in its header or its CRC-32.
+- The entries' packed sizes together may not be larger than `payload.zip`. Entries that share their bytes would otherwise pass every cap and still take minutes to unpack. In a debug build on Linux, 100 entries that shared 31 MiB took 55 seconds (measured for [#999](https://github.com/Tsukidy/deployarr/issues/999)).
+- Two names that differ only in case are duplicates, and so are a file and a folder of one name, because Windows cannot hold both.
 - An entry's path follows the rule for a manifest's path below. An entry is stored or deflated.
 
 What the server does with a package:
