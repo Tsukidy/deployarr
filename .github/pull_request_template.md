@@ -12,6 +12,10 @@
 
 <!-- Each line on main that the final diff against main deletes, shortens, or rewrites. Leave out rewrites between commits on this branch. A line that one branch commit added and a later one rewrote is not listed, and neither is a line on main that one branch commit changed and a later one restored. For each listed line, say who asked for it, the ticket or the owner, and where its content lives now. Write None when the change only adds. -->
 
+## Docs
+
+<!-- Each doc that you checked against this change, updated, or added, as Leave the docs current in AGENTS.md asks. Write None only when the change made no doc untrue and taught you nothing that a later agent needs. -->
+
 ## Merge danger
 
 <!-- The owner says, "I merge pull requests that are ready for review from the lowest number to the highest." -->
@@ -22,4 +26,4 @@
 
 **Lower-numbered pull requests:** <!-- Each open pull request with a lower number that touches the same files. For each, say whether merging it first leaves this one with a conflict. On a conflict, name the pull request and the files. Write None when no lower-numbered open pull request touches the same files. A named conflict does not hold this pull request back. Mark it ready for review anyway. -->
 
-<!-- Link the issue. Write Closes #<number> when merging completes it, or Refs #<number> when it does not, such as a page for a wontfix issue. -->
+<!-- Link the issue. Write Closes #<number> when merging completes it, or Refs #<number> when it does not, such as a page for a wontfix issue. Anywhere else in this body, never put close, fix, or resolve, in any form, directly before an issue number, because GitHub then closes that issue at the merge. -->

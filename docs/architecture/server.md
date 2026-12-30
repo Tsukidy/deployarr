@@ -4,6 +4,7 @@
 - Add-on calls run on a second `tokio` runtime with its own threads, so PXE, TFTP, and the agent API never share a worker with add-on code. See [Runtime](add-ons.md#runtime).
 - The agent API covers sessions, the compiled plan, content manifests, server calls, events, logs, and the post-install device report.
 - The admin API serves the web UI. Live progress reaches the UI over server-sent events.
+- `GET /health` is outside both APIs. It answers `ok` to a client at any address, with no credential. CI reads it to check that the server started.
 - Each deployment gets its own ID from the server. Succeeded and Failed are final states that later events cannot change. MDT's monitoring service keeps one record per computer, sets a finished record back to Running on its next event, and keeps no history.
 - The agent queues events and sends them in the background with retries, plus a heartbeat on a timer. A slow or unreachable server never delays a step. MDT sends each event as a blocking call with a 60-second timeout, and its PowerShell steps send no events at all.
 - The first start creates a private CA and a server certificate. Each boot image carries the CA certificate. See [Private CA](#private-ca).
@@ -63,7 +64,7 @@ The data folder holds `deployarr.db`, the SQLite database, `pki/`, the certifica
 SQLite gives its write lock to one connection at a time.
 
 - A write that meets a held write lock waits up to 30 seconds for it, the busy timeout that `deployarr-server`'s `db::BUSY_TIMEOUT` holds, and then fails (design decision). It is half the 60 seconds that the agent waits for an answer, as [Agent](agent.md#agent) says. So an agent whose request waits that long once still gets the server's answer. The database is in WAL mode, so a read does not wait for the write lock.
-- The transaction that stores a new deployment begins with `BEGIN IMMEDIATE`. It takes the write lock before its first statement, so it waits for the lock only there. It is the only write that uses an immediate transaction. The transaction that stores an event batch starts with a write, so it also takes the lock before it reads. So does the transaction that stores the driver packages of a scan. Each other write that a request makes is one statement.
+- Two transactions begin with `BEGIN IMMEDIATE`: the one that stores a new deployment and the one that stores an event batch. Each takes the write lock before its first statement, so it waits for the lock only there. The one that stores an event batch reads the credential first, so nobody ends the deployment between that check and the commit. The transaction that stores the driver packages of a scan starts with a write, so it also takes the lock before it reads. Each other write that a request makes is one statement.
 - A transaction that reads before it writes must use `BEGIN IMMEDIATE`. In a deferred transaction, SQLite refuses the write at once, with no wait, when another connection wrote after the read ([Isolation in SQLite](https://www.sqlite.org/isolation.html)).
 - A request whose write waits past the busy timeout answers 500, and that write stores nothing in the database. The server's log says that another connection held the write lock for longer than the busy timeout.
 
@@ -155,6 +156,7 @@ An admin imports the editions of a WIM or ESD file on the server host. [OS image
 - Both routes need `Content-Type: application/json`, for the reason that a save does, and answer 415 without it and 413 for a body larger than 2 MiB. So a web page on another origin cannot make the server open a file.
 - 422 with `{"unreadable": {"path", "message"}}` when the body does not parse. 422 with `{"refused": {"path", "message"}}` when the path is not absolute, the file is no readable image, an index is not in the file, or two editions have one name. `path` names the field, such as `path` or `editions[1].index`. The message holds the tool's output when `wimlib-imagex` refused the file.
 - 500 with `{"failed": {"message"}}` when the server cannot run `wimlib-imagex`. The message says how to fix it.
+- A failed run of `wimlib-imagex info` refuses the file with 422 only when the tool found a fault with it, which is an exit code from 1 to 126 other than 39. That includes 47 and 50, for a file that the tool cannot open or read, because another path or other permissions cure that (design decision). Every other failed run answers 500, and the message holds the tool's status and output. These are a run that a signal ended, one past its time limit, exit code 39 for too little memory, and a code outside 1 to 126, such as 127 for a missing shared library or 255 when the tool cannot write its output.
 - With a 422 or a 500, the server stored nothing.
 
 ### WinPE bases
