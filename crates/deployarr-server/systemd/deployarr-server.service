@@ -16,6 +16,7 @@ Type=exec
 ExecStart=/usr/local/bin/deployarr-server --config /etc/deployarr/server.toml serve
 DynamicUser=yes
 StateDirectory=deployarr
+StateDirectoryMode=0700
 Restart=on-failure
 
 [Install]
