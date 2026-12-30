@@ -38,7 +38,7 @@ This matches the OFFER in [DHCP](../../architecture/pxe.md#dhcp). The OFFER ther
 | Lab scripts and PXE prototype | `tools/lab/` and `tools/pxe-prototype/` from `main` at `0029949`. `tools/lab/vm.sh` and `tools/pxe-prototype/` are the same as in the #27 runs. |
 | Network | `br-lab` at `10.41.0.1/24`. dnsmasq hands out addresses on it from `0.0.0.0%br-lab:67`. |
 | Chain | `--chain single`, with the default stores `boot\uefi.bcd` and `boot\bios.bcd` |
-| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) says |
+| TFTP root | `~/deployarr-lab/tftp/2011`, built by `tools/lab/media.sh` as [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) says |
 | Runs with the OFFER | The prototype answers DHCP on its default ports, 67 and 4011. Its `started` line shows `dhcp_ports=67,4011`. |
 | Controls | The prototype runs with `--dhcp-ports 4011`, so it sends no OFFER. Its `started` line shows `dhcp_ports=4011`. |
 | `uefi` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `OVMF_VARS_4M.ms.fd` with Microsoft's 2011 and 2023 keys, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:11`, 2 vCPUs, 4 GB |
@@ -169,7 +169,7 @@ The raw evidence stays on the lab host in `~/deployarr-lab/runs/31/`: the protot
 
 ## Commands
 
-Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab-setup.md#run-an-experiment) says. `$LAB` is the checkout of `main` at `0029949`, `<vm>` is `uefi` or `bios`, and `<run>` is `<vm>` or `<vm>-control`. The controls add `--dhcp-ports 4011` to the prototype.
+Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) says. `$LAB` is the checkout of `main` at `0029949`, `<vm>` is `uefi` or `bios`, and `<run>` is `<vm>` or `<vm>-control`. The controls add `--dhcp-ports 4011` to the prototype.
 
 ```bash
 rm -rf ~/deployarr-lab/<vm>

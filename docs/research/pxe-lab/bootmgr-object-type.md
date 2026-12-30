@@ -58,7 +58,7 @@ Windows did not make these stores. `bcdedit` has no known switch that sets this 
 | Lab scripts and PXE prototype | `tools/lab/` and `tools/pxe-prototype/` from `main` at `d799a1b`. Its `tools/lab/vm.sh` and `tools/pxe-prototype/` are the same as in the #27 to #29 runs. |
 | Network | `br-lab` at `10.41.0.1/24`, started with `tools/lab/network.sh up`. dnsmasq hands out addresses on it, and the prototype answers PXE on ports 67 and 4011. |
 | Chain | `--chain single`. The first ACK names the boot manager and carries option 252. |
-| TFTP root | `~/deployarr-lab/runs/61b/tftp-root`. It holds the two `0x10200002` stores in `boot/`, and links `boot/boot.sdi`, `boot/fonts`, and `boot/x64` to the same paths in `~/deployarr-lab/tftp/2011`, which [step 6 of the lab guide](../../lab-setup.md#6-get-the-windows-files) builds. |
+| TFTP root | `~/deployarr-lab/runs/61b/tftp-root`. It holds the two `0x10200002` stores in `boot/`, and links `boot/boot.sdi`, `boot/fonts`, and `boot/x64` to the same paths in `~/deployarr-lab/tftp/2011`, which [step 6 of the lab guide](../../lab/windows-files.md#the-windows-11-iso-and-the-tftp-folders) builds. |
 | Stores | `--bcd-uefi 'boot\uefi-bootmgr-10200002.bcd' --bcd-bios 'boot\bios-bootmgr-10200002.bcd'` |
 | `uefi` VM | `q35` with SMM, OVMF `OVMF_CODE_4M.ms.fd`, a fresh copy of `OVMF_VARS_4M.ms.fd` with Microsoft's 2011 and 2023 keys, TPM 2.0 through swtpm, a virtio-net card with no option ROM, MAC `52:54:00:41:00:11`, 2 vCPUs, 4 GB |
 | `bios` VM | `pc` with `smbios-entry-point-type=32`, SeaBIOS, QEMU's `e1000` card with its iPXE ROM, MAC `52:54:00:41:00:21`, 2 vCPUs, 4 GB |
@@ -288,7 +288,7 @@ data[hits[0] + 8:hits[0] + 12] = new
 open(dst, "wb").write(data)
 ```
 
-Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab-setup.md#run-an-experiment) says. `$LAB` is the checkout of `main` at `d799a1b`, and `<vm>` is `uefi` or `bios`.
+Each run started the prototype, then the capture, then the VM, as [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) says. `$LAB` is the checkout of `main` at `d799a1b`, and `<vm>` is `uefi` or `bios`.
 
 ```bash
 rm -rf ~/deployarr-lab/<vm>

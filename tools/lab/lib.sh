@@ -2,7 +2,7 @@
 # Shell functions that network.sh, vm.sh, and check.sh share. Source it after
 # lab.conf. The functions that take numbers or text do no I/O of their own, so
 # test_lab_networks.py tests them without root. See "Run several lab
-# networks" in docs/lab-setup.md.
+# networks" in docs/lab/networks.md.
 
 # Reads "pgrep -a -f" lines on stdin and prints
 # "<net> <vm> <pid> <mem_mib> <cores>" for each lab VM, of every lab network.

@@ -1,6 +1,6 @@
 # CI checks
 
-This page lists each check that a pull request runs, the command that runs it locally, and what the command needs first. The [Rust](../../.github/workflows/rust.yml), [Tools](../../.github/workflows/tools.yml), and [Docs](../../.github/workflows/docs.yml) workflows run on every pull request, drafts included, and on every push to `main`. A change to one of these workflows updates this page in the same pull request.
+This page lists each check that a pull request runs, the command that runs it locally, and what the command needs first. The [Rust](../../.github/workflows/rust.yml), [Tools](../../.github/workflows/tools.yml), and [Docs](../../.github/workflows/docs.yml) workflows run on every pull request, drafts included, and on every push to `main`. A change to one of these workflows updates this page in the same pull request. [Check CI on `main`](issue-tracker.md#check-ci-on-main) says how to read their result after a merge.
 
 Run each command from the repository root unless its row says otherwise. `rustup` installs the toolchain that `rust-toolchain.toml` pins. Every build of the server or the agent also needs a C compiler, for `aws-lc-sys` and the bundled SQLite. "Nothing more" in the last column means that these, or Python 3, are enough. A cloud session runs Linux, so it reads the result of a Windows check from the pull request's CI run.
 

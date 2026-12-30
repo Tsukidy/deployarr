@@ -152,7 +152,7 @@ python3 -m venv "$SCRATCH/venv" && "$SCRATCH/venv/bin/pip" install pycdlib==1.14
 "$SCRATCH/venv/bin/python" -I tools/re/windows-images/image_xml.py "$SCRATCH/windows-images"
 ```
 
-To read one ISO that is not in those lists, pass its link with `--iso`. The script then reads only that ISO's `sources/install.wim` and `sources/boot.wim`, and skips the links above. [The Windows 10 and Windows Server images](../../docs/lab-setup.md#the-windows-10-and-windows-server-images) uses it for the lab's Windows 10 ISO, with the download link that a person copies from Microsoft's Windows 10 download page:
+To read one ISO that is not in those lists, pass its link with `--iso`. The script then reads only that ISO's `sources/install.wim` and `sources/boot.wim`, and skips the links above. [The Windows 10 and Windows Server images](../../docs/lab/windows-files.md#the-windows-10-and-windows-server-images) uses it for the lab's Windows 10 ISO, with the download link that a person copies from Microsoft's Windows 10 download page:
 
 ```bash
 "$SCRATCH/venv/bin/python" -I tools/re/windows-images/image_xml.py "$SCRATCH/windows-images" --iso '<download link>'

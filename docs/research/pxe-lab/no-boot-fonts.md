@@ -293,7 +293,7 @@ Each capture has a `tshark -V` decode of its DHCP packets next to it, with `-dhc
 
 - The counts come from each run's `derived/capture-checks.txt`. The `dumpcap` logs, next to the full captures, report no dropped packets.
 - Each run's full capture has 37 packets fewer than its control's. It has 36 fewer TFTP ACKs, 2 fewer OACKs, and 1 more ERROR packet (`tftp_acks`, `tftp_oacks`, and `tftp_errors` in `capture-checks.txt`). That fits the font transfer of 35 blocks and the two OACKs that the run did not get (inferred).
-- The TFTP data and fragment check from [Run an experiment](../../lab-setup.md#run-an-experiment) of the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`derived/capture-checks.txt`, `data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The same three filters print nothing for the copies in the repository either (`derived-page/repo-checks.txt`).
+- The TFTP data and fragment check from [Run an experiment](../../lab/pxe-experiment.md#check-and-commit-a-capture) of the lab guide prints nothing for the full and the committed captures. So do the filters `udp.payload[0:2] == 00:03` and `ipv6.fragment or ipv6.fraghdr` (`derived/capture-checks.txt`, `data_or_fragments=0 raw_data=0 ipv6_fragments=0`). The same three filters print nothing for the copies in the repository either (`derived-page/repo-checks.txt`).
 - The committed copies come out byte for byte the same when made again from the full captures (`copy-reproducible`). The decodes made again from the copies in the repository are the same files too (`decode-remade-same`).
 
 The raw evidence stays on the lab host in `runs/347/`: the prototype logs, the serial logs, every screendump, the clock stamps, the build and removal records, and the scripts.
@@ -318,7 +318,7 @@ bash ~/deployarr-lab/runs/347/tools/remove_roots.sh
 bash ~/deployarr-lab/runs/347/derived-page/make.sh
 ```
 
-`run.sh` started the prototype, then the capture, then the VM, as [Run an experiment](../../lab-setup.md#run-an-experiment) says (`run.sh` lines 439 to 476). `$LAB` is `~/deployarr-lab/main`, `<root>` is the run's root, and `<vm>` is `bios` or `uefi2023`. Each run's `prototype-proc.txt` and `dumpcap-proc.txt` record the command lines of the real processes.
+`run.sh` started the prototype, then the capture, then the VM, as [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) says (`run.sh` lines 439 to 476). `$LAB` is `~/deployarr-lab/main`, `<root>` is the run's root, and `<vm>` is `bios` or `uefi2023`. Each run's `prototype-proc.txt` and `dumpcap-proc.txt` record the command lines of the real processes.
 
 ```bash
 sudo -n timeout -s INT -k 10 660 python3 -B $LAB/tools/pxe-prototype/pxe_prototype.py --server-ip 10.41.0.1 --interface br-lab --root <root> --chain single --no-block-log --log-file ~/deployarr-lab/runs/347/<run>/prototype.log

@@ -509,7 +509,7 @@ bash $R/tools/host.sh after
 bash $R/tools/baseline.sh $R/host/baseline-after.txt; echo baseline_rc=$?
 ```
 
-`run.sh` starts the prototype, the capture, and the VM, in the order that [Run an experiment](../../lab-setup.md#run-an-experiment) gives. These are the key lines, from `run.sh:410-413`, `431-432`, and `446-447`:
+`run.sh` starts the prototype, the capture, and the VM, in the order that [Run an experiment](../../lab/pxe-experiment.md#run-an-experiment-by-hand) gives. These are the key lines, from `run.sh:410-413`, `431-432`, and `446-447`:
 
 ```bash
 sudo -n timeout -s INT -k 10 "$proto_seconds" python3 -B "$LAB/tools/pxe-prototype/pxe_prototype.py" \

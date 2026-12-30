@@ -7,14 +7,14 @@
 # adds an nftables table before it creates the bridge. The table drops every
 # IPv4 packet that the host forwards between the bridge and another interface,
 # whatever net.ipv4.ip_forward says. "down" removes the table after the bridge.
-# See docs/lab-setup.md.
+# See docs/lab/setup.md and docs/lab/networks.md.
 #
 # LAB_NET=<n>, from 1 to 8, picks another lab network, and leaves the others
 # as they are. Its bridge has no address, and an nftables netdev table drops
 # every frame that the bridge passes up to the host's network stack or that
 # the host sends out through the bridge. Its PXE prototype runs in its own
 # namespace, joined to the bridge by a veth pair. See "Run several lab
-# networks" in docs/lab-setup.md.
+# networks" in docs/lab/networks.md.
 #
 # "up" refuses to create a lab network when the host has no room for one more
 # lab VM. LAB_EXCLUSIVE=1 makes "up" take the host for a timing run: it
@@ -31,7 +31,7 @@
 # to the bridge, and makes it send option 60 "PXEClient". Only the port 67 run
 # of the M4 check uses it. It works only on the default lab network and not
 # with LAB_UPLINK=1. An "up" without it moves dnsmasq back into its namespace.
-# See "Run the DHCP server on the lab host" in docs/lab-setup.md.
+# See "Run the DHCP server on the lab host" in docs/lab/networks.md.
 # Usage: sudo [env LAB_NET=<n>] tools/lab/network.sh up|down|status
 #        sudo env LAB_UPLINK=1 tools/lab/network.sh up
 #        sudo env LAB_HOST_DHCP=1 tools/lab/network.sh up

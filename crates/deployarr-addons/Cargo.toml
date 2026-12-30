@@ -7,18 +7,28 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 deployarr-core = { path = "../deployarr-core" }
+minisign-verify = "0.3"
+sha2 = "0.11"
 # The server opens the database and passes its pool in.
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 # No `parallel-compilation`, so one compile uses one thread. No `gc` and no
 # `threads`, because add-ons need neither and the memory budget does not see
 # a shared memory. Run the workflow of `tools/addon-runtime-spike` on a new
 # version before the server takes it.
 wasmtime = { version = "52.0.1", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p2"] }
+# A package's entries are stored or deflated. No other method and no
+# decryption is built in. The version is exact, because `zip::unstable` can
+# change in a patch release.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+# Makes the keys and the signatures of the test packages.
+minisign = "0.11"
 tokio = { version = "1", features = ["macros"] }
 # The test components are WebAssembly text.
 wat = "1"
