@@ -467,8 +467,10 @@ fn check_path(text: &str, folder: &'static str) -> Result<(), PathError> {
         .strip_prefix(folder)
         .and_then(|rest| rest.strip_prefix('/'));
     let valid = inside.is_some_and(|rest| {
-        rest.split('/')
-            .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':', '\0']))
+        rest.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && !part.contains(|c: char| matches!(c, '\\' | ':') || c.is_control())
+        })
     });
     if valid {
         Ok(())
@@ -487,7 +489,7 @@ impl fmt::Display for PathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "the path must name a file in `{}/`, with `/` between folders and no `.`, `..`, `\\`, or `:`",
+            "the path must name a file in `{}/`, with `/` between folders and no `.`, `..`, `\\`, `:`, or control character",
             self.folder
         )
     }
@@ -499,21 +501,39 @@ validated_string! {
     /// The base URL that a manifest fixes for an `http` connection, such as
     /// `https://graph.microsoft.com/v1.0`.
     ///
-    /// It is `https://`, a host, and an optional port and path. It holds no
-    /// user name, query, or fragment, so the text that the review dialog
-    /// shows starts with the host that the connection reaches.
+    /// It is `https://`, a host, and an optional port and path. The host is a
+    /// DNS name or an IPv4 address. The URL holds no user name, query, or
+    /// fragment, so the text that the review dialog shows starts with the host
+    /// that the connection reaches.
     #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
     BaseUrl, BaseUrlError, check_base_url
 }
 
 fn check_base_url(text: &str) -> Result<(), BaseUrlError> {
     let rest = text.strip_prefix("https://").ok_or(BaseUrlError)?;
-    let host = rest.split(['/', ':']).next().unwrap_or_default();
-    let valid = !host.is_empty()
-        && rest
-            .chars()
-            .all(|c| c.is_ascii_graphic() && !matches!(c, '@' | '?' | '#' | '\\'));
-    if valid { Ok(()) } else { Err(BaseUrlError) }
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    // A URL parser decodes `%2E` in a host to a dot, so a host holds no `%`.
+    let host_is_valid = host.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    });
+    let port_is_valid = port.is_none_or(|port| {
+        port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0)
+    });
+    let path_is_valid = path
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !matches!(c, '@' | '?' | '#' | '\\'));
+    if host_is_valid && port_is_valid && path_is_valid {
+        Ok(())
+    } else {
+        Err(BaseUrlError)
+    }
 }
 
 /// The text is not a [`BaseUrl`].
@@ -523,7 +543,7 @@ pub struct BaseUrlError;
 impl fmt::Display for BaseUrlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "a base URL is `https://`, a host, and an optional port and path, with no user name, query, fragment, or space",
+            "a base URL is `https://`, a host name or an IPv4 address, and an optional port and path, with no user name, query, fragment, or space",
         )
     }
 }
@@ -718,10 +738,10 @@ impl TryFrom<ManifestWire> for Manifest {
             (id, Action { label, schema })
         });
         for ImporterWire { id, extensions, .. } in &importer {
-            if let Some(extension) = extensions
-                .iter()
-                .find(|text| text.is_empty() || text.contains(['.', '/', '\\']))
-            {
+            if let Some(extension) = extensions.iter().find(|text| {
+                text.is_empty()
+                    || text.contains(|c: char| matches!(c, '.' | '/' | '\\') || c.is_control())
+            }) {
                 return Err(ManifestError::Extension {
                     importer: id.clone(),
                     extension: extension.clone(),
@@ -910,7 +930,8 @@ pub enum ManifestError {
         stage: JoinStage,
         step_kind: KindId,
     },
-    /// An importer's file name extension is empty, or holds a dot or a slash.
+    /// An importer's file name extension is empty, or holds a dot, a slash, or
+    /// a control character.
     Extension { importer: KindId, extension: String },
 }
 
@@ -969,7 +990,7 @@ impl fmt::Display for ManifestError {
                 extension,
             } => write!(
                 f,
-                "the importer `{importer}` has the file name extension {extension:?}. An extension is not empty and holds no dot and no slash"
+                "the importer `{importer}` has the file name extension {extension:?}. An extension is not empty and holds no dot, slash, or control character"
             ),
         }
     }

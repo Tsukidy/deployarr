@@ -122,7 +122,8 @@ The keys of `addon.toml` are below. `deployarr_core::manifest::Manifest` parses 
 - A `label` is the text that the admin sees. An `id` is a `KindId`, unique among the tables of its name.
 - A `schema` is the path of a TOML file under `schemas/`. An empty file is a form with no fields. See [Configuration, secrets, and data](#configuration-secrets-and-data) for the form language, `[[field]]`.
 - The package holds the form of the current config version only. The server keeps the forms of the versions that it installed before, as [Task sequences stay loadable](#task-sequences-stay-loadable) says.
-- A `base_url` is `https://`, a host, and an optional port and path. It holds no user name, query, or fragment, so the URL that the review dialog shows starts with the host that the connection reaches.
+- The path of a schema or an asset uses `/` between folders. It holds no `.` or `..` folder, no `\`, no `:`, and no control character.
+- A `base_url` is `https://`, a host, and an optional port and path. The host is a DNS name or an IPv4 address. The URL holds no user name, query, or fragment, so the URL that the review dialog shows starts with the host that the connection reaches.
 - The parser refuses a resolver whose prompt the manifest does not declare. It also refuses a join kind whose step kind the manifest does not declare or cannot run at the stage.
 - The permissions come in this order: decide which task sequence a PC gets, run commands on PCs, each `sql` connection by ID, each `http` connection by ID with its fixed `base_url`, and each event kind by name. The order of the tables does not change the list, so the host can take its digest.
 

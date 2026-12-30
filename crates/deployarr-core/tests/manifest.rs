@@ -426,6 +426,21 @@ fn a_manifest_refuses_a_value_that_breaks_its_grammar() {
             "assets/C:/register.ps1",
             "`assets/`",
         ),
+        (
+            "assets/scripts/register.ps1",
+            "assets/a\\nb.ps1",
+            "`assets/`",
+        ),
+        (
+            "schemas/settings.toml",
+            "schemas/a\\u001Bb.toml",
+            "`schemas/`",
+        ),
+        (
+            "[\"xml\"]",
+            "[\"x\\nml\"]",
+            "file name extension \"x\\nml\"",
+        ),
         ("[\"xml\"]", "[\".xml\"]", "file name extension \".xml\""),
         ("[\"xml\"]", "[\"\"]", "file name extension \"\""),
         ("[\"xml\"]", "[]", "at least one item"),
@@ -441,6 +456,7 @@ fn a_base_url_shows_the_host_that_it_reaches() {
         "https://graph.microsoft.com/v1.0",
         "https://hooks.example:8443",
         "https://hooks.example/",
+        "https://10.0.0.5:8443/hook",
     ] {
         assert!(url.parse::<BaseUrl>().is_ok(), "{url}");
     }
@@ -450,6 +466,13 @@ fn a_base_url_shows_the_host_that_it_reaches() {
         "https://",
         "https:///v1.0",
         "https://:443",
+        "https://hooks.example:",
+        "https://hooks.example:+443",
+        "https://hooks.example:65536",
+        "https://hooks.example:443:8443",
+        "https://hooks..example",
+        "https://hooks.example&x=.attacker.example",
+        "https://graph.microsoft.com%2Eattacker.example",
         "https://graph.microsoft.com@attacker.example",
         "https://graph.microsoft.com\\@attacker.example",
         "https://hooks.example/?key=1",
