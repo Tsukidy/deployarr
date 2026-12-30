@@ -22,6 +22,7 @@ use crate::content;
 use crate::drivers::DriverFolder;
 use crate::http::{self, AppState};
 use crate::monitor;
+use crate::open_add_ons;
 use crate::testing::{TestDir, fake_wimlib_imagex, times_out_then_succeeds};
 
 const LOOPBACK: &str = "127.0.0.1:50000";
@@ -235,6 +236,7 @@ impl Api {
         let store = Store::open(dir.path()).unwrap();
         let router = http::router(AppState {
             pool: pool.clone(),
+            add_ons: open_add_ons(dir.path(), &pool, &store).await.unwrap(),
             admin_allow_remote: false,
             ui_dir: dir.path().join("ui"),
             content: store.clone(),

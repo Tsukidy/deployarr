@@ -1,0 +1,24 @@
+[package]
+name = "deployarr-addons"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+deployarr-core = { path = "../deployarr-core" }
+# The server opens the database and passes its pool in.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# No `parallel-compilation`, so one compile uses one thread. No `gc` and no
+# `threads`, because add-ons need neither and the memory budget does not see
+# a shared memory. Run the workflow of `tools/addon-runtime-spike` on a new
+# version before the server takes it.
+wasmtime = { version = "52.0.1", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p2"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
+# The test components are WebAssembly text.
+wat = "1"
