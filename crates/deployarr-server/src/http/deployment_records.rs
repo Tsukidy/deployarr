@@ -1,5 +1,6 @@
 //! The admin routes that return what a deployment knew and what its agent
-//! logged: its variables, the PC's facts, and the agent's final log.
+//! logged: its variables, its secrets, the PC's facts, and the agent's final
+//! log. Only the secrets route shows the value of a secret variable.
 
 use anyhow::Context;
 use axum::Router;
@@ -20,6 +21,7 @@ use super::{AppState, internal, json, known_deployment};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/deployments/{id}/variables", get(get_variables))
+        .route("/deployments/{id}/secrets", get(get_secrets))
         .route("/deployments/{id}/facts", get(get_facts))
         .route("/deployments/{id}/log", get(get_log))
 }
@@ -63,6 +65,44 @@ async fn get_variables(State(state): State<AppState>, Path(id): Path<String>) ->
     };
     match variables(&state.pool, id).await {
         Ok(vars) => json(StatusCode::OK, &shown(&vars)),
+        Err(error) => internal(&error),
+    }
+}
+
+/// A secret in the answer of [`get_secrets`].
+#[derive(Serialize)]
+struct Secret<'a> {
+    name: &'a VarName,
+    value: &'a Value,
+    source: &'a Source,
+}
+
+/// `GET /deployments/{id}/secrets`: each secret variable that the server
+/// stored when it created the deployment, as `{"name", "value", "source"}`,
+/// in name order. A browser does not cache the answer. 404 when the server
+/// holds no such deployment.
+async fn get_secrets(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match known_deployment(&state, &id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match variables(&state.pool, id).await {
+        Ok(vars) => {
+            let secrets: Vec<Secret<'_>> = vars
+                .iter()
+                .filter(|var| var.is_secret())
+                .map(|var| Secret {
+                    name: var.name(),
+                    value: var.value(),
+                    source: var.source(),
+                })
+                .collect();
+            (
+                [(header::CACHE_CONTROL, "no-store")],
+                json(StatusCode::OK, &secrets),
+            )
+                .into_response()
+        }
         Err(error) => internal(&error),
     }
 }

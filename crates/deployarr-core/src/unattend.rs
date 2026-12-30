@@ -16,6 +16,14 @@ use crate::variable::VarName;
 /// The variable that names the PC, as in MDT.
 pub const COMPUTER_NAME_VAR: &str = "OSDComputerName";
 
+/// The variable that names the local admin account of a `ReadyToUse`
+/// deployment. Only the server sets it.
+pub const LOCAL_ADMIN_NAME_VAR: &str = "LocalAdminName";
+
+/// The secret variable that holds the local admin account's password. Only
+/// the server sets it.
+pub const LOCAL_ADMIN_PASSWORD_VAR: &str = "LocalAdminPassword";
+
 /// The variable that holds a deployment's [`EndState`].
 const END_STATE_VAR: &str = "EndState";
 
@@ -159,15 +167,31 @@ pub fn check_deployment_vars(
     vars: &Vars,
     environment: Option<AgentEnvironment>,
 ) -> Result<(), UnattendError> {
-    if environment == Some(AgentEnvironment::WinPe) && text(vars, END_STATE_VAR)?.is_none() {
+    if end_state(vars)?.is_none() && environment == Some(AgentEnvironment::WinPe) {
         return Err(UnattendError::NoEndState);
     }
-    // An unset variable passes here, and the default that this gives for it
-    // goes unused.
-    let end_states = &["ReadyToUse", "CustomerOobe"];
-    one_of(vars, END_STATE_VAR, end_states, "ReadyToUse")?;
     one_of(vars, JOIN_PROFILE_VAR, &["Workgroup"], "Workgroup")?;
     check_oobe_vars(vars)
+}
+
+/// The end state that the `EndState` variable holds, or `None` when it is
+/// unset or empty. Pure.
+///
+/// # Errors
+///
+/// An [`UnattendError`] when it holds anything but `ReadyToUse` or
+/// `CustomerOobe`.
+pub fn end_state(vars: &Vars) -> Result<Option<EndState>, UnattendError> {
+    if text(vars, END_STATE_VAR)?.is_none() {
+        return Ok(None);
+    }
+    let allowed = &["ReadyToUse", "CustomerOobe"];
+    Ok(Some(
+        match one_of(vars, END_STATE_VAR, allowed, "ReadyToUse")? {
+            "CustomerOobe" => EndState::CustomerOobe,
+            _ => EndState::ReadyToUse,
+        },
+    ))
 }
 
 /// Checks the variables that take only fixed values: `true` or `false` for

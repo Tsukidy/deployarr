@@ -5,7 +5,7 @@ const END_STATE: &str = r#"[{"name": "EndState", "value": "ReadyToUse"}]"#;
 impl Api {
     /// Registers [`PC_MAC`] with this `environment`, or with none named, and
     /// returns the answer.
-    async fn register_in(&self, environment: Option<&str>) -> (StatusCode, Value) {
+    pub(super) async fn register_in(&self, environment: Option<&str>) -> (StatusCode, Value) {
         let mut body: Value = serde_json::from_str(&registration(&[PC_MAC])).unwrap();
         if let Some(environment) = environment {
             body["environment"] = json!(environment);
