@@ -131,7 +131,10 @@ pub struct DriverPackage {
 pub struct DriverFile {
     /// The path inside the package, split by `/`. The server takes each name
     /// as its file system gives it, so a Linux server can send a name that
-    /// Windows does not allow.
+    /// Windows does not allow, or one with a `\` or a `:`, such as
+    /// `..\..\a.sys`, which on Windows leaves the package's folder. Two names
+    /// can also differ only in case. The same holds for the package's name. So
+    /// check each name before you write a file.
     pub path: String,
     pub sha256: Sha256,
     /// The size in bytes.
