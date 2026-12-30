@@ -58,6 +58,7 @@ use crate::pre_staged::{self, Created, Refusal};
 use crate::pxe_settings;
 use crate::reports::{self, Ended, Recorded};
 use crate::sequences;
+use crate::winpe_bases;
 
 mod deployment_records;
 
@@ -182,6 +183,7 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
         )
         .merge(os_images::routes::routes())
+        .merge(winpe_bases::routes::routes())
         .route("/deployments", get(list_deployments))
         .route("/deployments/stream", get(stream_deployments))
         .route("/deployments/{id}/events", get(get_deployment_events))

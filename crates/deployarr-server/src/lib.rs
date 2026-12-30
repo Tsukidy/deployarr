@@ -44,6 +44,7 @@ pub mod service;
 #[cfg(test)]
 mod testing;
 pub mod tool;
+pub mod winpe_bases;
 
 pub use config::Config;
 

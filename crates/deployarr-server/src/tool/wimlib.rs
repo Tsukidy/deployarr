@@ -1,6 +1,7 @@
 //! The runs of `wimlib-imagex` that more than one part of the server needs.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
@@ -65,6 +66,23 @@ pub(crate) async fn file_size(
         .with_context(|| format!("`wimlib-imagex dir` gave no size for `{path}`: {entry}"))
 }
 
+/// Whether the first image of the WIM file at `wim` holds a file or a folder at
+/// `path`, in any letter case.
+pub(crate) async fn exists(program: &Path, wim: &Path, path: &str) -> anyhow::Result<bool> {
+    Ok(dir(program, wim, path, &["--one-file-only"])
+        .await?
+        .is_some())
+}
+
+/// The path of each file and folder at and below `path`, in any letter case,
+/// in the first image of the WIM file at `wim`. Empty when the image holds
+/// nothing there. The tool separates the parts of a path with `\` on Windows
+/// and with `/` elsewhere.
+pub(crate) async fn list(program: &Path, wim: &Path, path: &str) -> anyhow::Result<Vec<String>> {
+    let paths = dir(program, wim, path, &[]).await?.unwrap_or_default();
+    Ok(paths.lines().map(Into::into).collect())
+}
+
 /// What `wimlib-imagex dir` writes about `path` in the first image of the WIM
 /// file at `wim`, or `None` when the image holds nothing there.
 async fn dir(
@@ -85,9 +103,20 @@ async fn dir(
     }
 }
 
+/// The check of an image ran to its end and found damaged data. It is in the
+/// error of [`verify`] then, and only then.
+#[derive(Debug)]
+pub(crate) struct Damaged;
+
+impl fmt::Display for Damaged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the image data is damaged, so copy or download the source file again")
+    }
+}
+
 /// Checks the data of the WIM file at `wim` against the SHA-1 values that the
-/// file holds for it. The error says that the data is damaged only when the
-/// tool ran to its end and found it so.
+/// file holds for it. The error holds [`Damaged`] only when the tool ran to its
+/// end and found the data so.
 pub(crate) async fn verify(program: &Path, wim: &Path) -> anyhow::Result<()> {
     verify_within(program, wim, VERIFY_LIMIT).await
 }
@@ -96,8 +125,9 @@ async fn verify_within(program: &Path, wim: &Path, limit: Duration) -> anyhow::R
     run(program, &["verify".as_ref(), wim.as_ref()], limit)
         .await
         .map_err(|error| match error.downcast_ref::<ToolError>() {
-            Some(ToolError::Failed { status, .. }) if found_damage(*status) => error
-                .context("the image data is damaged, so copy or download the source file again"),
+            Some(ToolError::Failed { status, .. }) if found_damage(*status) => {
+                error.context(Damaged)
+            }
             _ => error.context("check the image data"),
         })
 }

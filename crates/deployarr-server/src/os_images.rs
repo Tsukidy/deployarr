@@ -13,7 +13,7 @@
 
 pub(crate) mod routes;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -23,7 +23,7 @@ use anyhow::Context;
 use deployarr_core::action::OsImageRef;
 use deployarr_core::agent_api::Sha256;
 use deployarr_core::image::{
-    self, ImageFacts, ImageRefusal, ImageValues, Images, InstallationType,
+    self, ImageFacts, ImageRefusal, ImageSet, ImageValues, Images, InstallationType,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -144,7 +144,7 @@ impl From<anyhow::Error> for ImportError {
     }
 }
 
-fn refuse(path: impl Into<String>, message: impl Into<String>) -> ImportError {
+pub(crate) fn refuse(path: impl Into<String>, message: impl Into<String>) -> ImportError {
     ImportError::Refused(Refusal {
         path: path.into(),
         message: message.into(),
@@ -153,8 +153,8 @@ fn refuse(path: impl Into<String>, message: impl Into<String>) -> ImportError {
 
 /// One `IMAGE` element of a file's XML.
 #[derive(Debug)]
-struct SourceImage {
-    index: u32,
+pub(crate) struct SourceImage {
+    pub(crate) index: u32,
     name: Option<String>,
     arch: Option<String>,
     major: Option<String>,
@@ -167,6 +167,11 @@ struct SourceImage {
 impl SourceImage {
     /// Whether the server imports the edition.
     fn check(&self) -> Result<image::Edition, ImageRefusal> {
+        self.classify()?.into_edition()
+    }
+
+    /// The set that the image belongs to.
+    pub(crate) fn classify(&self) -> Result<ImageSet, ImageRefusal> {
         ImageValues {
             arch: self.arch.as_deref(),
             major: self.major.as_deref(),
@@ -175,8 +180,7 @@ impl SourceImage {
             installation_type: self.installation_type.as_deref(),
             edition_id: self.edition_id.as_deref(),
         }
-        .classify()?
-        .into_edition()
+        .classify()
     }
 }
 
@@ -357,7 +361,7 @@ impl Importer<'_> {
     }
 
     /// Reads the images that the XML of the file at `source` lists.
-    async fn read(&self, source: &Path) -> Result<Vec<SourceImage>, ImportError> {
+    pub(crate) async fn read(&self, source: &Path) -> Result<Vec<SourceImage>, ImportError> {
         // The server's working folder means nothing to an admin. An absolute
         // path also never reads as an option of the tool.
         if !source.is_absolute() {

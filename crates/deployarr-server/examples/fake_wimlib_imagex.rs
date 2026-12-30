@@ -8,7 +8,8 @@
 //! - `info <file> --extract-xml=<file> --quiet`
 //! - `export <file> <index> <new file> --compress=LZX --quiet`
 //! - `verify <file> --quiet`
-//! - `dir <file> 1 --path=<path> --one-file-only --detailed`
+//! - `dir <file> 1 --path=<path>`, with `--one-file-only`, or with
+//!   `--one-file-only --detailed`
 //!
 //! An export of an image whose XML holds `<FAIL/>` writes part of the new
 //! file and fails. A `verify` of a file that holds `<DAMAGED/>` fails, and one
@@ -35,19 +36,13 @@ fn main() -> ExitCode {
             export(image, index, output)
         }
         ["verify", image, "--quiet"] => verify(image),
-        ["dir", image, "1", path, "--one-file-only", "--detailed"] => {
+        ["dir", image, "1", path, options @ ..] => {
             match path.strip_prefix("--path=").map(|path| find(image, path)) {
-                Some(Ok(Some((path, size)))) => {
-                    println!("Full Path           = \"{path}\"");
-                    println!("\tUnnamed data stream:");
-                    println!("Uncompressed size = {size} bytes");
-                    println!("Compressed size   = 1 bytes");
-                    Ok(())
-                }
-                Some(Ok(None)) => {
+                Some(Ok(found)) if found.is_empty() => {
                     eprintln!("ERROR: The path does not exist in the WIM image.");
                     return ExitCode::from(49);
                 }
+                Some(Ok(found)) => list(&found, options),
                 Some(Err(error)) => Err(error),
                 None => Err(format!("unknown option {path}")),
             }
@@ -127,24 +122,61 @@ fn export(image: &str, index: &str, output: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The path and the size of the file at `path` in the first image. As the real
-/// tool does on Linux, it compares the letter case unless
+/// Each file or folder at and below `path` in the first image, with the size of
+/// a file. As the real tool does on Linux, it compares the letter case unless
 /// `WIMLIB_IMAGEX_IGNORE_CASE` is 1.
-fn find(image: &str, path: &str) -> Result<Option<(String, String)>, String> {
+fn find(image: &str, path: &str) -> Result<Vec<(String, String)>, String> {
     let xml = read(image)?;
     let edition = xml.split("</IMAGE>").next().unwrap_or_default();
     if edition.contains("<UNREADABLE/>") {
         return Err("the folder tree of a broken image does not read".to_owned());
     }
     let ignore_case = std::env::var("WIMLIB_IMAGEX_IGNORE_CASE").is_ok_and(|value| value == "1");
-    Ok(edition
-        .split("<FILE PATH=\"")
-        .skip(1)
-        .filter_map(|file| {
-            let (found, rest) = file.split_once("\" SIZE=\"")?;
-            Some((found.to_owned(), rest.split_once('"')?.0.to_owned()))
-        })
-        .find(|(found, _)| found == path || ignore_case && found.eq_ignore_ascii_case(path)))
+    let same = |a: &str, b: &str| a == b || ignore_case && a.eq_ignore_ascii_case(b);
+    let mut found = Vec::new();
+    for file in edition.split("<FILE PATH=\"").skip(1) {
+        let (file, rest) = file.split_once("\" SIZE=\"").ok_or("a file with no size")?;
+        let size = rest.split_once('"').ok_or("a size with no end")?.0;
+        if same(file, path) {
+            found.push((file.to_owned(), size.to_owned()));
+        } else if let Some((folder, rest)) = file.split_at_checked(path.len())
+            && same(folder, path)
+            && rest.starts_with('/')
+        {
+            if found.is_empty() {
+                found.push((folder.to_owned(), "0".to_owned()));
+            }
+            found.push((file.to_owned(), size.to_owned()));
+        }
+    }
+    Ok(found)
+}
+
+fn list(found: &[(String, String)], options: &[&str]) -> Result<(), String> {
+    // The real tool writes the separator of its OS.
+    let native = |path: &str| {
+        if cfg!(windows) {
+            path.replace('/', "\\")
+        } else {
+            path.to_owned()
+        }
+    };
+    match (options, found) {
+        ([], _) => {
+            for (path, _) in found {
+                println!("{}", native(path));
+            }
+        }
+        (["--one-file-only"], [(path, _), ..]) => println!("{}", native(path)),
+        (["--one-file-only", "--detailed"], [(path, size), ..]) => {
+            println!("Full Path           = \"{}\"", native(path));
+            println!("\tUnnamed data stream:");
+            println!("Uncompressed size = {size} bytes");
+            println!("Compressed size   = 1 bytes");
+        }
+        _ => return Err(format!("unknown options {options:?}")),
+    }
+    Ok(())
 }
 
 fn verify(image: &str) -> Result<(), String> {
