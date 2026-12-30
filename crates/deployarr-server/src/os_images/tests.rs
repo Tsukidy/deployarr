@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::*;
+use crate::config::LocalAdmin;
 use crate::content;
 use crate::drivers::DriverFolder;
 use crate::http::{self, AppState};
@@ -276,6 +277,7 @@ impl Api {
             live: monitor::Live::default(),
             pxe_changed: watch::Sender::default(),
             wimlib_imagex: program.clone(),
+            local_admin: LocalAdmin::default(),
         });
         Self {
             dir,

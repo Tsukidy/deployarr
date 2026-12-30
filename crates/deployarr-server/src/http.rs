@@ -47,6 +47,7 @@ use tokio::sync::watch;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::error;
 
+use crate::config::LocalAdmin;
 use crate::content::{self, Sha256};
 use crate::deployments::{self, Caller, Outcome};
 use crate::drivers::{self, DriverFolder};
@@ -111,6 +112,9 @@ pub struct AppState {
     pub pxe_changed: watch::Sender<()>,
     /// The `wimlib-imagex` program, from the config file.
     pub wimlib_imagex: PathBuf,
+    /// The local admin account from the config file. It holds a secret, so it
+    /// is not part of `check_inputs`, which `GET /check-inputs` answers.
+    pub local_admin: LocalAdmin,
 }
 
 impl AppState {
@@ -445,6 +449,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, body: Strin
     let outcome = deployments::register(
         &state.pool,
         &inputs,
+        &state.local_admin,
         &registration,
         OffsetDateTime::now_utc(),
     )
@@ -1072,7 +1077,7 @@ pub fn tls_config(pki: &Pki) -> anyhow::Result<RustlsConfig> {
 mod tests {
     use super::*;
     use crate::db;
-    use crate::testing::{TestDir, script_sequence_json, sequence_json};
+    use crate::testing::{self, TestDir, script_sequence_json, sequence_json};
     use axum::body::{Body, to_bytes};
     use axum::http::Method;
     use deployarr_core::action::{
@@ -1095,10 +1100,12 @@ mod tests {
 
     mod deployment_drivers;
     mod deployment_vars;
+    mod local_admin;
 
     struct Api {
         _dir: TestDir,
         router: Router,
+        state: AppState,
         pool: SqlitePool,
         store: content::Store,
         live: monitor::Live,
@@ -1124,7 +1131,7 @@ mod tests {
             }
             let live = monitor::Live::default();
             let pxe_changed = watch::Sender::default();
-            let router = router(AppState {
+            let state = AppState {
                 pool: pool.clone(),
                 admin_allow_remote,
                 // The folder does not exist. These tests read the admin API.
@@ -1135,10 +1142,12 @@ mod tests {
                 live: live.clone(),
                 pxe_changed: pxe_changed.clone(),
                 wimlib_imagex: "wimlib-imagex".into(),
-            });
+                local_admin: testing::local_admin("local_admin_password = \"0ne-For-All\""),
+            };
             Self {
                 _dir: dir,
-                router,
+                router: router(state.clone()),
+                state,
                 pool,
                 store,
                 live,
@@ -1770,6 +1779,7 @@ mod tests {
                 live: monitor::Live::default(),
                 pxe_changed: watch::Sender::default(),
                 wimlib_imagex: "wimlib-imagex".into(),
+                local_admin: LocalAdmin::default(),
             });
             Self { _dir: dir, router }
         }

@@ -106,6 +106,9 @@ pub enum Source {
     SequenceDefault,
     /// The agent's own bookkeeping, through [`Vars::set_by_agent`].
     Agent,
+    /// The server itself, such as the local admin account of a `ReadyToUse`
+    /// deployment.
+    Server,
 }
 
 /// A [`Source`] that [`Vars::set`] accepts.
@@ -153,6 +156,8 @@ pub enum SetSource {
     Prompt,
     /// See [`Source::Step`].
     Step(NodeId),
+    /// See [`Source::Server`].
+    Server,
 }
 
 impl From<SetSource> for Source {
@@ -163,6 +168,7 @@ impl From<SetSource> for Source {
             SetSource::Lookup(resolver) => Self::Lookup(resolver),
             SetSource::Prompt => Self::Prompt,
             SetSource::Step(node) => Self::Step(node),
+            SetSource::Server => Self::Server,
         }
     }
 }
@@ -199,8 +205,8 @@ impl Var {
     /// latest write did not come from a step.
     ///
     /// A secret from a fact, a rule, a lookup match, a prompt, a sequence
-    /// default, or the agent is host-held, whatever resolver or add-on gave
-    /// it. A secret that a step set, as a `ServerCall` answer or with
+    /// default, the agent, or the server is host-held, whatever resolver or
+    /// add-on gave it. A secret that a step set, as a `ServerCall` answer or with
     /// `deployarr-agent var set --secret`, is not, because add-on code or the
     /// step's process made the value and already holds it. A step that sets a
     /// host-held secret again leaves a secret that holds the step's own

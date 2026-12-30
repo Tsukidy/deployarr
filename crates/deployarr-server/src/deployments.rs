@@ -13,9 +13,16 @@
 //! with an `apply_drivers` step it also freezes every driver package that the
 //! latest scan of the driver folder stored. A default,
 //! the check, the plan, or the manifest that fails stores the deployment as
-//! Failed. When the PC's latest deployment failed the same way
-//! from the same inputs before the server planned it, the server stores
-//! nothing and answers that deployment.
+//! Failed.
+//!
+//! A `ReadyToUse` deployment from WinPE also gets the config's local admin
+//! account as variables, once it plans. It fails when the config has no
+//! password, and any deployment fails when its record or a default names one
+//! of the two variables.
+//!
+//! When the PC's latest deployment failed the same way from the same inputs
+//! before the server planned it, the server stores nothing and answers that
+//! deployment.
 //!
 //! A PC has at most one running deployment. A registration looks for a
 //! running deployment whose PC reported the matched record's MAC address,
@@ -46,19 +53,23 @@ use deployarr_core::agent_api::{
     FailedDeployment, ManifestEntry, Registered, Registration, Sha256,
 };
 use deployarr_core::deployment::DeploymentId;
+use deployarr_core::end_state::EndState;
 use deployarr_core::lookup::{IdentityKind, UsableIdentity, WipeAuthority};
 use deployarr_core::mac::MacAddress;
 use deployarr_core::plan::{Expansions, plan};
 use deployarr_core::program::{Instr, Program};
 use deployarr_core::save::CheckInputs;
-use deployarr_core::sequence::AuthoredSequence;
-use deployarr_core::store::Vars;
-use deployarr_core::unattend::check_deployment_vars;
+use deployarr_core::sequence::{AuthoredSequence, DefaultVars};
+use deployarr_core::store::{Sensitivity, SetSource, Vars};
+use deployarr_core::unattend::{
+    LOCAL_ADMIN_NAME_VAR, LOCAL_ADMIN_PASSWORD_VAR, check_deployment_vars, end_state,
+};
 use serde_json::json;
 use sqlx::{SqliteExecutor, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::config::{LocalAdmin, Password};
 use crate::content::{self, ManifestError, sha256_of};
 use crate::db;
 use crate::pki;
@@ -102,10 +113,12 @@ pub enum Outcome {
 }
 
 /// Registers the PC that sent `registration`. Planning reads its images and
-/// readiness defaults from `inputs`, the save check's inputs.
+/// readiness defaults from `inputs`, the save check's inputs. A new
+/// `ReadyToUse` deployment from WinPE gets the account of `local_admin`.
 pub async fn register(
     pool: &SqlitePool,
     inputs: &CheckInputs,
+    local_admin: &LocalAdmin,
     registration: &Registration,
     now: OffsetDateTime,
 ) -> anyhow::Result<Outcome> {
@@ -147,7 +160,7 @@ pub async fn register(
             },
             _ => return Ok(Outcome::Ambiguous(vec![record.mac])),
         }
-        let planned = plan_deployment(pool, inputs, registration, &record).await?;
+        let planned = plan_deployment(pool, inputs, local_admin, registration, &record).await?;
         if let Err(error) = &planned.result
             && let Some(failed) = failed_again(pool, &record, &planned, error).await?
         {
@@ -176,9 +189,13 @@ struct Planned {
 /// manifest. No record's variable or default replaces a fact's variable. An
 /// error that the deployment's inputs cause goes in `result`. An error that
 /// the server causes, such as a database error, fails the call.
+///
+/// Only a deployment that plans gets the account of `local_admin`, so a
+/// Failed one never stores the password.
 async fn plan_deployment(
     pool: &SqlitePool,
     inputs: &CheckInputs,
+    local_admin: &LocalAdmin,
     registration: &Registration,
     record: &Record,
 ) -> anyhow::Result<Planned> {
@@ -201,21 +218,34 @@ async fn plan_deployment(
         .as_ref()
         .map(Facts::vars)
         .unwrap_or_default();
-    record
-        .apply(&mut variables)
-        .with_context(|| format!("the stored variables of {}", record.mac))?;
-    let checked = match sequence.default_vars.apply(&mut variables) {
-        Ok(_) => check_deployment_vars(&variables, registration.environment)
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
+    let checked = match sets_local_admin(record, &sequence.default_vars) {
+        // The record's variables stay out, because one can hold a password
+        // that the admin meant for the config file.
+        Some(error) => Err(error),
+        None => {
+            record
+                .apply(&mut variables)
+                .with_context(|| format!("the stored variables of {}", record.mac))?;
+            match sequence.default_vars.apply(&mut variables) {
+                Ok(_) => check_deployment_vars(&variables, registration.environment)
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| {
+                        local_admin_password(&variables, registration.environment, local_admin)
+                    }),
+                Err(error) => Err(error.to_string()),
+            }
+        }
     };
-    if let Err(error) = checked {
-        return Ok(Planned {
-            sequence_version,
-            variables,
-            result: Err(error),
-        });
-    }
+    let password = match checked {
+        Ok(password) => password,
+        Err(error) => {
+            return Ok(Planned {
+                sequence_version,
+                variables,
+                result: Err(error),
+            });
+        }
+    };
     // Planning takes the save check's images and readiness defaults. Its
     // expansions belong to each deployment.
     let program = match plan(
@@ -238,10 +268,66 @@ async fn plan_deployment(
         Err(error @ ManifestError::Unknown(_)) => Err(error.to_string()),
         Err(ManifestError::Library(error)) => return Err(error),
     };
+    if let (Ok(_), Some(password)) = (&result, password) {
+        let name = local_admin.name.as_str();
+        for (variable, value, sensitivity) in [
+            (LOCAL_ADMIN_NAME_VAR, name, Sensitivity::Plain),
+            (
+                LOCAL_ADMIN_PASSWORD_VAR,
+                password.expose(),
+                Sensitivity::Secret,
+            ),
+        ] {
+            let variable = variable.parse().context("a variable's name")?;
+            variables.set(variable, value, sensitivity, SetSource::Server)?;
+        }
+    }
     Ok(Planned {
         sequence_version,
         variables,
         result,
+    })
+}
+
+/// The error of a record or a sequence default that names a variable of the
+/// local admin account, which only the server sets. `None` when neither names
+/// one.
+fn sets_local_admin(record: &Record, defaults: &DefaultVars) -> Option<String> {
+    let reserved = |name: &str| {
+        [LOCAL_ADMIN_NAME_VAR, LOCAL_ADMIN_PASSWORD_VAR]
+            .into_iter()
+            .find(|reserved| name.eq_ignore_ascii_case(reserved))
+    };
+    let in_record = record.variables.iter().find_map(|var| {
+        reserved(var.name.as_str()).map(|name| ("the pre-staged record".to_owned(), name))
+    });
+    let in_defaults = || {
+        defaults
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, default)| {
+                reserved(default.name.as_str()).map(|name| (format!("default_vars[{index}]"), name))
+            })
+    };
+    in_record.or_else(in_defaults).map(|(place, name)| {
+        format!("{place} sets `{name}`, and only the server sets it, from its config file")
+    })
+}
+
+/// The password of the local admin account when the deployment creates one,
+/// which a `ReadyToUse` deployment from WinPE does. The error of one that the
+/// config file gives no password.
+fn local_admin_password<'a>(
+    variables: &Vars,
+    environment: Option<AgentEnvironment>,
+    local_admin: &'a LocalAdmin,
+) -> Result<Option<&'a Password>, String> {
+    let end_state = end_state(variables).map_err(|error| error.to_string())?;
+    if environment != Some(AgentEnvironment::WinPe) || end_state != Some(EndState::ReadyToUse) {
+        return Ok(None);
+    }
+    local_admin.password.as_ref().map(Some).ok_or_else(|| {
+        "the server's config file has no `local_admin_password`, which a `ReadyToUse` deployment from WinPE needs".to_owned()
     })
 }
 
@@ -781,6 +867,7 @@ mod tests {
                 register(
                     &pool,
                     &CheckInputs::default(),
+                    &LocalAdmin::default(),
                     &pc("00:15:5d:01:02:03"),
                     now,
                 )
@@ -833,7 +920,14 @@ mod tests {
     async fn register_pc(pool: &SqlitePool) -> anyhow::Result<Outcome> {
         let registration = pc("00:15:5D:01:02:03");
         let now = OffsetDateTime::now_utc();
-        register(pool, &CheckInputs::default(), &registration, now).await
+        register(
+            pool,
+            &CheckInputs::default(),
+            &LocalAdmin::default(),
+            &registration,
+            now,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -904,6 +998,7 @@ mod tests {
         let Outcome::Created(registered) = register(
             &pool,
             &CheckInputs::default(),
+            &LocalAdmin::default(),
             &pc("00:15:5D:01:02:03"),
             now,
         )
@@ -932,6 +1027,7 @@ mod tests {
         let again = register(
             &pool,
             &CheckInputs::default(),
+            &LocalAdmin::default(),
             &pc("00:15:5D:01:02:03"),
             now,
         )
@@ -967,7 +1063,10 @@ mod tests {
         pre_staged::create(&pool, record).await.unwrap();
         let registration = pc("00:15:5D:01:02:03");
         let inputs = CheckInputs::default();
-        let Outcome::Created(ran) = register(&pool, &inputs, &registration, now).await.unwrap()
+        let Outcome::Created(ran) =
+            register(&pool, &inputs, &LocalAdmin::default(), &registration, now)
+                .await
+                .unwrap()
         else {
             panic!("no deployment");
         };
@@ -990,7 +1089,9 @@ mod tests {
             .await
             .unwrap();
 
-        let planned = register(&pool, &inputs, &registration, now).await.unwrap();
+        let planned = register(&pool, &inputs, &LocalAdmin::default(), &registration, now)
+            .await
+            .unwrap();
 
         let Outcome::Failed(failed) = planned else {
             panic!("{planned:?}");
@@ -999,7 +1100,9 @@ mod tests {
         assert_eq!(failed.error, error);
         // A repeated plan failure still answers the deployment that failed
         // to plan.
-        let again = register(&pool, &inputs, &registration, now).await.unwrap();
+        let again = register(&pool, &inputs, &LocalAdmin::default(), &registration, now)
+            .await
+            .unwrap();
         assert!(
             matches!(&again, Outcome::FailedAgain(repeat) if *repeat == failed),
             "{again:?}"
