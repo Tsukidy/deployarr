@@ -68,7 +68,8 @@ interface resolver {
     variant input {
         identity(list<identity-fact>),
         /// The technician's answers to the prompt that this resolver declares,
-        /// by field key.
+        /// by field key. The list holds the answers to secret fields too, and
+        /// the add-on must not log them.
         prompt(list<tuple<string, string>>),
     }
 
