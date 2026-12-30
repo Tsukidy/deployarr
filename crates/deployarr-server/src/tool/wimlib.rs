@@ -23,10 +23,14 @@ const NO_SUCH_PATH: i32 = 49;
 /// read the disk. The limit only stops a tool that hangs.
 const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
 
+/// The exit code of `wimlib-imagex` when it had no memory,
+/// `WIMLIB_ERR_NOMEM`.
+const NO_MEMORY: i32 = 39;
+
 /// The exit codes of `wimlib-imagex verify` that say nothing about the data:
-/// it had no memory, or could not open or read the file. They are
-/// `WIMLIB_ERR_NOMEM`, `WIMLIB_ERR_OPEN`, and `WIMLIB_ERR_READ`.
-const NOT_CHECKED: [i32; 3] = [39, 47, 50];
+/// it had no memory, or could not open or read the file. The last two are
+/// `WIMLIB_ERR_OPEN` and `WIMLIB_ERR_READ`.
+const NOT_CHECKED: [i32; 3] = [NO_MEMORY, 47, 50];
 
 /// Runs a command of the `wimlib-imagex` at `program`. A [`ToolError`] in the
 /// error says how the run failed.
@@ -132,13 +136,25 @@ async fn verify_within(program: &Path, wim: &Path, limit: Duration) -> anyhow::R
         })
 }
 
-/// Whether a `verify` that ended with `status` found damaged data. A signal
-/// gives no exit code: `systemctl stop` sends one to the tool too. On Windows,
-/// a tool that something stopped has a code outside wimlib's own range.
+/// Whether a `verify` that ended with `status` found damaged data.
 fn found_damage(status: ExitStatus) -> bool {
-    status
-        .code()
-        .is_some_and(|code| (1..128).contains(&code) && !NOT_CHECKED.contains(&code))
+    own_code(status).is_some_and(|code| !NOT_CHECKED.contains(&code))
+}
+
+/// Whether an `info` that ended with `status` found a fault with the file. A
+/// file that the tool could not open or read counts, because another path or
+/// other permissions cure that.
+pub(crate) fn found_bad_file(status: ExitStatus) -> bool {
+    own_code(status).is_some_and(|code| code != NO_MEMORY)
+}
+
+/// The exit code of a failed run when it can be one of wimlib's own. A signal
+/// gives no exit code: `systemctl stop` sends one to the tool too. On Windows,
+/// a tool that something stopped has a code outside this range. Code 127 means
+/// that a shared library is missing, and 255 that the tool could not write its
+/// output.
+fn own_code(status: ExitStatus) -> Option<i32> {
+    status.code().filter(|code| (1..=126).contains(code))
 }
 
 #[cfg(test)]

@@ -2,10 +2,10 @@
 
 Cloud sessions on the `env` environment come with
 [REA](https://github.com/morluto/rea) (Reverse Engineer Anything) and its
-analysis tools installed. The environment's setup script installs them each
-time a fresh container starts. The setup lives in the environment settings on
-claude.ai, not in this repository, so sessions on other environments don't
-have these tools.
+analysis tools installed, plus `msitools`, the .NET 8 SDK, and ILSpy. The
+environment's setup script installs them each time a fresh container starts.
+The setup lives in the environment settings on claude.ai, not in this
+repository, so sessions on other environments don't have these tools.
 
 ## How to use them
 
@@ -59,6 +59,13 @@ the MCP registration use.
 `ilspycmd` on `PATH` is a wrapper in `/root/.local/bin`. It sets
 `DOTNET_ROLL_FORWARD=Major`, because ilspycmd 8.2 targets .NET 6 and only the
 .NET 8 runtime is installed. It then runs `/root/.dotnet/tools/ilspycmd`.
+
+## Network access
+
+The research needs `github.com`, `go.microsoft.com`, `download.microsoft.com`,
+`learn.microsoft.com`, and the package registries (apt, npm, PyPI, crates.io,
+NuGet). If the environment's network is ever set to a limited list, those hosts
+must be on it.
 
 ## Check that it works
 
